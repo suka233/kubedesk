@@ -127,6 +127,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   bool _plateDown = false;
   bool _introChecked = false;
   bool _imeScheduled = false;
+  StreamSubscription<void>? _stageFrames;
 
   /// Where the island sits where there is nowhere to remember it.
   AppIslandDock _dockHere = AppIslandDock.center;
@@ -159,6 +160,9 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _pictureWait.addListener(_rebuild);
     _watchPicture();
     _live.stats.addListener(_onStats);
+    if (_session case final AppViewStagePresentation stage) {
+      _stageFrames = stage.appStageFrameChanges.listen((_) => _onStats());
+    }
     _app.addListener(_onAppChanged);
     AppViewMemory.instance?.addListener(_rebuild);
     _inputBlock.addListener(_syncLive);
@@ -175,7 +179,12 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _files.update(view: View.of(context).viewId, display: _stream, live: _inputAllowed);
+    _files.update(
+      view: View.of(context).viewId,
+      display: _stream,
+      live: _inputAllowed,
+      windowId: _stageInput,
+    );
   }
 
   @override
@@ -183,6 +192,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _window.removeListener(_onWindowChanged);
     _windows.removeListener(_rebuild);
     _live.stats.removeListener(_onStats);
+    unawaited(_stageFrames?.cancel());
     _pictureWait
       ..removeListener(_rebuild)
       ..dispose();
@@ -243,14 +253,23 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     } else {
       _pictureWait.sizeIs(
         appWindowSizePx(_window.info),
-        pictureSize: _window.info.captureRect.size,
+        pictureSize: _window.info.stageCrop?.size ?? _window.info.captureRect.size,
       );
     }
   }
 
   void _onStats() {
     final stream = _stream;
-    _pictureWait.sampled(stream == null ? null : _live.stats.value.displayFrameSizes[stream]);
+    final session = _session;
+    if (stream != null && _window.info.stageCrop != null && session is AppViewStagePresentation) {
+      final stage = session as AppViewStagePresentation;
+      final frame = stage.appStageFrame(stream);
+      if (frame?.generation == _window.info.layoutGeneration) {
+        _pictureWait.sampled(frame?.crops[_window.id]?.size);
+      }
+    } else {
+      _pictureWait.sampled(stream == null ? null : _live.stats.value.displayFrameSizes[stream]);
+    }
   }
 
   void _onAppChanged() {
@@ -274,6 +293,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   // Whether input is live ----------------------------------------------------
 
   int? get _stream => _window.info.streamId;
+  int? get _stageInput => _window.info.stageCrop == null ? null : _window.id;
 
   bool get _connected => _live.connected;
 
@@ -294,7 +314,12 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       mode: _view.inputMethodMode,
       viewId: View.of(context).viewId,
     );
-    _files.update(view: View.of(context).viewId, display: _stream, live: _inputAllowed);
+    _files.update(
+      view: View.of(context).viewId,
+      display: _stream,
+      live: _inputAllowed,
+      windowId: _stageInput,
+    );
     if (live) _scheduleIme();
     _syncCursor();
     if (!_inputAllowed) {
@@ -314,7 +339,14 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       final box = _surface.currentContext?.findRenderObject();
       if (box is! RenderBox || !box.attached || !box.hasSize) return;
       final remote = _files.api?.carets.value[_app.appViewId ?? 0];
-      final rect = remote != null && remote.displayId == _stream ? remote.rect : null;
+      final rect =
+          remote != null &&
+              remote.displayId == _stream &&
+              (_stageInput == null ||
+                  remote.windowId == _window.id ||
+                  _window.children.any((child) => child.windowId == remote.windowId))
+          ? remote.rect
+          : null;
       _keys.place(
         size: box.size,
         transform: box.getTransformTo(null),
@@ -413,6 +445,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       at.dy.round(),
       _mapped(MouseButton.left),
       down: down,
+      windowId: _stageInput,
     );
   }
 
@@ -420,7 +453,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   void sendMove(Offset at) {
     final stream = _stream;
     if (stream == null || !_inputAllowed) return;
-    _windows.sender.move(stream, at.dx.round(), at.dy.round());
+    _windows.sender.move(stream, at.dx.round(), at.dy.round(), windowId: _stageInput);
   }
 
   @override
@@ -517,6 +550,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
             at.dy.round(),
             _mapped(entry.value),
             down: down,
+            windowId: _stageInput,
           );
         }
       }
@@ -528,7 +562,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     final stream = _stream;
     if (stream == null || !_inputAllowed || _onPlate(local)) return;
     final (x, y) = _point(local);
-    _windows.sender.wheel(stream, x, y, dx * _ratio, dy * _ratio);
+    _windows.sender.wheel(stream, x, y, dx * _ratio, dy * _ratio, windowId: _stageInput);
   }
 
   // The keyboard ------------------------------------------------------------
@@ -666,6 +700,13 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                 color: t.surface,
                 child: stream == null
                     ? const SizedBox.expand()
+                    : info.stageCrop != null
+                    ? AppStageWindowPicture(
+                        session: _session,
+                        window: info,
+                        pixelRatio: _ratio,
+                        cornerPx: _window.maximized ? 0 : appWindowCornerPx(info),
+                      )
                     : AppWindowPicture(
                         session: _session,
                         streamId: stream,
@@ -864,6 +905,8 @@ class _AppPopupViewState extends State<AppPopupView> {
     if (mounted) setState(() {});
   }
 
+  int? get _stageInput => _popup.parent.stageCrop == null ? null : _popup.parent.windowId;
+
   AppLocalWindow? get _owner => _windows.windowById(_popup.parent.windowId);
 
   /// The menu's place in the window it belongs to.
@@ -882,6 +925,7 @@ class _AppPopupViewState extends State<AppPopupView> {
           _origin.dy.round(),
           entry.value,
           down: false,
+          windowId: _stageInput,
         );
       }
     }
@@ -909,14 +953,28 @@ class _AppPopupViewState extends State<AppPopupView> {
         _held = mask;
         for (final entry in _bits.entries) {
           if (changed & entry.key != 0) {
-            _windows.sender.button(stream, x, y, entry.value, down: mask & entry.key != 0);
+            _windows.sender.button(
+              stream,
+              x,
+              y,
+              entry.value,
+              down: mask & entry.key != 0,
+              windowId: _stageInput,
+            );
           }
         }
-        if (changed == 0) _windows.sender.move(stream, x, y);
+        if (changed == 0) _windows.sender.move(stream, x, y, windowId: _stageInput);
       case PointerHoverEvent():
-        _windows.sender.move(stream, x, y);
+        _windows.sender.move(stream, x, y, windowId: _stageInput);
       case PointerScrollEvent():
-        _windows.sender.wheel(stream, x, y, e.scrollDelta.dx * _ratio, e.scrollDelta.dy * _ratio);
+        _windows.sender.wheel(
+          stream,
+          x,
+          y,
+          e.scrollDelta.dx * _ratio,
+          e.scrollDelta.dy * _ratio,
+          windowId: _stageInput,
+        );
       case PointerCancelEvent():
         _release();
       default:
@@ -943,6 +1001,13 @@ class _AppPopupViewState extends State<AppPopupView> {
         onPointerSignal: _onPointer,
         child: stream == null
             ? const SizedBox.expand()
+            : _popup.info.stageCrop != null
+            ? AppStageWindowPicture(
+                session: _windows.session,
+                window: _popup.info,
+                pixelRatio: _ratio,
+                cornerPx: radius,
+              )
             : AppWindowPicture(
                 session: _windows.session,
                 streamId: stream,

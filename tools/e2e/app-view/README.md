@@ -89,6 +89,23 @@ tools/e2e/app-view/run.sh window-choice \
   --output "$work/window-choice" --production-log "$PRODUCTION_HOST_LOG"
 ```
 
+### Share one stage across six windows
+
+The fixture opens six differently colored windows. The controller checks each
+crop on the same HEVC stream, switches focus, resizes one window, and opens a
+menu with a distinct pixel marker. The pixel probes save coverage percentages.
+The scenario also records first-frame latency, video rates with zero, one, and
+six animated windows, and the live decoder counts before and after unsubscribing
+the final window.
+
+```sh
+cargo build --locked --release -p kd-core --example app_view_startup
+tools/e2e/app-view/run.sh shared-stage \
+  --host-app "$work/TestHost.app" --test-app "$work/TestWindows.app" \
+  --controller "$CARGO_TARGET_DIR/release/examples/app_view_startup" \
+  --output "$work/shared-stage" --production-log "$PRODUCTION_HOST_LOG"
+```
+
 ### Chromium startup and idle isolation
 
 Set `CHROME_FOR_TESTING_APP` to the Chrome for Testing bundle. The runner opens a

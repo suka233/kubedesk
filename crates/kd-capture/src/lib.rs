@@ -285,6 +285,18 @@ pub trait Capturer {
     fn update_app_window(&mut self, _region: &AppWindowCapture) -> Result<()> {
         Err(CaptureError::Unsupported)
     }
+    /// Captures the complete application stage, filtered to the specified window surfaces.
+    fn start_app_stage(
+        &mut self,
+        _stage: &AppStageCapture,
+        _options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        Err(CaptureError::Unsupported)
+    }
+    /// Applies an updated stage layout to the running stage capture.
+    fn update_app_stage(&mut self, _stage: &AppStageCapture) -> Result<()> {
+        Err(CaptureError::Unsupported)
+    }
     /// Reads an application display's live geometry without exposing it in ordinary enumeration.
     fn app_view_display_info(&self, _display: u32) -> Result<DisplayInfo> {
         Err(CaptureError::Unsupported)
@@ -299,6 +311,35 @@ pub trait Capturer {
 pub struct WindowTarget {
     pub id: u64,
     pub owner_pid: u32,
+}
+
+/// Exact geometry and allowlist for one composite application stage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppStageCapture {
+    /// Native display ID of the virtual stage.
+    pub display: u32,
+    /// Owner process of the captured windows.
+    pub pid: u32,
+    /// Output size in physical pixels.
+    pub pixels: (u32, u32),
+    /// Visible surfaces and their stage-local physical bounds, ordered by window ID.
+    pub windows: Vec<(u64, Rect)>,
+    /// Layout carried by each verified stage frame.
+    pub generation: u64,
+    /// Highest requested window-presence frame rate.
+    pub fps: u32,
+}
+
+impl AppStageCapture {
+    /// Converts a stage-local Quartz frame to the physical rectangle used to crop it.
+    pub fn rect(origin: LogicalPoint, size: (f64, f64), scale: f64) -> Rect {
+        Rect {
+            x: (origin.x * scale).round() as i32,
+            y: (origin.y * scale).round() as i32,
+            width: (size.0 * scale).round() as u32,
+            height: (size.1 * scale).round() as u32,
+        }
+    }
 }
 
 /// Filter and output geometry for a cropped application window stream.

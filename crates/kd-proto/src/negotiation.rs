@@ -25,6 +25,8 @@ pub struct NegotiatedCapabilities {
     pub app_view_window_subscription: bool,
     /// Whether both peers can choose an application view by window.
     pub app_view_window_choice: bool,
+    /// Whether both peers can use a shared video stream for an application.
+    pub app_view_stage: bool,
     /// Whether both peers can address multiple application views.
     pub app_view_multi: bool,
     /// The controller requested video timing and the device supports it.
@@ -83,6 +85,7 @@ pub fn negotiate_capabilities(
         app_view_quit: false,
         app_view_window_subscription: false,
         app_view_window_choice: false,
+        app_view_stage: false,
         app_view_multi: false,
         video_timing: false,
         video_decode_feedback: false,
@@ -126,6 +129,7 @@ mod tests {
                 app_view_quit: false,
                 app_view_window_subscription: false,
                 app_view_window_choice: false,
+                app_view_stage: false,
                 app_view_multi: false,
                 video_timing: false,
                 video_decode_feedback: false,
@@ -167,6 +171,7 @@ mod tests {
                 app_view_quit: false,
                 app_view_window_subscription: false,
                 app_view_window_choice: false,
+                app_view_stage: false,
                 app_view_multi: false,
                 video_timing: false,
                 video_decode_feedback: false,

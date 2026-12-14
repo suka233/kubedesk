@@ -262,6 +262,7 @@ pub trait AppViewBackend {
         size: wire::MatchWindowSize,
         seamless: bool,
         windows: AppViewStartWindows,
+        stage_limit: Option<(u32, u32)>,
         reservation: AppViewReservation,
     ) -> Outcome<Box<dyn AppViewLease>>;
     /// Updates the local host panel after a change.
@@ -460,6 +461,7 @@ pub(super) struct OwnedAppView {
     activity: activity::AppViewActivity,
     timing: CaptureTiming,
     startup_stopped: Option<watch::Receiver<()>>,
+    stage_limit: Option<(u32, u32)>,
 }
 
 impl OwnedAppView {
@@ -547,6 +549,7 @@ pub(super) struct Start {
     size: wire::MatchWindowSize,
     prior: Vec<u64>,
     seamless: bool,
+    use_stage: bool,
     windows: AppViewStartWindows,
     requested: Instant,
 }
@@ -703,9 +706,10 @@ impl HostSession {
     pub(super) fn app_view_pointer(
         &self,
         mouse: &wire::MouseMove,
+        window_id: u64,
     ) -> Option<(LogicalPoint, kd_capture::Point, DisplayInfo)> {
         if self.displays.is_app_view_window(mouse.display_id) {
-            return self.app_window_point(mouse);
+            return self.app_window_point(mouse, window_id);
         }
         let published = self.app_view_for_display(mouse.display_id)?;
         if published.paused.get() {
@@ -841,6 +845,13 @@ impl HostSession {
                     let start = Start {
                         requested,
                         app_id: request.app_id,
+                        use_stage: request.use_stage
+                            && self
+                                .session
+                                .ready()
+                                .expect("authenticated")
+                                .negotiated
+                                .app_view_stage,
                         size,
                         windows,
                         prior: self
@@ -940,6 +951,8 @@ impl HostSession {
         let backend = self.app_view_backend.clone().ok_or(Status::Unsupported)?;
         let factory = self.resources.capturer.app_view_capture_factory();
         let (cancel, cancelled) = oneshot::channel();
+        let encoders = self.resources.encoders.clone();
+        let codec = self.video_codec.and_then(|codec| codec_kind(codec).ok());
         self.remember_app_view_foreground();
         if self.app_views.is_empty()
             && let Err(error) = self.release_input()
@@ -954,12 +967,24 @@ impl HostSession {
                     None
                 }
             };
+            let stage_limit = if start.seamless
+                && start.use_stage
+                && let Some(codec) = codec
+            {
+                encoders
+                    .app_stage_limit(codec)
+                    .await
+                    .map(|(width, height)| (width.min(4096) & !1, height.min(2304) & !1))
+            } else {
+                None
+            };
             let lease = match backend
                 .start(
                     start.app_id,
                     start.size,
                     start.seamless,
                     start.windows,
+                    stage_limit,
                     reservation,
                 )
                 .await
@@ -994,6 +1019,7 @@ impl HostSession {
                     display_ready,
                 },
                 startup_stopped: None,
+                stage_limit,
             };
             let (capture, status) = active.prepare_capture(factory, cancelled).await;
             AppViewEffect::Started(Ok(active), takeover, capture, status)
@@ -1161,7 +1187,25 @@ impl HostSession {
         if fallback {
             selection.extend(active.prior.iter().filter(|id| !removed.contains(id)));
         }
+        let retiring_stage = active.stage_limit.and_then(|_| {
+            let display = active.display.as_ref()?;
+            Some(wire::AppViewWindows {
+                display_id: display.id,
+                app_view_id: display.app_view_id,
+                subscription: Some(wire::SubscribeDisplays {
+                    display_ids: selection.clone(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        });
+        let control = self.session.control_sender();
         self.run_app_view_job(request_id, async move {
+            if let Some(stage) = retiring_stage
+                && let Err(error) = control.try_send(message(Payload::AppViewWindows(stage)))
+            {
+                tracing::debug!(%error, "could not publish app stage retirement before restoration");
+            }
             wait_stopped(stops).await;
             let status = tokio::task::spawn_blocking(move || active.lease.restore())
                 .await
@@ -1577,6 +1621,7 @@ impl HostSession {
             SeamlessHost::new(
                 updates,
                 icon,
+                state.stage_limit,
                 previous_app
                     .as_deref()
                     .and_then(|app| app.seamless.as_ref()),

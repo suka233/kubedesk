@@ -162,7 +162,7 @@ void main() {
       'paths': ['example/note.txt'],
     });
     expect(input.drops, isEmpty);
-    input.files.value = (id: 11, displayId: _display);
+    input.files.value = (id: 11, displayId: _display, windowId: null);
     target.pointer(
       const PointerDownEvent(kind: PointerDeviceKind.mouse, pointer: 1, buttons: kPrimaryButton),
     );
@@ -241,14 +241,14 @@ void main() {
     var released = 0;
     final target = _target(session, forgetPress: () => released++);
     await tester.pump();
-    input.files.value = (id: 11, displayId: _display + 1);
+    input.files.value = (id: 11, displayId: _display + 1, windowId: null);
     target.pointer(
       const PointerDownEvent(kind: PointerDeviceKind.mouse, pointer: 1, buttons: kPrimaryButton),
     );
     await tester.pump(const Duration(milliseconds: 32));
     expect(native.calls.map((call) => call.method), isNot(contains('pressedOutside')));
 
-    input.files.value = (id: 13, displayId: _display);
+    input.files.value = (id: 13, displayId: _display, windowId: null);
     await tester.pump(const Duration(milliseconds: 32));
     expect(native.calls.map((call) => call.method), contains('pressedOutside'));
     expect(input.taken, isEmpty);
@@ -289,7 +289,7 @@ void main() {
     var forgotten = 0;
     final target = _target(session, forgetPress: () => forgotten++);
     await tester.pump();
-    input.files.value = (id: 11, displayId: _display);
+    input.files.value = (id: 11, displayId: _display, windowId: null);
     target.pointer(
       const PointerDownEvent(kind: PointerDeviceKind.mouse, pointer: 1, buttons: kPrimaryButton),
     );
@@ -310,7 +310,7 @@ void main() {
     final input = session.appViewInput;
     final target = _target(session);
     await tester.pump();
-    input.files.value = (id: 11, displayId: _display);
+    input.files.value = (id: 11, displayId: _display, windowId: null);
     target.pointer(
       const PointerDownEvent(kind: PointerDeviceKind.mouse, pointer: 1, buttons: kPrimaryButton),
     );

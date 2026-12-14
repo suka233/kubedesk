@@ -39,6 +39,7 @@ pub(super) struct WindowVideo {
     pub(super) presence: Presence,
     fps: u32,
     pub(super) traced_popup: bool,
+    pub(super) stage: Option<(u64, u64)>,
 }
 
 impl WindowVideo {
@@ -51,6 +52,7 @@ impl WindowVideo {
             presence,
             fps: limit_fps(presence, FOREGROUND_FPS),
             traced_popup: false,
+            stage: None,
         }
     }
 
@@ -59,6 +61,18 @@ impl WindowVideo {
         self.changed = false;
         self.settle_at = None;
         self.submitted = None;
+    }
+
+    pub(super) fn set_stage(&mut self, stage: (u64, u64)) -> bool {
+        let changed = self.stage.replace(stage) != Some(stage);
+        if changed {
+            self.reset();
+        }
+        changed
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.stage.map_or(0, |(generation, _)| generation)
     }
 
     pub(super) fn set_rate(&mut self, fps: u32) {
@@ -100,7 +114,7 @@ impl WindowVideo {
         }
         self.latest = Some(frame);
         self.changed = true;
-        self.settle_at = Some(now + QUIET);
+        self.settle_at = self.stage.is_none().then_some(now + QUIET);
     }
 
     fn deadline(&self, keyframe: bool, now: Instant) -> Option<Instant> {
@@ -159,12 +173,20 @@ impl WindowVideo {
                     }
                     output.wait_for_video_queue(1).await;
                 }, if deadline.is_some() => {
-                    if let Some(frame) = frames.recv().now_or_never() {
-                        self.observe(frame?, Instant::now());
+                    if let Some(frame) = frames.recv_with_layout().now_or_never() {
+                        let (frame, generation) = frame?;
+                        if generation == self.generation() {
+                            self.observe(frame, Instant::now());
+                        }
                     }
                     return Some(self.submit(keyframe, Instant::now()));
                 },
-                frame = frames.recv() => self.observe(frame?, Instant::now()),
+                frame = frames.recv_with_layout() => {
+                    let (frame, generation) = frame?;
+                    if generation == self.generation() {
+                        self.observe(frame, Instant::now());
+                    }
+                },
             }
         }
     }
@@ -197,6 +219,23 @@ mod tests {
         assert!(video.submit(true, now).1);
         video.observe(pixels(1, now + QUIET), now + QUIET);
         assert_eq!(video.deadline(false, now + QUIET), None);
+    }
+
+    #[test]
+    fn shared_stage_stays_quiet_after_motion_and_accepts_new_layout_for_same_pixels() {
+        let now = Instant::now();
+        let mut video = WindowVideo::new(Presence::Background);
+        assert!(video.set_stage((11, 400)));
+        video.observe(pixels(1, now), now);
+        assert!(video.submit(true, now).1);
+        let changed = now + Duration::from_millis(100);
+        video.observe(pixels(2, changed), changed);
+        assert!(!video.submit(false, changed).1);
+        assert_eq!(video.deadline(false, changed + QUIET), None);
+        assert!(video.set_stage((12, 400)));
+        assert!(video.latest.is_none());
+        video.observe(pixels(2, changed), changed);
+        assert_eq!(video.deadline(true, changed), Some(changed));
     }
 
     #[test]

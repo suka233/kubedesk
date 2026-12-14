@@ -73,6 +73,7 @@ fn messages_cross_records_and_every_record_boundary_is_authenticated() {
         data: vec![37; 200_000],
         workspace_input_id: 0,
         timing: None,
+        layout_generation: 0,
     }));
     let records = encoder.encode(&expected).unwrap();
     assert_eq!(records.len(), 4);

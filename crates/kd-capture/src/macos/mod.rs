@@ -626,6 +626,10 @@ impl Output {
     }
 
     fn publish(&self, frame: Frame) {
+        self.publish_layout(frame, 0);
+    }
+
+    fn publish_layout(&self, frame: Frame, generation: u64) {
         if let Ok(mut frames) = self.ivars().frames.lock() {
             if frames.resize.as_ref().is_some_and(|resize| {
                 resize.size == (frame.width, frame.height) && frame.timestamp >= resize.requested
@@ -634,7 +638,7 @@ impl Output {
                 let _ = resize.first.send(frame.clone());
             }
             if let Some(sender) = &frames.sender {
-                sender.send(frame);
+                sender.send_with_layout(frame, generation);
             }
         }
     }
@@ -1019,6 +1023,22 @@ impl Capturer for MacCapturer {
             .as_ref()
             .ok_or(CaptureError::WindowNotFound)?
             .update(region.clone())
+    }
+
+    fn start_app_stage(
+        &mut self,
+        stage: &crate::AppStageCapture,
+        options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        self.stop()?;
+        self.start_app_view_region(app_window::Region::Stage(stage.clone()), options)
+    }
+
+    fn update_app_stage(&mut self, stage: &crate::AppStageCapture) -> Result<()> {
+        self.window_worker
+            .as_ref()
+            .ok_or(CaptureError::WindowNotFound)?
+            .update(app_window::Region::Stage(stage.clone()))
     }
 
     fn start_window(

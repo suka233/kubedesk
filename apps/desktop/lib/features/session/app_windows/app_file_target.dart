@@ -54,6 +54,7 @@ class AppFileTarget extends ChangeNotifier {
   StreamSubscription<Set<SessionPermission>>? _permissionsChanged;
   int? _view;
   int? _display;
+  int? _windowId;
   int? _pointer;
   int? _attempted;
   bool _live = false;
@@ -68,15 +69,16 @@ class AppFileTarget extends ChangeNotifier {
   _DropPhase? _phase;
   ({Offset position, int count, bool allowed})? _hover;
 
-  void update({required int view, required int? display, required bool live}) {
+  void update({required int view, required int? display, required bool live, int? windowId}) {
     if (api == null || _disposed) return;
     final next = display == null ? null : view;
-    if (_view == next && _display == display && _live == live) return;
+    if (_view == next && _display == display && _windowId == windowId && _live == live) return;
     if (_view != next) {
       _unbind();
       _upload = _download = false;
     }
     _display = display;
+    _windowId = windowId;
     _view = next;
     _live = live;
     if (next != null) {
@@ -157,7 +159,7 @@ class AppFileTarget extends ChangeNotifier {
 
   void _filesChanged() {
     final offer = api?.files.value;
-    if (offer != null && offer.displayId == _display) {
+    if (offer != null && offer.displayId == _display && offer.windowId == _windowId) {
       NativeKubeDeskClient.logAppView('event=app_file_offer status=received');
     }
     _syncPolling();
@@ -173,6 +175,7 @@ class AppFileTarget extends ChangeNotifier {
         _pointer == null ||
         offer == null ||
         offer.displayId != _display ||
+        offer.windowId != _windowId ||
         offer.id == _attempted) {
       _poll?.cancel();
       _poll = null;
@@ -193,6 +196,7 @@ class AppFileTarget extends ChangeNotifier {
           !outside ||
           _view != view ||
           _display != offer.displayId ||
+          _windowId != offer.windowId ||
           _pointer != pointer ||
           !_download ||
           !_live ||
@@ -211,6 +215,7 @@ class AppFileTarget extends ChangeNotifier {
         if (!_disposed &&
             _view == view &&
             _display == offer.displayId &&
+            _windowId == offer.windowId &&
             _pointer == pointer &&
             _live &&
             _download) {
@@ -359,7 +364,7 @@ class AppFileTarget extends ChangeNotifier {
     unawaited(_configure(_view));
     NativeKubeDeskClient.logAppView('$event status=starting');
     try {
-      await api!.dropFiles(display, position, paths);
+      await api!.dropFiles(display, position, paths, windowId: _windowId);
       NativeKubeDeskClient.logAppView('$event status=pasted');
       if (!_disposed) _show(_DropPhase.done);
     } catch (error) {

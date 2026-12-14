@@ -227,7 +227,8 @@ impl AppViewControl {
         app_id: u64,
         size: wire::MatchWindowSize,
     ) -> Result<AppViewDisplay> {
-        self.open(Action::TakeOver, app_id, size, false, None).await
+        self.open(Action::TakeOver, app_id, size, false, None, false)
+            .await
     }
 
     pub(crate) async fn take_over_windows(
@@ -235,7 +236,8 @@ impl AppViewControl {
         app_id: u64,
         size: wire::MatchWindowSize,
     ) -> Result<AppViewDisplay> {
-        self.open(Action::TakeOver, app_id, size, true, None).await
+        self.open(Action::TakeOver, app_id, size, true, None, false)
+            .await
     }
 
     pub(crate) async fn open(
@@ -245,6 +247,7 @@ impl AppViewControl {
         size: wire::MatchWindowSize,
         seamless: bool,
         window_selection: Option<wire::AppViewWindowSelection>,
+        use_stage: bool,
     ) -> Result<AppViewDisplay> {
         if window_selection.is_some() && !self.window_choice_supported {
             return Err(Error::AppView(Status::Unsupported));
@@ -255,6 +258,7 @@ impl AppViewControl {
             size: Some(size),
             seamless,
             window_selection,
+            use_stage,
             ..Default::default()
         })
         .await?
@@ -301,7 +305,7 @@ impl ViewerHandle {
     ) -> Result<AppViewDisplay> {
         let seamless = seamless && self.app_view.borrow().windows_supported;
         self.app_view_control
-            .open(Action::Start, app_id, size, seamless, selection)
+            .open(Action::Start, app_id, size, seamless, selection, true)
             .await
     }
 
@@ -332,7 +336,7 @@ impl ViewerHandle {
         size: wire::MatchWindowSize,
     ) -> Result<AppViewDisplay> {
         self.app_view_control
-            .open(Action::Start, app_id, size, false, None)
+            .open(Action::Start, app_id, size, false, None, false)
             .await
     }
 
@@ -344,7 +348,7 @@ impl ViewerHandle {
     ) -> Result<AppViewDisplay> {
         let seamless = self.app_view.borrow().windows_supported;
         self.app_view_control
-            .open(Action::Start, app_id, size, seamless, None)
+            .open(Action::Start, app_id, size, seamless, None, false)
             .await
     }
 
@@ -460,7 +464,7 @@ impl ViewerHandle {
     ) -> Result<AppViewDisplay> {
         let seamless = self.app_view.borrow().windows_supported;
         self.app_view_control
-            .open(Action::TakeOver, app_id, size, seamless, None)
+            .open(Action::TakeOver, app_id, size, seamless, None, false)
             .await
     }
 
@@ -512,6 +516,15 @@ impl ViewerHandle {
 
     /// Checks a physical press for native dragging without injecting mouse input.
     pub async fn probe_app_view_drag(&self, position: wire::MouseMove) -> Result<bool> {
+        self.probe_app_view_window_drag(position, 0).await
+    }
+
+    /// Tests a resize or native drag using window-local pixels on a shared stream.
+    pub async fn probe_app_view_window_drag(
+        &self,
+        position: wire::MouseMove,
+        window_id: u64,
+    ) -> Result<bool> {
         if !self.app_view.borrow().windows_supported {
             return Ok(false);
         }
@@ -520,6 +533,7 @@ impl ViewerHandle {
             .send_request(wire::AppViewRequest {
                 action: Action::ProbeDrag as i32,
                 pointer: Some(position),
+                pointer_window_id: window_id,
                 ..Default::default()
             })
             .await?
@@ -553,6 +567,35 @@ impl ViewerHandle {
             return Err(Error::AppView(Status::NotActive));
         }
         self.send_input(Payload::AppViewPointer(pointer)).await
+    }
+
+    /// Sends window-local input to a named top-level window on a shared stage.
+    pub async fn send_app_stage_pointer(
+        &self,
+        window_id: u64,
+        pointer: wire::AppViewPointer,
+    ) -> Result<()> {
+        if !pointer.position.is_some_and(|position| {
+            self.app_view_control
+                .all_windows
+                .borrow()
+                .values()
+                .any(|snapshot| {
+                    snapshot.windows.iter().any(|window| {
+                        window.window_id == window_id
+                            && window.parent_window_id.is_none()
+                            && window.stage_crop.is_some()
+                            && window.stream_id == Some(position.display_id)
+                    })
+                })
+        }) {
+            return Err(Error::AppView(Status::NotActive));
+        }
+        self.send_input(Payload::AppViewStagePointer(wire::AppViewStagePointer {
+            window_id,
+            pointer: Some(pointer),
+        }))
+        .await
     }
 
     /// Reports the controller window's visibility if both peers negotiated it.
@@ -816,7 +859,13 @@ impl ViewerSession {
                 }
             }
             for display_id in selected.into_iter().filter(|id| {
-                !current.contains(id) || display.as_ref().is_some_and(|app| app.id == *id)
+                (!current.contains(id) || display.as_ref().is_some_and(|app| app.id == *id))
+                    && !(self
+                        .session
+                        .ready()
+                        .is_some_and(|ready| ready.negotiated.app_view_stage)
+                        && display.as_ref().is_some_and(|app| app.seamless)
+                        && is_window_display(list.as_ref(), *id))
             }) {
                 sender
                     .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
@@ -925,6 +974,7 @@ impl ViewerSession {
     pub(super) fn update_app_windows(
         &self,
         mut snapshot: wire::AppViewWindows,
+        stage_supported: bool,
     ) -> Result<(Option<Vec<u64>>, Vec<u64>)> {
         if !self
             .app_view_display(snapshot.app_view_id)
@@ -938,6 +988,10 @@ impl ViewerSession {
             .ok_or(Error::Protocol("missing app view inventory"))?;
         if snapshot.windows.len() > 256 {
             return Err(Error::Protocol("too many application windows"));
+        }
+        let stage = stage_id(&snapshot);
+        if stage.is_some() && !stage_supported {
+            return Err(Error::Protocol("unexpected shared app view stream"));
         }
         for (index, window) in snapshot.windows.iter().enumerate() {
             let parent = window.parent_window_id.and_then(|id| {
@@ -966,8 +1020,35 @@ impl ViewerSession {
                     .iter()
                     .any(|previous| previous.window_id == window.window_id)
                 || child != window.parent_window_id.is_some()
-                || child && parent.is_none_or(|parent| parent.stream_id != window.stream_id)
+                || child
+                    && parent.is_none_or(|parent| {
+                        parent.stream_id != window.stream_id
+                            || parent.stage_crop.is_some() != window.stage_crop.is_some()
+                    })
+                || window.stage_crop.as_ref().is_some_and(|crop| {
+                    stage != window.stream_id.map(|id| (id, crop.layout_generation))
+                        || crop.layout_generation == 0
+                        || crop.width == 0
+                        || crop.height == 0
+                        || !list.displays.iter().any(|display| {
+                            Some(display.id) == window.stream_id
+                                && display.kind() == wire::DisplayKind::AppViewWindow
+                                && display.width <= 4096
+                                && display.height <= 2304
+                                && crop
+                                    .x
+                                    .checked_add(crop.width)
+                                    .is_some_and(|right| right <= display.width)
+                                && crop
+                                    .y
+                                    .checked_add(crop.height)
+                                    .is_some_and(|bottom| bottom <= display.height)
+                        })
+                })
+                || window.stage_crop.is_none()
+                    && stage.is_some_and(|(id, _)| window.stream_id == Some(id))
                 || !child
+                    && window.stage_crop.is_none()
                     && window.stream_id.is_some_and(|id| {
                         !list.displays.iter().any(|display| {
                             display.id == id
@@ -1004,6 +1085,7 @@ impl ViewerSession {
             });
             added_window_streams.extend(ids.iter().copied().filter(|&id| {
                 is_window_display(Some(list), id)
+                    && stage.is_none_or(|(stage_id, _)| id != stage_id)
                     && selected
                         .as_ref()
                         .is_none_or(|current| !current.contains(&id))
@@ -1017,6 +1099,29 @@ impl ViewerSession {
                 self.frames.send_replace(None);
             }
             self.set_selected(ids);
+        }
+        if stage_supported {
+            let previous = self.app_window_lists.borrow();
+            let before = previous.get(&snapshot.app_view_id);
+            let selected = self.selected.borrow();
+            for id in snapshot
+                .windows
+                .iter()
+                .filter(|window| window.parent_window_id.is_none() && window.stage_crop.is_none())
+                .filter_map(|window| window.stream_id)
+            {
+                if selected.as_ref().is_some_and(|ids| ids.contains(&id))
+                    && before.is_none_or(|list| {
+                        !list
+                            .windows
+                            .iter()
+                            .any(|window| window.stream_id == Some(id))
+                    })
+                    && !added_window_streams.contains(&id)
+                {
+                    added_window_streams.push(id);
+                }
+            }
         }
         self.app_window_lists.send_modify(|all| {
             if snapshot.icon_png.is_empty()
@@ -1035,6 +1140,101 @@ impl ViewerSession {
             true
         });
         Ok((replacement, added_window_streams))
+    }
+}
+
+fn stage_id(snapshot: &wire::AppViewWindows) -> Option<(u64, u64)> {
+    snapshot.windows.iter().find_map(|window| {
+        Some((
+            window.stream_id?,
+            window.stage_crop.as_ref()?.layout_generation,
+        ))
+    })
+}
+
+/// Window crops associated with one presentation of a shared application stream.
+pub struct AppViewStageLayout {
+    /// Code carried by matching video frames.
+    pub generation: u64,
+    /// Stage-local physical crop rectangles, keyed by native window ID.
+    pub crops: BTreeMap<u64, wire::AppViewStageRect>,
+}
+
+#[derive(Default)]
+pub(super) struct StageFrames {
+    layouts: BTreeMap<u64, Arc<AppViewStageLayout>>,
+    pending: BTreeMap<u64, Arc<PresentationFrame>>,
+}
+
+impl StageFrames {
+    pub(super) fn retain(&mut self, present: impl Fn(u64) -> bool) {
+        self.layouts.retain(|&id, _| present(id));
+        self.pending.retain(|&id, _| present(id));
+    }
+
+    pub(super) fn update<'a>(
+        &mut self,
+        snapshots: impl Iterator<Item = &'a wire::AppViewWindows>,
+    ) -> (Option<u64>, Option<Arc<PresentationFrame>>) {
+        let mut new = None;
+        for snapshot in snapshots {
+            let Some((id, generation)) = stage_id(snapshot) else {
+                continue;
+            };
+            if self
+                .layouts
+                .get(&id)
+                .is_some_and(|layout| layout.generation >= generation)
+            {
+                continue;
+            }
+            let crops = snapshot
+                .windows
+                .iter()
+                .filter_map(|window| Some((window.window_id, window.stage_crop?)))
+                .collect();
+            self.layouts
+                .insert(id, Arc::new(AppViewStageLayout { generation, crops }));
+            new = Some(id);
+        }
+        let pending = new
+            .and_then(|id| self.pending.remove(&id))
+            .and_then(|frame| self.admit(frame));
+        (new, pending)
+    }
+
+    pub(super) fn admit(
+        &mut self,
+        frame: Arc<PresentationFrame>,
+    ) -> Option<Arc<PresentationFrame>> {
+        let id = frame.display_id;
+        let layout = self.layouts.get(&id);
+        if frame.layout_generation == 0 {
+            return layout.is_none().then_some(frame);
+        }
+        if let Some(layout) = layout
+            && frame.layout_generation <= layout.generation
+        {
+            if frame.layout_generation < layout.generation
+                || !layout.crops.values().all(|rect| {
+                    rect.x
+                        .checked_add(rect.width)
+                        .is_some_and(|right| right <= frame.width)
+                        && rect
+                            .y
+                            .checked_add(rect.height)
+                            .is_some_and(|bottom| bottom <= frame.height)
+                })
+            {
+                return None;
+            }
+            let _ = frame.stage_layout.set(layout.clone());
+            return Some(frame);
+        }
+        // Control and video arrive independently. Keep one future frame and leave
+        // the last matching frame available to every window until control catches up.
+        self.pending.insert(id, frame);
+        None
     }
 }
 

@@ -113,7 +113,11 @@ impl Drag {
                     y: coordinate("y")?,
                 };
                 handle
-                    .upload_app_view_files(position, paths)
+                    .upload_app_view_window_files(
+                        position,
+                        args["window_id"].as_u64().unwrap_or_default(),
+                        paths,
+                    )
                     .await
                     .map_err(failure)?;
                 Value::Null
@@ -246,6 +250,7 @@ pub(crate) fn emit_files(id: &str, selection: AppViewFiles) {
         session_id: id.into(),
         text: json!({
             "id": selection.id, "display": selection.display_id,
+            "window_id": (selection.window_id != 0).then_some(selection.window_id),
             "offered": selection.action() == AppViewFilesAction::Offer,
             "files": files,
         })

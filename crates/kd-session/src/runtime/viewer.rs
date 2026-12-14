@@ -27,7 +27,8 @@ use crate::{
 mod app_view;
 pub(super) use app_view::AppViewControl;
 pub use app_view::{
-    AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,
+    AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewStageLayout,
+    AppViewState,
 };
 mod keyboard;
 mod presentation;
@@ -47,6 +48,8 @@ pub struct PresentedFrame {
     pub decoded_at: Instant,
     /// Encoded video payload size, without transport framing.
     pub encoded_bytes: usize,
+    /// Application stage layout carried by this frame, or zero for other video.
+    pub layout_generation: u64,
 }
 
 /// A single-slot frame stream; overwritten frames never block network or decode work.
@@ -268,6 +271,7 @@ pub struct ViewerHandle {
     grants: watch::Receiver<Vec<Permission>>,
     displays: watch::Receiver<Option<wire::DisplayList>>,
     presentation: VideoPresentation,
+    decoder_resources: watch::Receiver<BTreeMap<u64, usize>>,
     decoded_frames: broadcast::Sender<Arc<PresentedFrame>>,
     selected: watch::Receiver<Option<Vec<u64>>>,
     multi_display: bool,
@@ -475,6 +479,11 @@ impl ViewerHandle {
         self.recording.saved()
     }
 
+    /// Observes live decoders indexed by display ID.
+    pub fn video_decoder_resources(&self) -> watch::Receiver<BTreeMap<u64, usize>> {
+        self.decoder_resources.clone()
+    }
+
     /// Checks local permissions and enqueues one ordered keyboard/pointer event.
     pub async fn send_input(&self, event: Payload) -> Result<()> {
         if !self.grants.borrow().contains(&Permission::Input) {
@@ -492,7 +501,10 @@ impl ViewerHandle {
         let nonblocking = matches!(
             event,
             Payload::MouseMove(_) | Payload::RelativeMouseMove(_) | Payload::MouseWheel(_)
-        ) || matches!(&event, Payload::AppViewPointer(pointer) if !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_))));
+        ) || matches!(&event, Payload::AppViewPointer(pointer) if !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_))))
+            || matches!(&event, Payload::AppViewStagePointer(stage)
+                if stage.pointer.as_ref().is_some_and(|pointer|
+                    !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_)))));
         let (done, received) = if nonblocking {
             (None, None)
         } else {
@@ -939,6 +951,7 @@ pub struct ViewerSession {
     display_frames: watch::Sender<DisplayFrames>,
     decoded_frames: broadcast::Sender<Arc<PresentedFrame>>,
     failed_displays: HashSet<u64>,
+    decoder_resources: Arc<video::DecoderResources>,
     selected: watch::Sender<Option<Vec<u64>>>,
     match_window: watch::Sender<MatchWindowState>,
     match_window_control: MatchWindowControl,
@@ -1109,6 +1122,7 @@ impl ViewerSession {
         } else {
             (None, None)
         };
+        let decoder_resources = Arc::new(video::DecoderResources::new(&session));
         let handle = ViewerHandle {
             collaboration: presence,
             session: Arc::downgrade(&session),
@@ -1125,6 +1139,7 @@ impl ViewerSession {
                 target: Arc::clone(&decode_target),
             },
             decoded_frames: decoded_frames.clone(),
+            decoder_resources: decoder_resources.active.subscribe(),
             selected: observed_selection,
             multi_display,
             virtual_display,
@@ -1161,6 +1176,7 @@ impl ViewerSession {
                 display_frames,
                 decoded_frames,
                 failed_displays: HashSet::new(),
+                decoder_resources,
                 selected,
                 match_window,
                 match_window_control,
@@ -1391,6 +1407,7 @@ impl ViewerSession {
         let mut app_focus = None;
         let mut app_nonce = 0_u64;
         let mut legacy_closed_windows = BTreeMap::new();
+        let mut stage_frames = app_view::StageFrames::default();
         let (hidden_video, _) = watch::channel(HashSet::new());
         let mut display_codecs = HashMap::new();
         let mut windows_request: Option<(u64, oneshot::Sender<Selection>)> = None;
@@ -1528,6 +1545,7 @@ impl ViewerSession {
                             }
                             let present = |id: u64| list.displays.iter().any(|display| display.id == id);
                             display_codecs.retain(|id, _| *id >= 1 << 40 || present(*id));
+                            stage_frames.retain(present);
                             let selection = self.selected.borrow().clone();
                             if match_answered && desktop_active && self.grants.borrow().contains(&Permission::View)
                                 && changing_displays
@@ -1704,7 +1722,15 @@ impl ViewerSession {
                             }
                         }
                         Some(Payload::AppViewWindows(snapshot)) if ready.negotiated.app_view_windows => {
-                            let (replacement, added) = self.update_app_windows(snapshot)?;
+                            let (replacement, mut added) = self.update_app_windows(snapshot, ready.negotiated.app_view_stage)?;
+                            let (new_stage, pending) = stage_frames.update(self.app_window_lists.borrow().values());
+                            if let Some(frame) = pending {
+                                self.present_display_frame(frame, multi_display).await;
+                            } else if let Some(id) = new_stage
+                                && self.selected.borrow().as_ref().is_some_and(|ids| ids.contains(&id))
+                            {
+                                added.push(id);
+                            }
                             if let Some(display_ids) = replacement {
                                 sender.send(message(Payload::SubscribeDisplays(wire::SubscribeDisplays { display_ids, ..Default::default() }))).await?;
                             }
@@ -1878,11 +1904,12 @@ impl ViewerSession {
                             let hidden = hidden_video.subscribe();
                             let target = self.decode_target.clone();
                             let diagnostic_frames = self.decoded_frames.clone();
+                            let decoder_resources = self.decoder_resources.clone();
                             #[cfg(feature = "recording")]
                             let recording = self.recording.clone();
                             let worker = self.workers.spawn(async move {
                                 let _keepalive = channel_sender;
-                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, (&incoming, diagnostic_frames, target), (selection, hidden), #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
+                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, (&incoming, diagnostic_frames, target, decoder_resources), (selection, hidden), #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
                                     && !matches!(error, Error::ChannelReplaced | Error::EmptyChannel) { let _ = incoming.send(Inbound::Error(error)).await; }
                                 let _ = incoming.send(Inbound::VideoEnded(channel)).await;
                             });
@@ -2249,16 +2276,8 @@ impl ViewerSession {
                                         tokio::task::spawn_blocking(move || super::window_pixel_trace::decoder_output(&frame, codec));
                                     }
                                 }
-                                if self.decoded_frames.receiver_count() > 0 && let Some(cpu) = frame.clone().cpu_async().await {
-                                    let _ = self.decoded_frames.send(cpu);
-                                }
-                                self.display_frames.send_modify(|frames| {
-                                    if !multi_display { frames.clear(); }
-                                    frames.insert(display_id, frame.clone());
-                                });
-                                self.frames.send_replace(Some(frame));
-                                if self.failed_displays.remove(&display_id) {
-                                    let _ = self.session.events.send(SessionEvent::DisplayStreamRecovered { display_id });
+                                if let Some(frame) = stage_frames.admit(frame) {
+                                    self.present_display_frame(frame, multi_display).await;
                                 }
                             }
                         }
@@ -2453,7 +2472,42 @@ impl ViewerSession {
         Ok(())
     }
 
+    async fn present_display_frame(&mut self, frame: Arc<PresentationFrame>, multi_display: bool) {
+        if !self.grants.borrow().contains(&Permission::View) {
+            return;
+        }
+        let display_id = frame.display_id;
+        if self.decoded_frames.receiver_count() > 0
+            && let Some(cpu) = frame.clone().cpu_async().await
+        {
+            let _ = self.decoded_frames.send(cpu);
+        }
+        self.display_frames.send_modify(|frames| {
+            if !multi_display {
+                frames.clear();
+            }
+            frames.insert(display_id, frame.clone());
+        });
+        self.frames.send_replace(Some(frame));
+        if self.failed_displays.remove(&display_id) {
+            let _ = self
+                .session
+                .events
+                .send(SessionEvent::DisplayStreamRecovered { display_id });
+        }
+    }
+
     fn set_selected(&self, ids: Vec<u64>) {
+        self.frames.send_if_modified(|frame| {
+            if frame
+                .as_ref()
+                .is_some_and(|frame| frame.display_id < 1 << 40 && !ids.contains(&frame.display_id))
+            {
+                *frame = None;
+                return true;
+            }
+            false
+        });
         self.display_frames
             .send_modify(|frames| frames.retain(|id, _| *id >= 1 << 40 || ids.contains(id)));
         self.selected.send_replace(Some(ids));

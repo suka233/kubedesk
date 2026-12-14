@@ -12,7 +12,7 @@ use std::{
 use async_trait::async_trait;
 use kd_a11y::{PermissionStatus, WindowId};
 use kd_capture::{
-    CaptureError, DesktopApplication, DesktopWindow, DisplayArrangement, LogicalPoint,
+    CaptureError, DesktopApplication, DesktopWindow, DisplayArrangement, DisplayInfo, LogicalPoint,
     MatchRecoveryControls, Rect, VirtualDisplay,
 };
 use kd_session::runtime::{
@@ -30,6 +30,7 @@ use crate::HostSecuritySettings;
 
 mod activity;
 mod choices;
+mod stage;
 mod windows;
 
 type Outcome<T> = Result<T, AppViewStatus>;
@@ -158,6 +159,7 @@ impl AppViewBackend for Backend {
         size: MatchWindowSize,
         seamless: bool,
         selection: AppViewStartWindows,
+        stage_limit: Option<(u32, u32)>,
         reservation: AppViewReservation,
     ) -> Outcome<Box<dyn AppViewLease>> {
         let catalog = self.catalog.clone();
@@ -250,6 +252,7 @@ impl AppViewBackend for Backend {
                     replacement: None,
                     windows: HashMap::new(),
                     window_updates: seamless.then(Arc::default),
+                    stage: stage_limit.map(stage::Placement::new),
                     choices: selective.then(choices::WindowChoices::new),
                     ax_windows: Vec::new(),
                     window_classification,
@@ -746,6 +749,7 @@ struct DesktopApp {
     replacement: Option<VirtualDisplay>,
     windows: HashMap<Window, SavedWindow>,
     window_updates: Option<Arc<windows::WindowUpdates>>,
+    stage: Option<stage::Placement>,
     choices: Option<choices::WindowChoices>,
     ax_windows: Vec<native::AppWindow>,
     window_classification: windows::WindowClassification,
@@ -879,6 +883,9 @@ impl DesktopApp {
         }
         if self.windows.is_empty() && !create {
             return Err(Code::NoWindow);
+        }
+        if let Some(stage) = &self.stage {
+            stage.limit_mode(&mut size);
         }
         let mut largest = (0.0_f64, 0.0_f64);
         if seamless {
@@ -1126,6 +1133,13 @@ impl DesktopApp {
         } else {
             Ok(())
         };
+        let registry = self.registry.clone();
+        let _changes = self.stage.as_ref().map(|_| {
+            registry
+                .window_moves
+                .lock()
+                .expect("window placement changes")
+        });
         let publication = self.publish_windows(recheck_offscreen);
         placement.and(publication)
     }
@@ -1212,52 +1226,35 @@ impl DesktopApp {
             self.process.pid,
             observed,
             |classification| {
-                let stage = self
-                    .display
-                    .as_ref()
-                    .ok_or(Code::NotActive)?
-                    .info()
-                    .map_err(display_error)?;
+                let display = self.display.as_mut().ok_or(Code::NotActive)?;
+                let info = display.info().map_err(display_error)?;
                 let foreground = kd_capture::macos_foreground_application()
                     .is_some_and(|app| app.pid == self.process.pid);
-                Ok(windows::inventory(
-                    &self.ax_windows,
-                    quartz,
-                    &stage,
-                    self.process.pid,
-                    foreground,
-                    |window| self.windows.get(&window).is_some_and(|saved| saved.placed),
-                    classification,
-                ))
+                let mut inventory = |quartz: &[DesktopWindow], info: &DisplayInfo| {
+                    windows::inventory(
+                        &self.ax_windows,
+                        quartz,
+                        info,
+                        self.process.pid,
+                        foreground,
+                        |window| self.windows.get(&window).is_some_and(|saved| saved.placed),
+                        classification,
+                    )
+                };
+                let observed_windows = inventory(quartz, &info);
+                if let Some(stage) = &mut self.stage
+                    && stage.arrange(display, &info, self.process, &observed_windows)?
+                {
+                    let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+                    return Ok(inventory(&quartz, &display.info().map_err(display_error)?));
+                }
+                Ok(observed_windows)
             },
         )
     }
 
     fn grow_stage(&mut self, content: (f64, f64)) -> Outcome<PlacementArea> {
-        let display = self.display.as_mut().ok_or(Code::NotActive)?;
-        let display_id = display.id();
-        let stage = display.info().map_err(display_error)?;
-        let area = PlacementArea::read(display, true)?;
-        let (width, height) = area.pixels_for_content(content, stage.scale_factor);
-        let limit = display.maximum_size();
-        let width = stage.width.max(width.min(limit.0 & !1));
-        let height = stage.height.max(height.min(limit.1 & !1));
-        if (width, height) != (stage.width, stage.height) {
-            match display.resize_app_view((width, height)) {
-                Ok(()) => tracing::info!(
-                    display_id,
-                    width,
-                    height,
-                    "app view display grew to fit window"
-                ),
-                Err(error) => {
-                    tracing::info!(display_id, width, height, %error, "could not grow app view display")
-                }
-            }
-            DisplayArrangement::position_app_views().map_err(display_error)?;
-            return PlacementArea::read(display, true);
-        }
-        Ok(area)
+        grow_stage_display(self.display.as_mut().ok_or(Code::NotActive)?, content)
     }
 
     fn operate_window(&mut self, operation: wire::AppViewWindowOperation) -> Outcome<()> {
@@ -1406,7 +1403,11 @@ impl DesktopApp {
         result
     }
 
-    fn resize(&mut self, size: MatchWindowSize) -> Outcome<()> {
+    fn resize(&mut self, mut size: MatchWindowSize) -> Outcome<()> {
+        if let Some(stage) = &mut self.stage {
+            stage.limit_mode(&mut size);
+            stage.invalidate();
+        }
         let registry = self.registry.clone();
         let _changes = registry
             .window_moves
@@ -1866,6 +1867,32 @@ impl SavedWindow {
             }
         }
     }
+}
+
+fn grow_stage_display(display: &mut VirtualDisplay, content: (f64, f64)) -> Outcome<PlacementArea> {
+    let display_id = display.id();
+    let stage = display.info().map_err(display_error)?;
+    let area = PlacementArea::read(display, true)?;
+    let (width, height) = area.pixels_for_content(content, stage.scale_factor);
+    let limit = display.maximum_size();
+    let width = stage.width.max(width.min(limit.0 & !1));
+    let height = stage.height.max(height.min(limit.1 & !1));
+    if (width, height) != (stage.width, stage.height) {
+        match display.resize_app_view((width, height)) {
+            Ok(()) => tracing::info!(
+                display_id,
+                width,
+                height,
+                "app view display grew to fit window"
+            ),
+            Err(error) => {
+                tracing::info!(display_id, width, height, %error, "could not grow app view display")
+            }
+        }
+        DisplayArrangement::position_app_views().map_err(display_error)?;
+        return PlacementArea::read(display, true);
+    }
+    Ok(area)
 }
 
 fn window_display(bounds: LogicalRect, layout: &[(u32, Rect)]) -> Outcome<(u32, LogicalRect)> {

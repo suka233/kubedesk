@@ -68,8 +68,13 @@ impl HostSession {
         });
         let total_area = requested
             .iter()
-            .filter_map(|&id| self.displays.get(id))
-            .map(|display| u64::from(display.width) * u64::from(display.height))
+            .filter_map(|&id| {
+                let display = self.displays.get(id)?;
+                Some(self.app_stage_stream(id).map_or_else(
+                    || u64::from(display.width) * u64::from(display.height),
+                    |(_, area)| area,
+                ))
+            })
             .sum();
         for &id in &requested {
             if captures.iter().any(|capture| capture.id == id) {
@@ -81,11 +86,15 @@ impl HostSession {
             };
             let dimensions = (display.width, display.height);
             let app_window = self.displays.is_app_view_window(id);
+            let stage = self.app_stage_stream(id);
             let text = app_window && !LatencyReferences::baseline_requested();
             let congestion = congestion.for_display(id, text);
             let rate = display_rate(
                 &congestion.sample,
-                u64::from(display.width) * u64::from(display.height),
+                stage.map_or(
+                    u64::from(display.width) * u64::from(display.height),
+                    |(_, area)| area,
+                ),
                 total_area,
             );
             let desktop = self.desktop_video(id);
@@ -190,7 +199,13 @@ impl HostSession {
                 shared,
                 _app_view: app_view,
                 app_window_state: app_window.then_some(AppWindowCaptureState::Starting),
-                window_video: text.then(|| WindowVideo::new(self.app_window_presence(id))),
+                window_video: (text || stage.is_some()).then(|| {
+                    let mut video = WindowVideo::new(self.app_window_presence(id));
+                    if let Some(stage) = stage {
+                        video.set_stage(stage);
+                    }
+                    video
+                }),
                 latency_references: app_window
                     .then(LatencyReferences::from_environment)
                     .flatten(),
@@ -201,6 +216,21 @@ impl HostSession {
         captures.sort_by_key(|capture| requested.iter().position(|id| *id == capture.id));
         apply_display_rates(captures);
         Ok(())
+    }
+
+    pub(super) fn update_stage_video(&self, captures: &mut [Capture]) {
+        for capture in captures.iter_mut() {
+            if let Some(stage) = self.app_stage_stream(capture.id)
+                && let Some(video) = &mut capture.window_video
+            {
+                let changed = video.set_stage(stage);
+                let restored = video.set_presence(self.app_window_presence(capture.id));
+                if changed || restored {
+                    capture.request_keyframe();
+                }
+            }
+        }
+        apply_display_rates(captures);
     }
 }
 

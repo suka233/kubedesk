@@ -27,32 +27,46 @@ class AppPointerSender {
   /// The longest a send waits for [barrier].
   static const Duration barrierLimit = Duration(milliseconds: 300);
 
-  void move(int stream, int x, int y) {
+  void move(int stream, int x, int y, {int? windowId}) {
     final last = _queue.isEmpty ? null : _queue.last;
-    if (last != null && last.event is AppViewPointerMove && last.stream == stream) {
+    if (last != null &&
+        last.event is AppViewPointerMove &&
+        last.stream == stream &&
+        last.event.windowId == windowId) {
       _queue
         ..removeLast()
-        ..add(_Item(stream, x, y, const AppViewPointerMove()));
+        ..add(_Item(stream, x, y, AppViewPointerMove(windowId: windowId)));
     } else {
-      _queue.add(_Item(stream, x, y, const AppViewPointerMove()));
+      _queue.add(_Item(stream, x, y, AppViewPointerMove(windowId: windowId)));
     }
     _pump();
   }
 
-  void button(int stream, int x, int y, MouseButton button, {required bool down}) {
-    _queue.add(_Item(stream, x, y, AppViewPointerButton(button, down: down)));
+  void button(int stream, int x, int y, MouseButton button, {required bool down, int? windowId}) {
+    _queue.add(_Item(stream, x, y, AppViewPointerButton(button, down: down, windowId: windowId)));
     _pump();
   }
 
-  void wheel(int stream, int x, int y, double dx, double dy) {
+  void wheel(int stream, int x, int y, double dx, double dy, {int? windowId}) {
     final last = _queue.isEmpty ? null : _queue.last;
     final event = last?.event;
-    if (last != null && event is AppViewPointerWheel && last.stream == stream && event.pixels) {
+    if (last != null &&
+        event is AppViewPointerWheel &&
+        last.stream == stream &&
+        event.windowId == windowId &&
+        event.pixels) {
       _queue
         ..removeLast()
-        ..add(_Item(stream, x, y, AppViewPointerWheel(event.dx + dx, event.dy + dy)));
+        ..add(
+          _Item(
+            stream,
+            x,
+            y,
+            AppViewPointerWheel(event.dx + dx, event.dy + dy, windowId: windowId),
+          ),
+        );
     } else {
-      _queue.add(_Item(stream, x, y, AppViewPointerWheel(dx, dy)));
+      _queue.add(_Item(stream, x, y, AppViewPointerWheel(dx, dy, windowId: windowId)));
     }
     _pump();
   }

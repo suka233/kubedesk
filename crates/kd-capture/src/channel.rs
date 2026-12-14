@@ -26,6 +26,7 @@ struct Packet {
     sequence: u64,
     frame: Option<Frame>,
     error: Option<CaptureError>,
+    layout_generation: u64,
     timing_readers: AtomicUsize,
     ready_at: Option<Instant>,
     dxgi: Option<DxgiCaptureTiming>,
@@ -148,6 +149,20 @@ impl FrameSender {
 
     /// Publishes a frame with any source timing observed for that frame.
     pub fn send_with_timing(&self, frame: Frame, dxgi: Option<DxgiCaptureTiming>) -> bool {
+        self.publish(frame, dxgi, 0)
+    }
+
+    /// Publishes stage pixels with the layout verified by the native capturer.
+    pub fn send_with_layout(&self, frame: Frame, layout_generation: u64) -> bool {
+        self.publish(frame, None, layout_generation)
+    }
+
+    fn publish(
+        &self,
+        frame: Frame,
+        dxgi: Option<DxgiCaptureTiming>,
+        layout_generation: u64,
+    ) -> bool {
         if self.is_closed() {
             return false;
         }
@@ -159,6 +174,7 @@ impl FrameSender {
             packet.dxgi = packet.ready_at.and(dxgi);
             packet.sequence = packet.sequence.wrapping_add(1);
             packet.frame = Some(frame);
+            packet.layout_generation = layout_generation;
             true
         });
         true
@@ -297,6 +313,11 @@ impl FrameReceiver {
     /// The first frame and frames after a drop invalidate dirty-region metadata,
     /// ensuring incremental consumers refresh all pixels after missing updates.
     pub async fn recv(&mut self) -> Option<Frame> {
+        self.recv_with_layout().await.map(|(frame, _)| frame)
+    }
+
+    /// Receives a frame with its verified stage layout generation, or zero for other video.
+    pub async fn recv_with_layout(&mut self) -> Option<(Frame, u64)> {
         loop {
             self.inner.changed().await.ok()?;
             let packet = self.inner.borrow_and_update();
@@ -319,7 +340,7 @@ impl FrameReceiver {
                 timing.last = packet.ready_at.map(|at| (frame.timestamp, at, packet.dxgi));
             }
             self.sequence = packet.sequence;
-            return Some(frame);
+            return Some((frame, packet.layout_generation));
         }
     }
 }

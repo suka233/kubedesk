@@ -132,6 +132,7 @@ message SessionMessage {
     AppViewRequest app_view_multi_request = 871;
     AppViewResult app_view_multi_result = 872;
     AppViewWindowVisibility app_view_window_visibility = 873;
+    AppViewStagePointer app_view_stage_pointer = 874;
   }
 }
 
@@ -189,6 +190,8 @@ message Hello {
   bool video_decode_feedback = 883;
   // Supports choosing which top-level windows to open in an application view.
   bool app_view_window_choice = 884;
+  // Supports one shared stage video stream for a seamless application.
+  bool app_view_stage = 885;
 }
 
 message Presence {
@@ -898,6 +901,10 @@ message AppViewRequest {
   // Used with Start, TakeOver and OpenWindows when app_view_window_choice is negotiated.
   // Omitting the choice on Start or TakeOver opens the frontmost window (all on legacy peers).
   AppViewWindowSelection window_selection = 861;
+  // Window to hit-test when ProbeDrag addresses a shared stage stream.
+  uint64 pointer_window_id = 862;
+  // Selects stage video when both peers negotiated it.
+  bool use_stage = 863;
 }
 
 message AppViewWindowSelection {
@@ -1010,6 +1017,16 @@ message AppViewWindow {
   uint32 capture_height_px = 18;
   AppViewWindowRect title_bar = 19;
   AppViewWindowRect window_buttons = 20;
+  // Physical pixel rectangle within the shared video frame, when present.
+  AppViewStageRect stage_crop = 21;
+}
+
+message AppViewStageRect {
+  uint32 x = 1;
+  uint32 y = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  uint64 layout_generation = 5;
 }
 
 // Logical points from the top-left corner of the uncropped window.
@@ -1094,6 +1111,11 @@ message AppViewPointer {
   }
 }
 
+message AppViewStagePointer {
+  AppViewPointer pointer = 1;
+  uint64 window_id = 2;
+}
+
 message AppViewNotification {
   string app_name = 1;
   string title = 2;
@@ -1146,6 +1168,8 @@ message AppViewFiles {
   repeated AppViewFile files = 4;
   // Upload position in physical pixels to select a window on the application display.
   MouseMove drop_point = 5;
+  // Top-level window for a file drag using shared stage video.
+  uint64 window_id = 6;
 }
 
 message AppViewFile {
@@ -1252,6 +1276,8 @@ message VideoFrame {
   // Nonzero only on the negotiated window stream. Also the target's pointer ID.
   uint64 workspace_input_id = 8;
   VideoFrameTiming timing = 9;
+  // Zero for independent window, desktop and workspace video.
+  uint64 layout_generation = 10;
 }
 
 // Present on measured desktop frames only. Times are local to the device clock.

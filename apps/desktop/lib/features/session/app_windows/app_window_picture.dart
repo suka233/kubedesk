@@ -35,6 +35,7 @@ class AppWindowPicture extends StatelessWidget {
     required this.pixelRatio,
     this.cornerPx = 0,
     this.stretch = const Offset(1, 1),
+    this.textureId,
   });
 
   final RemoteSession session;
@@ -44,6 +45,7 @@ class AppWindowPicture extends StatelessWidget {
   final double pixelRatio;
   final double cornerPx;
   final Offset stretch;
+  final int? textureId;
 
   @override
   Widget build(BuildContext context) {
@@ -58,8 +60,12 @@ class AppWindowPicture extends StatelessWidget {
     );
     final radius = cornerPx / ratio;
     final fill = math.min(radius * kAppCornerFillFactor, math.min(shown.width, shown.height) / 2);
-    Widget picture({bool showFailure = true}) =>
-        DisplayPicture(session: session, displayId: streamId, showFailure: showFailure);
+    Widget picture({bool showFailure = true}) => DisplayPicture(
+      session: session,
+      displayId: streamId,
+      showFailure: showFailure,
+      presentedTextureId: textureId,
+    );
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -106,6 +112,56 @@ class AppWindowPicture extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Paints the crop that belongs to the texture's presented layout.
+class AppStageWindowPicture extends StatelessWidget {
+  const AppStageWindowPicture({
+    super.key,
+    required this.session,
+    required this.window,
+    required this.pixelRatio,
+    required this.cornerPx,
+  });
+
+  final RemoteSession session;
+  final AppViewWindow window;
+  final double pixelRatio;
+  final double cornerPx;
+
+  @override
+  Widget build(BuildContext context) {
+    final stream = window.streamId;
+    if (stream == null || session is! AppViewStagePresentation) return const SizedBox.expand();
+    final presentation = session as AppViewStagePresentation;
+    return StreamBuilder<void>(
+      stream: presentation.appStageFrameChanges,
+      builder: (context, _) {
+        // The session pairs video with the original inventory before submission.
+        // The local window size can already be from a different inventory.
+        final frame = presentation.appStageFrame(stream);
+        final crop = frame?.crops[window.windowId];
+        if (frame == null || crop == null) {
+          return DisplayFailureLayer(session: session, displayId: stream);
+        }
+        return LayoutBuilder(
+          builder: (context, box) => AppWindowPicture(
+            session: session,
+            streamId: stream,
+            textureId: frame.textureId,
+            picturePx: frame.size,
+            region: crop,
+            pixelRatio: pixelRatio,
+            cornerPx: cornerPx,
+            stretch: Offset(
+              box.maxWidth * pixelRatio / crop.width,
+              box.maxHeight * pixelRatio / crop.height,
+            ),
+          ),
+        );
+      },
     );
   }
 }

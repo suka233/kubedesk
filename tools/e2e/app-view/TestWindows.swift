@@ -410,6 +410,69 @@ final class MenuMarker: NSView {
     }
 }
 
+private let stageColors: [(Double, Double, Double)] = [
+    (0.83, 0.20, 0.19), (0.18, 0.72, 0.24), (0.21, 0.28, 0.83),
+    (0.83, 0.74, 0.17), (0.67, 0.20, 0.75), (0.20, 0.72, 0.79),
+]
+
+@MainActor
+final class StagePattern: NSView {
+    private let color: NSColor
+    private var ticking: Timer?
+    private var counter = 0
+    var toggle: ((Bool) -> Void)?
+
+    init(number: Int) {
+        let (r, g, b) = stageColors[(number - 1) % stageColors.count]
+        color = NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("StagePattern is created in code") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        color.setFill()
+        dirtyRect.fill()
+        guard ticking != nil else { return }
+        for y in 0..<12 {
+            for x in 0..<16 {
+                let value = (x * 107 + y * 71 + counter * (x + y + 11)) & 255
+                NSColor(white: Double(value) / 255, alpha: 1).setFill()
+                NSRect(x: 18 + x * 8, y: 18 + y * 8, width: 8, height: 8).fill()
+            }
+        }
+    }
+
+    func animate(_ enabled: Bool) {
+        ticking?.invalidate()
+        ticking = nil
+        needsDisplay = true
+        if enabled {
+            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.counter += 1
+                    self?.needsDisplay = true
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            ticking = timer
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        toggle?(event.locationInWindow.x > 125)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let menu = NSMenu()
+        let marker = NSMenuItem(title: "Capture marker", action: nil, keyEquivalent: "")
+        marker.view = MenuMarker(frame: NSRect(x: 0, y: 0, width: 160, height: 32))
+        menu.addItem(marker)
+        menu.addItem(withTitle: "Fixture menu", action: nil, keyEquivalent: "")
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+}
+
 final class BorderlessWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -440,7 +503,8 @@ final class TitleStrip: NSView {
 final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let events: EventLog
     private let latency: (LatencyMode, String)?
-    private let windowChoice: Bool
+    private let choiceCount: Int
+    private var stageAnimation = false
     private var mainWindow: NSWindow!
     private var mainTargets: [String: NSView] = [:]
     private var secondWindow: NSWindow?
@@ -449,10 +513,10 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     private var badgeIsSet = false
     private let fileSource = FileSource()
 
-    init(events: EventLog, latency: (LatencyMode, String)?, windowChoice: Bool) {
+    init(events: EventLog, latency: (LatencyMode, String)?, choiceCount: Int) {
         self.events = events
         self.latency = latency
-        self.windowChoice = windowChoice
+        self.choiceCount = choiceCount
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -470,15 +534,15 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             window.delegate = self
             window.contentView = LatencyView(mode: mode, startFile: startFile, events: events)
             mainWindow = window
-        } else if windowChoice {
-            for _ in 0..<3 { showChoiceWindow() }
+        } else if choiceCount > 0 {
+            for _ in 0..<choiceCount { showChoiceWindow() }
             mainWindow = choiceWindows[0]
         } else {
             let (window, targets) = makeMainWindow()
             mainWindow = window
             mainTargets = targets
         }
-        if !windowChoice {
+        if choiceCount == 0 {
             mainWindow.center()
             mainWindow.makeKeyAndOrderFront(nil)
         }
@@ -510,7 +574,7 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         bar.addItem(application)
         let tests = NSMenuItem()
         tests.submenu = NSMenu(title: "Test Windows")
-        if windowChoice {
+        if choiceCount > 0 {
             let newWindow = menuItem("New Window", #selector(showChoiceWindow))
             newWindow.keyEquivalent = "n"
             newWindow.keyEquivalentModifierMask = .command
@@ -542,6 +606,21 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.backgroundColor = NSColor(srgbRed: 0.08, green: 0.71, blue: 0.79, alpha: 1)
+        if choiceCount == 6 {
+            let pattern = StagePattern(number: number)
+            pattern.toggle = { [weak self, weak pattern] all in
+                guard let self else { return }
+                if all {
+                    self.stageAnimation.toggle()
+                    for window in self.choiceWindows {
+                        (window.contentView as? StagePattern)?.animate(self.stageAnimation)
+                    }
+                } else {
+                    pattern?.animate(true)
+                }
+            }
+            window.contentView = pattern
+        }
         window.delegate = self
         choiceWindows.append(window)
         window.makeKeyAndOrderFront(nil)
@@ -825,14 +904,16 @@ enum Application {
     static func main() {
         let arguments = CommandLine.arguments
         let latency: (LatencyMode, String)?
-        let windowChoice = arguments.count == 4 && arguments[3] == "--window-choice"
+        let choiceCount = arguments.count == 4
+            ? ["--window-choice": 3, "--shared-stage": 6][arguments[3]] ?? 0
+            : 0
         if arguments.count == 6, arguments[3] == "--latency",
            let mode = LatencyMode(rawValue: arguments[4]) {
             latency = (mode, arguments[5])
-        } else if arguments.count == 3 || windowChoice {
+        } else if arguments.count == 3 || choiceCount > 0 {
             latency = nil
         } else {
-            FileHandle.standardError.write(Data("Usage: TestWindows --events FILE [--window-choice | --latency still|cadence|scroll|drag START_FILE]\n".utf8))
+            FileHandle.standardError.write(Data("Usage: TestWindows --events FILE [--window-choice | --shared-stage | --latency still|cadence|scroll|drag START_FILE]\n".utf8))
             exit(2)
         }
         guard arguments[1] == "--events" else {
@@ -842,7 +923,7 @@ enum Application {
         do {
             let app = NSApplication.shared
             let delegate = TestWindows(events: try EventLog(path: arguments[2]), latency: latency,
-                                       windowChoice: windowChoice)
+                                       choiceCount: choiceCount)
             app.setActivationPolicy(.regular)
             app.delegate = delegate
             withExtendedLifetime(delegate) { app.run() }

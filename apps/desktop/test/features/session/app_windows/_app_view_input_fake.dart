@@ -27,7 +27,12 @@ class FakeAppViewInput implements AppViewInputDetails {
   }
 
   @override
-  Future<void> dropFiles(int displayId, (int, int) position, List<String> localPaths) async {
+  Future<void> dropFiles(
+    int displayId,
+    (int, int) position,
+    List<String> localPaths, {
+    int? windowId,
+  }) async {
     drops.add((displayId, position, localPaths));
     await uploaded?.future;
   }

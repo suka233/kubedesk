@@ -607,6 +607,7 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
                 data: b"encoded-frame".to_vec(),
                 workspace_input_id: 0,
                 timing: None,
+                layout_generation: 0,
             }
         ),
         session!(

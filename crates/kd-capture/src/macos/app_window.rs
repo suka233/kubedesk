@@ -1,5 +1,5 @@
 use super::*;
-use crate::popup_trace;
+use crate::{AppStageCapture, popup_trace};
 use objc2_core_foundation::CFArray;
 use std::{collections::BTreeSet, sync::atomic::AtomicBool, thread};
 
@@ -22,6 +22,7 @@ fn display_clock() -> u64 {
 struct Update {
     region: Arc<Region>,
     observed: Instant,
+    requested_at: u64,
     generation: u64,
     refresh_filter: bool,
 }
@@ -34,6 +35,13 @@ pub(super) enum Region {
         pixels: (u32, u32),
     },
     Window(AppWindowCapture),
+    Stage(AppStageCapture),
+}
+
+impl From<AppWindowCapture> for Region {
+    fn from(region: AppWindowCapture) -> Self {
+        Self::Window(region)
+    }
 }
 
 impl Region {
@@ -41,6 +49,7 @@ impl Region {
         match self {
             Self::Application { display, .. } => *display,
             Self::Window(region) => region.display,
+            Self::Stage(stage) => stage.display,
         }
     }
 
@@ -48,6 +57,7 @@ impl Region {
         match self {
             Self::Application { pid, .. } => *pid,
             Self::Window(region) => region.windows[0].owner_pid,
+            Self::Stage(stage) => stage.pid,
         }
     }
 
@@ -55,12 +65,13 @@ impl Region {
         match self {
             Self::Application { pixels, .. } => *pixels,
             Self::Window(region) => region.pixels,
+            Self::Stage(stage) => stage.pixels,
         }
     }
 
     fn window_id(&self) -> Option<u64> {
         match self {
-            Self::Application { .. } => None,
+            Self::Application { .. } | Self::Stage(_) => None,
             Self::Window(region) => Some(region.windows[0].id),
         }
     }
@@ -72,18 +83,26 @@ impl Region {
         layer_zero: bool,
         roots: Option<&BTreeSet<u64>>,
     ) -> bool {
+        if let Self::Stage(stage) = self {
+            return pid != Some(stage.pid)
+                || stage
+                    .windows
+                    .binary_search_by_key(&id, |(id, _)| *id)
+                    .is_err();
+        }
         pid != Some(self.pid())
             || self.excluded_windows().contains(&id)
             || layer_zero
                 && roots.is_some_and(|roots| match self {
                     Self::Application { .. } => !roots.contains(&id),
+                    Self::Stage(_) => unreachable!("stage allowlist handled above"),
                     Self::Window(region) => !region.windows.iter().any(|window| window.id == id),
                 })
     }
 
     fn excluded_windows(&self) -> &[u64] {
         match self {
-            Self::Application { .. } => &[],
+            Self::Application { .. } | Self::Stage(_) => &[],
             Self::Window(region) => &region.excluded_windows,
         }
     }
@@ -91,6 +110,9 @@ impl Region {
     fn same_crop(&self, next: &Self) -> bool {
         match (self, next) {
             (Self::Window(a), Self::Window(b)) => same_crop(a, b),
+            (Self::Stage(a), Self::Stage(b)) => {
+                a.pixels == b.pixels && a.fps == b.fps && a.generation == b.generation
+            }
             _ => self.pixels() == next.pixels(),
         }
     }
@@ -116,15 +138,16 @@ pub(super) struct Regions {
 }
 
 impl Regions {
-    fn request(&mut self, region: AppWindowCapture) {
+    fn request(&mut self, region: impl Into<Region>) {
         self.requested += 1;
         let refresh_filter = self
             .pending
             .as_ref()
             .is_some_and(|update| update.refresh_filter);
         self.pending = Some(Update {
-            region: Arc::new(Region::Window(region)),
+            region: Arc::new(region.into()),
             observed: Instant::now(),
+            requested_at: display_clock(),
             generation: self.requested,
             refresh_filter,
         });
@@ -207,6 +230,7 @@ impl Worker {
                 let initial = Update {
                     region: Arc::new(region),
                     observed,
+                    requested_at: display_clock(),
                     generation: 0,
                     refresh_filter: false,
                 };
@@ -277,7 +301,7 @@ impl Worker {
         Ok((worker, frames, content_ready))
     }
 
-    pub(super) fn update(&self, region: AppWindowCapture) -> Result<()> {
+    pub(super) fn update(&self, region: impl Into<Region>) -> Result<()> {
         self.regions
             .lock()
             .expect("window capture regions")
@@ -321,7 +345,15 @@ pub(super) struct Capture {
 }
 
 fn window_targets_changed(current: &Region, next: &Region) -> bool {
-    matches!((current, next), (Region::Window(a), Region::Window(b)) if a.windows != b.windows)
+    match (current, next) {
+        (Region::Window(a), Region::Window(b)) => a.windows != b.windows,
+        (Region::Stage(a), Region::Stage(b)) => !a
+            .windows
+            .iter()
+            .map(|(id, _)| id)
+            .eq(b.windows.iter().map(|(id, _)| id)),
+        _ => false,
+    }
 }
 
 fn same_crop(a: &AppWindowCapture, b: &AppWindowCapture) -> bool {
@@ -433,6 +465,27 @@ fn live_crop(region: &AppWindowCapture, scene: &StageScene) -> Option<AppWindowC
     )
 }
 
+fn stage_aligned(stage: &AppStageCapture, scene: &StageScene) -> bool {
+    let Some(Ok(mode)) = virtual_display::owned_mode(stage.display, scene.bounds) else {
+        return false;
+    };
+    mode.pixels == stage.pixels
+        && stage.windows.iter().all(|&(id, rect)| {
+            scene.windows.iter().any(|(window, bounds, _)| {
+                window.id == id
+                    && window.owner_pid == stage.pid
+                    && AppStageCapture::rect(
+                        LogicalPoint {
+                            x: bounds.origin.x - scene.bounds.origin.x,
+                            y: bounds.origin.y - scene.bounds.origin.y,
+                        },
+                        (bounds.size.width, bounds.size.height),
+                        f64::from(mode.scale()),
+                    ) == rect
+            })
+        })
+}
+
 fn display_time(sample: &CMSampleBuffer) -> Option<u64> {
     // SAFETY: ScreenCaptureKit exports this key and stores the timestamp as an NSNumber.
     attachments(sample)?
@@ -503,6 +556,7 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     let pixels = (frame.width, frame.height);
     let ready = match &*update.region {
         Region::Window(region) => aligned(region, pixels, |region| live_crop(region, &scene)),
+        Region::Stage(stage) => pixels == stage.pixels && stage_aligned(stage, &scene),
         Region::Application { pid, .. } => {
             pixels == update.region.pixels()
                 && scene.windows.iter().any(|(window, _, layer_zero)| {
@@ -536,7 +590,11 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
             display_time,
             "published app view window sample"
         );
-        output.publish(frame);
+        let generation = match &*update.region {
+            Region::Stage(stage) => stage.generation,
+            _ => 0,
+        };
+        output.publish_layout(frame, generation);
     }
 }
 
@@ -589,8 +647,11 @@ fn filter_from_content(
     }
 }
 
-fn configuration(region: &Region, options: CaptureOptions) -> Retained<SCStreamConfiguration> {
+fn configuration(region: &Region, mut options: CaptureOptions) -> Retained<SCStreamConfiguration> {
     let pixels = region.pixels();
+    if let Region::Stage(stage) = region {
+        options.target_fps = stage.fps;
+    }
     let config = stream_configuration(pixels.0 as usize, pixels.1 as usize, options);
     // SAFETY: Any source rectangle is bounded by the virtual display in logical points.
     unsafe {
@@ -730,7 +791,8 @@ impl MacCapturer {
         let roots = capture.stage.selected_roots();
         if capture.region.excluded_windows() != region.excluded_windows()
             || next.refresh_filter
-            || roots.is_some() && window_targets_changed(&capture.region, region)
+            || (roots.is_some() || matches!(&**region, Region::Stage(_)))
+                && window_targets_changed(&capture.region, region)
         {
             let (snapshot, requested) = capture.stage.read(UPDATE_CONTENT_WAIT, None)?;
             let mut filter = filter_from_content(&snapshot, region, roots.as_deref())?;
@@ -781,6 +843,11 @@ impl MacCapturer {
         let mut regions = regions.lock().expect("window capture regions");
         regions.ambiguous_crop = false;
         regions.changing_filter = false;
+        if let (Region::Stage(prior), Region::Stage(stage)) = (&*capture.region, &**region)
+            && prior.generation != stage.generation
+        {
+            applied_at = Some(applied_at.unwrap_or(next.requested_at));
+        }
         regions.confirm(next, applied_at, capture.covered.clone(), roots);
         capture.region = region.clone();
         Ok(())

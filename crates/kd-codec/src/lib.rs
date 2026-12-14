@@ -49,6 +49,17 @@ pub use frame::{DecodedFrame, PixelFormat, Plane, RawFrame};
 #[cfg(all(feature = "platform", target_os = "windows"))]
 pub use platform::default_d3d11_adapter;
 
+/// Largest tested hardware encode mode for an application stage, up to 4096×2304.
+pub fn app_stage_limit(kind: CodecKind) -> Option<(u32, u32)> {
+    #[cfg(all(feature = "platform", target_os = "macos"))]
+    return platform::app_stage_limit(kind);
+    #[cfg(not(all(feature = "platform", target_os = "macos")))]
+    {
+        let _ = kind;
+        None
+    }
+}
+
 /// A video bitstream format, independent of its software or hardware backend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CodecKind {

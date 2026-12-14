@@ -97,9 +97,10 @@ class NativeAppViewWindows {
     });
   }
 
-  Future<bool> probeDrag(int streamId, int x, int y) async {
+  Future<bool> probeDrag(int streamId, int x, int y, {int? windowId}) async {
     final reply = await _call({
       'kind': 'probe_app_view_drag',
+      'window_id': ?windowId,
       'stream_id': streamId,
       'x': x,
       'y': y,
@@ -110,6 +111,7 @@ class NativeAppViewWindows {
   Future<void> sendPointer(int streamId, int x, int y, AppViewPointerEvent event) async {
     await _call({
       'kind': 'send_app_view_pointer',
+      'window_id': ?event.windowId,
       'stream_id': streamId,
       'x': x,
       'y': y,

@@ -118,8 +118,8 @@ pub use video_timing::{
     VideoTimingEvent, VideoTimingOptions, with_video_timing, with_video_timing_options,
 };
 pub use viewer::{
-    AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewState,
-    CursorSnapshot, DisplayFrameReceiver, DisplayPresentationReceiver, FrameReceiver,
+    AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewStageLayout,
+    AppViewState, CursorSnapshot, DisplayFrameReceiver, DisplayPresentationReceiver, FrameReceiver,
     GameModeControl, MatchWindowState, PresentationFrame, PresentedFrame, SessionStats,
     VideoCodecSwitchResult, VideoPresentation, ViewerHandle, ViewerSession,
 };

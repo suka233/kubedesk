@@ -1241,9 +1241,46 @@ impl RemoteSession {
         Ok(self.viewer.operate_app_view_window(operation).await?)
     }
 
+    /// Observes live video decoder counts indexed by display.
+    pub fn video_decoder_resources(
+        &self,
+    ) -> tokio::sync::watch::Receiver<std::collections::BTreeMap<u64, usize>> {
+        self.viewer.video_decoder_resources()
+    }
+
     /// Checks a press for native title-bar dragging without injecting it.
     pub async fn probe_app_view_drag(&self, position: crate::MouseMove) -> Result<bool> {
         Ok(self.viewer.probe_app_view_drag(position).await?)
+    }
+
+    /// Probes a native drag with coordinates relative to a named stage window.
+    pub async fn probe_app_view_window_drag(
+        &self,
+        position: crate::MouseMove,
+        window_id: u64,
+    ) -> Result<bool> {
+        Ok(self
+            .viewer
+            .probe_app_view_window_drag(position, window_id)
+            .await?)
+    }
+
+    /// Sends window-local input to a named window on shared application video.
+    pub async fn send_app_stage_pointer(
+        &self,
+        window_id: u64,
+        pointer: crate::AppViewPointer,
+    ) -> Result<()> {
+        if !cfg!(feature = "input") {
+            return Err(kd_session::Error::Unsupported("input").into());
+        }
+        if self.view_only() {
+            return Err(kd_session::Error::PermissionDenied.into());
+        }
+        Ok(self
+            .viewer
+            .send_app_stage_pointer(window_id, pointer)
+            .await?)
     }
 
     /// Sends an atomic pointer event targeted at an application window stream.

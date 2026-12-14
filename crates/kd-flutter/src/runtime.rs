@@ -4790,17 +4790,21 @@ async fn session_loop(
                             session.request_app_view_keyframe(stream_id).await?;
                             Ok("null".into())
                         }
-                        Request::ProbeAppViewDrag { stream_id, x, y } => {
-                            let native_drag = !view_only && session.probe_app_view_drag(kd_sdk::MouseMove { display_id: stream_id, x, y }).await?;
+                        Request::ProbeAppViewDrag { stream_id, window_id, x, y } => {
+                            let native_drag = !view_only && session.probe_app_view_window_drag(kd_sdk::MouseMove { display_id: stream_id, x, y }, window_id.unwrap_or(0)).await?;
                             Ok(serde_json::json!({"native_drag": native_drag}).to_string())
                         }
-                        Request::SendAppViewPointer { stream_id, x, y, event } => {
+                        Request::SendAppViewPointer { stream_id, window_id, x, y, event } => {
                             let edge = match &event {
                                 display_controls::WindowPointer::Button { button, down } => Some((*button, *down)),
                                 _ => None,
                             };
                             let pointer = app_view_pointer(stream_id, x, y, event)?;
-                            session.send_app_view_pointer(pointer).await?;
+                            if let Some(window_id) = window_id {
+                                session.send_app_stage_pointer(window_id, pointer).await?;
+                            } else {
+                                session.send_app_view_pointer(pointer).await?;
+                            }
                             if let Some((button, down)) = edge {
                                 if down {
                                     buttons.insert(button);
@@ -5703,10 +5707,12 @@ mod tests {
             x,
             y,
             event,
+            window_id,
         })) = display_controls::request(pointer)
         else {
             panic!("expected a window pointer");
         };
+        assert_eq!(window_id, None);
         let pointer = app_view_pointer(stream_id, x, y, event).unwrap();
         assert_eq!(
             pointer.position.unwrap(),

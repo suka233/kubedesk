@@ -118,11 +118,13 @@ pub(crate) enum Request {
     },
     ProbeAppViewDrag {
         stream_id: u64,
+        window_id: Option<u64>,
         x: i32,
         y: i32,
     },
     SendAppViewPointer {
         stream_id: u64,
+        window_id: Option<u64>,
         x: i32,
         y: i32,
         event: WindowPointer,
@@ -442,6 +444,10 @@ pub(crate) fn app_view_window(window: &kd_sdk::AppViewWindow) -> serde_json::Val
         "capture_height_px": window.capture_height_px,
         "title_bar": window.title_bar.as_ref().map(rect),
         "window_buttons": window.window_buttons.as_ref().map(rect),
+        "stage_crop": window.stage_crop.as_ref().map(|crop| json!({
+            "x": crop.x, "y": crop.y, "width": crop.width, "height": crop.height,
+            "layout_generation": crop.layout_generation,
+        })),
     })
 }
 
@@ -877,6 +883,7 @@ impl Output {
             let mut last_presented = started;
             let mut presented_match = 0;
             let mut presented_path = None;
+            let mut presented_stage = None;
             let mut dropped = BTreeMap::new();
             let mut match_dropped = BTreeMap::new();
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1020,6 +1027,27 @@ impl Output {
                     && latest.load(Ordering::Acquire) != *generation
                 {
                     continue;
+                }
+                if let Some(layout) = next.frame.stage_layout()
+                    && presented_stage.replace((display_id, texture_id, layout.generation))
+                        != Some((display_id, texture_id, layout.generation))
+                {
+                    let crops: BTreeMap<_, _> = layout
+                        .crops
+                        .iter()
+                        .map(|(&id, crop)| (id, [crop.x, crop.y, crop.width, crop.height]))
+                        .collect();
+                    emit(NativeEvent {
+                        kind: "app_stage_frame".into(),
+                        session_id: session_id.to_string(),
+                        text: json!({
+                            "display_id": display_id, "texture_id": texture_id,
+                            "layout_generation": layout.generation,
+                            "width": width, "height": height, "crops": crops,
+                        })
+                        .to_string(),
+                        ..Default::default()
+                    });
                 }
                 let new_match = generation.is_some_and(|generation| generation != presented_match);
                 let old_geometry = presented_geometry.replace(geometry);

@@ -422,7 +422,7 @@ def controller_command(host, status, fixture, output, scenario, events, second=N
 
 
 def run_controller(host, status, fixture, output, guard, scenario, events, second=None, controller=None):
-    if scenario == "window-choice":
+    if scenario in ("window-choice", "shared-stage"):
         command = [controller.resolve(), status["listen"], host.password, output / "controller-data",
                    scenario, fixture.identifier, "1"]
         limit = 125
@@ -916,8 +916,8 @@ def scenario(args, latency_mode=None):
                     fixture_args.extend(["--latency", latency_mode, output / "start"])
                 elif args.scenario == "seamless":
                     environment = {"KD_APP_VIEW_POPUP_TRACE": "1"}
-                elif args.scenario == "window-choice":
-                    fixture_args.append("--window-choice")
+                elif args.scenario in ("window-choice", "shared-stage"):
+                    fixture_args.append(f"--{args.scenario}")
                 status = host.start(LOOPBACK, guard, environment=environment)
                 if not (status["accessibility"] and status["screen_recording"]):
                     raise RuntimeError("Test host lacks accessibility or screen recording permission. See host/host.log.")
@@ -961,9 +961,14 @@ def scenario(args, latency_mode=None):
             check_multi_app(output, events, checks, errors)
         except (OSError, ValueError, KeyError) as error:
             errors.append(f"Could not check multi-app artifacts: {error}")
+    elif controller_attempted and args.scenario == "shared-stage":
+        try:
+            checks["shared_stage"] = check_shared_stage(read_if_present(output / "controller.log"))
+        except (OSError, ValueError, RuntimeError) as error:
+            errors.append(f"Could not check the application stage: {error}")
     elif controller_attempted and args.scenario == "window-choice":
         try:
-            records = controller_records(read_if_present(output / "controller.log"), "App view window choice ")
+            records = list(controller_records(read_if_present(output / "controller.log"), "App view window choice "))
             if len(records) != 1:
                 errors.append("Missing the window selection and restoration result.")
             else:
@@ -1036,6 +1041,14 @@ def host_command(args):
     return 0
 
 
+def check_shared_stage(log):
+    probes = list(controller_records(log, "App view shared stage "))
+    resources = list(controller_records(log, "App view video_resources "))
+    if len(probes) != 1 or resources != [{"open_decoders": 1}, {"closed_decoders": 0}]:
+        raise RuntimeError("Missing verified stage pixel statistics or the decoder lifetime records.")
+    return dict(probes[0], decoder_counts=resources)
+
+
 def interrupt(_signal, _frame):
     raise KeyboardInterrupt
 
@@ -1048,7 +1061,7 @@ def main():
     run = commands.add_parser("run")
     run.add_argument("scenario", choices=[
         "single-window", "seamless", "multi-app", "latency", "matched-startup", "idle-isolation",
-        "window-choice",
+        "window-choice", "shared-stage",
     ])
     run.add_argument("--host-app", type=Path, required=True)
     run.add_argument("--test-app", type=Path)
@@ -1075,8 +1088,8 @@ def main():
             return browser_scenario(args)
         if args.command == "run" and args.test_app is None:
             parser.error("--test-app is required for this scenario")
-        if args.command == "run" and args.scenario == "window-choice" and args.controller is None:
-            parser.error("--controller is required for window-choice")
+        if args.command == "run" and args.scenario in ("window-choice", "shared-stage") and args.controller is None:
+            parser.error(f"--controller is required for {args.scenario}")
         if args.command == "run" and args.scenario == "latency":
             return latency_scenario(args)
         return scenario(args) if args.command == "run" else host_command(args)

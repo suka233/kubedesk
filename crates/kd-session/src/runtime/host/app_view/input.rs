@@ -115,7 +115,7 @@ enum Pointer {
     #[default]
     Unknown,
     Desktop,
-    App(wire::MouseMove, Option<LogicalPoint>),
+    App(wire::MouseMove, Option<LogicalPoint>, u64),
 }
 
 enum PointerHit {
@@ -348,10 +348,13 @@ impl HostSession {
         if request.action() == Action::ProbeDrag {
             let native_drag = allowed
                 && request.pointer.as_ref().is_some_and(|mouse| {
-                    let Some((app, id)) = self.window_for_stream(mouse.display_id) else {
+                    let Some((app, id)) =
+                        self.window_for_input(mouse.display_id, request.pointer_window_id)
+                    else {
                         return false;
                     };
-                    let Some((point, ..)) = self.app_window_point(mouse) else {
+                    let Some((point, ..)) = self.app_window_point(mouse, request.pointer_window_id)
+                    else {
                         return false;
                     };
                     self.app_view_backend
@@ -442,7 +445,7 @@ impl HostSession {
         self.observe_window_move(true);
         // Require a fresh position if the next window sends a click before it sends motion.
         if next.app_view
-            && !matches!(&input.pointer, Pointer::App(mouse, _) if Some(mouse.display_id) == display_id)
+            && !matches!(&input.pointer, Pointer::App(mouse, ..) if Some(mouse.display_id) == display_id)
         {
             input.pointer = Pointer::Unknown;
         }
@@ -539,7 +542,7 @@ impl HostSession {
             }
         } else {
             // Controllers predating focus reports expect the app to be active after opening it.
-            self.ensure_app_foreground(&mut input, app, backend.as_ref(), None, true, "focus");
+            self.ensure_app_foreground(&mut input, app, backend.as_ref(), (None, 0), true, "focus");
         }
     }
 
@@ -572,7 +575,14 @@ impl HostSession {
     ) {
         if input.focus.app_view {
             if self.focuses_app_view(input.focus, app) {
-                self.ensure_app_foreground(input, app, backend, input.focus.display, true, "focus");
+                self.ensure_app_foreground(
+                    input,
+                    app,
+                    backend,
+                    (input.focus.display, 0),
+                    true,
+                    "focus",
+                );
             }
         } else if let Some(pid) = input.focus.display.and_then(|id| input.frontmost.get(&id)) {
             let foreground = backend.foreground();
@@ -632,7 +642,7 @@ impl HostSession {
             return None;
         }
         let backend = self.app_view_backend.as_ref().expect("app view backend");
-        (self.ensure_app_foreground(input, &app, backend.as_ref(), display_id, false, event)
+        (self.ensure_app_foreground(input, &app, backend.as_ref(), (display_id, 0), false, event)
             != ForegroundStatus::Blocked)
             .then_some(app)
     }
@@ -642,7 +652,7 @@ impl HostSession {
         input: &mut AppViewInput,
         app: &PublishedAppView,
         backend: &dyn AppViewBackend,
-        display_id: Option<u64>,
+        (display_id, window): (Option<u64>, u64),
         switching_focus: bool,
         event: &str,
     ) -> ForegroundStatus {
@@ -671,7 +681,7 @@ impl HostSession {
             return ForegroundStatus::AlreadyActive;
         }
         let window_id = display_id
-            .and_then(|id| self.window_for_stream(id))
+            .and_then(|id| self.window_for_input(id, window))
             .map(|(app, id)| app.window_for_activation(id));
         let deadline = Instant::now() + ACTIVATION_BUDGET;
         let mut attempts = 0;
@@ -747,6 +757,7 @@ impl HostSession {
     pub(in crate::runtime::host) fn app_view_motion(
         &self,
         mouse: &wire::MouseMove,
+        window: u64,
         injector: &mut dyn InputInjector,
         cursor: Option<&mut CursorFeedback>,
         can_view: bool,
@@ -759,7 +770,7 @@ impl HostSession {
                     *state = Button::Blocked;
                 }
             }
-            input.pointer = Pointer::App(*mouse, None);
+            input.pointer = Pointer::App(*mouse, None, window);
             let display_id = Some(mouse.display_id);
             if self
                 .app_view_input_target(can_view, display_id, "motion")
@@ -767,9 +778,9 @@ impl HostSession {
                     !self.app_view_multi() || self.focuses_app_view(input.focus, &app)
                 })
             {
-                if let Some((point, local, _)) = self.app_view_pointer(mouse) {
+                if let Some((point, local, _)) = self.app_view_pointer(mouse, window) {
                     injector.mouse_move_workspace(point.x, point.y)?;
-                    input.pointer = Pointer::App(*mouse, Some(point));
+                    input.pointer = Pointer::App(*mouse, Some(point), window);
                     if let Some(cursor) = cursor {
                         cursor.injected(mouse.display_id, local, tokio::time::Instant::now());
                     }
@@ -789,6 +800,7 @@ impl HostSession {
     pub(in crate::runtime::host) fn inject_window_pointer(
         &self,
         pointer: wire::AppViewPointer,
+        window: u64,
         injector: &mut dyn InputInjector,
         cursor: Option<&mut CursorFeedback>,
         can_view: bool,
@@ -799,7 +811,7 @@ impl HostSession {
             input_blocked("window_pointer", None, "missing_pointer_position");
             return Ok(());
         };
-        let Some((app, _)) = self.window_for_stream(mouse.display_id) else {
+        let Some((app, _)) = self.window_for_input(mouse.display_id, window) else {
             input_blocked(
                 "window_pointer",
                 Some(mouse.display_id),
@@ -826,11 +838,11 @@ impl HostSession {
             Some(Action::Button(event)) => Payload::MouseButton(event),
             Some(Action::Wheel(event)) => Payload::MouseWheel(event),
             None => {
-                self.app_view_motion(&mouse, injector, cursor, can_view)?;
+                self.app_view_motion(&mouse, window, injector, cursor, can_view)?;
                 return Ok(());
             }
         };
-        self.app_view_input.borrow_mut().pointer = Pointer::App(mouse, None);
+        self.app_view_input.borrow_mut().pointer = Pointer::App(mouse, None, window);
         if self.filter_app_view_input(&payload, injector, can_view, received_at)? {
             Ok(())
         } else {
@@ -871,7 +883,7 @@ impl HostSession {
                 return Ok(true);
             }
             if matches!(payload, Payload::MouseButton(_) | Payload::MouseWheel(_))
-                && let Pointer::App(mouse, _) = &input.pointer
+                && let Pointer::App(mouse, ..) = &input.pointer
                 && self
                     .app_view_for_display(mouse.display_id)
                     .is_none_or(|app| !self.focuses_app_view(input.focus, &app))
@@ -925,7 +937,7 @@ impl HostSession {
                 }
                 let action = if down { "button_down" } else { "button_up" };
                 let display = match input.pointer {
-                    Pointer::App(mouse, _) => Some(mouse.display_id),
+                    Pointer::App(mouse, ..) => Some(mouse.display_id),
                     _ => focused_display,
                 };
                 let prior = input.buttons.get(&event.button()).copied();
@@ -953,7 +965,7 @@ impl HostSession {
                         Ok(false)
                     }
                     (PointerHit::App(app, stage), None) if down => {
-                        let Pointer::App(mouse, _) = input.pointer else {
+                        let Pointer::App(mouse, _, window) = input.pointer else {
                             unreachable!("app view hit requires an app view pointer");
                         };
                         if self.focuses_app_view(input.focus, &app)
@@ -968,7 +980,7 @@ impl HostSession {
                         input
                             .buttons
                             .insert(event.button(), Button::App(app.target.pid));
-                        if let Pointer::App(_, Some(point)) = input.pointer {
+                        if let Pointer::App(_, Some(point), _) = input.pointer {
                             tracing::debug!(
                                 display_id = mouse.display_id,
                                 frame_x = mouse.x,
@@ -979,7 +991,7 @@ impl HostSession {
                             );
                         }
                         if event.button() == wire::MouseButtonKind::Left {
-                            self.begin_window_move(mouse.display_id);
+                            self.begin_window_move(mouse.display_id, window);
                         }
                         #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
                         let file_baseline = (button == MouseButton::Left
@@ -993,7 +1005,7 @@ impl HostSession {
                         let injected_at = Instant::now();
                         // Quartz may publish the menu while the native post is still returning.
                         let window_id =
-                            self.record_window_click(mouse.display_id, &stage, injected_at);
+                            self.record_window_click(mouse.display_id, window, &stage, injected_at);
                         injector.mouse_button(button, true)?;
                         let posted_at = Instant::now();
                         if let Some(window_id) = window_id
@@ -1014,6 +1026,7 @@ impl HostSession {
                             input.file_press = Some(super::file_drop::FilePress {
                                 serial: input.file_press_serial,
                                 display: mouse.display_id,
+                                window_id: window,
                                 baseline,
                             });
                         }
@@ -1075,8 +1088,8 @@ impl HostSession {
         event: &str,
         activate: bool,
     ) -> Result<PointerHit> {
-        let (mouse, mut positioned) = match input.pointer {
-            Pointer::App(mouse, point) => (mouse, point),
+        let (mouse, mut positioned, window) = match input.pointer {
+            Pointer::App(mouse, point, window) => (mouse, point, window),
             Pointer::Unknown if input.focus.app_view => {
                 input_blocked(event, input.focus.display, "missing_pointer_position");
                 return Ok(PointerHit::Blocked);
@@ -1094,20 +1107,28 @@ impl HostSession {
             input_blocked(event, display_id, "inactive_app_view");
             return Ok(PointerHit::Blocked);
         }
-        let Some((mut point, _, mut stage)) = self.app_view_pointer(&mouse) else {
+        let Some((mut point, _, mut stage)) = self.app_view_pointer(&mouse, window) else {
             input_blocked(event, display_id, "unavailable_pointer_position");
             return Ok(PointerHit::Blocked);
         };
         let backend = self.app_view_backend.as_ref().expect("app view backend");
         if activate {
-            let status =
-                self.ensure_app_foreground(input, &app, backend.as_ref(), display_id, false, event);
+            let raise = window != 0 && !self.window_accepts_hit(&app, window, point);
+            let status = self.ensure_app_foreground(
+                input,
+                &app,
+                backend.as_ref(),
+                (display_id, window),
+                raise,
+                event,
+            );
             if status == ForegroundStatus::Blocked {
                 return Ok(PointerHit::Blocked);
             }
             if status == ForegroundStatus::Activated {
                 // Raising a window can change the mapping from stream pixels to the desktop.
-                let Some((raised_point, _, raised_stage)) = self.app_view_pointer(&mouse) else {
+                let Some((raised_point, _, raised_stage)) = self.app_view_pointer(&mouse, window)
+                else {
                     input_blocked(
                         event,
                         display_id,
@@ -1153,7 +1174,7 @@ impl HostSession {
             }
             return Ok(PointerHit::Blocked);
         }
-        if let Some((_, id)) = self.window_for_stream(mouse.display_id)
+        if let Some((_, id)) = self.window_for_input(mouse.display_id, window)
             && !self.window_accepts_hit(&app, id, point)
         {
             tracing::debug!(
@@ -1175,7 +1196,7 @@ impl HostSession {
         }
         if Some(point) != positioned {
             injector.mouse_move_workspace(point.x, point.y)?;
-            if let Pointer::App(_, position) = &mut input.pointer {
+            if let Pointer::App(_, position, _) = &mut input.pointer {
                 *position = Some(point);
             }
         }

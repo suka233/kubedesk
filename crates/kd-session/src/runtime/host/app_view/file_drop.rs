@@ -13,6 +13,7 @@ const PASTE_FILE_GRACE: Duration = Duration::from_secs(60);
 pub(super) struct FilePress {
     pub(super) serial: u64,
     pub(super) display: u64,
+    pub(super) window_id: u64,
     pub(super) baseline: u64,
 }
 
@@ -71,9 +72,14 @@ impl HostSession {
         .then_some(app)
     }
 
-    fn file_target(&self, app: &PublishedAppView, display_id: u64) -> Option<Option<u64>> {
+    fn file_target(
+        &self,
+        app: &PublishedAppView,
+        display_id: u64,
+        window_id: u64,
+    ) -> Option<Option<u64>> {
         if app.seamless.is_some() {
-            self.window_for_stream(display_id)
+            self.window_for_input(display_id, window_id)
                 .filter(|(owner, _)| owner.id == app.id && owner.owner == app.owner)
                 .map(|(_, native)| Some(native))
         } else {
@@ -81,9 +87,18 @@ impl HostSession {
         }
     }
 
-    fn upload_window(&self, app: &PublishedAppView, position: &wire::MouseMove) -> Option<u64> {
-        if let Some(window) = self.file_target(app, position.display_id)? {
-            return Some(window);
+    fn upload_window(
+        &self,
+        app: &PublishedAppView,
+        position: &wire::MouseMove,
+        window_id: u64,
+    ) -> Option<u64> {
+        if let Some(window) = self.file_target(app, position.display_id, window_id)? {
+            return if window_id == 0 {
+                Some(window)
+            } else {
+                self.app_window_point(position, window_id).map(|_| window)
+            };
         }
         let stage = app.live_info(&*self.resources.capturer).ok()?;
         if u32::try_from(position.x).ok()? >= stage.width
@@ -137,8 +152,10 @@ impl HostSession {
                     self.app_view_has_focus(app)
                 }
             })
-            .filter(|app| self.file_target(app, selection.display_id).is_some())
-        {
+            .filter(|app| {
+                self.file_target(app, selection.display_id, selection.window_id)
+                    .is_some()
+            }) {
             Some(app)
                 if action == Action::Upload
                     && state.upload.is_none()
@@ -148,7 +165,7 @@ impl HostSession {
                     .drop_point
                     .as_ref()
                     .filter(|point| point.display_id == selection.display_id)
-                    .and_then(|point| self.upload_window(&app, point))
+                    .and_then(|point| self.upload_window(&app, point, selection.window_id))
                 else {
                     tracing::info!(event = "app_file_host_upload", status = "invalid_target");
                     return file_reply(&features, id, Action::Rejected).await;
@@ -266,7 +283,10 @@ impl HostSession {
             let target = self
                 .file_app(upload.display_id, desktop_ready)
                 .filter(|app| app.id == upload.instance && self.app_view_accepts_file_paste(app))
-                .filter(|app| self.file_target(app, upload.display_id).is_some());
+                .filter(|app| {
+                    self.file_target(app, upload.display_id, upload.window_id)
+                        .is_some()
+                });
             if target.is_none()
                 || !features.app_view_file_permissions().0
                 || !upload.source.available()
@@ -311,7 +331,8 @@ impl HostSession {
                 && self
                     .file_app(press.display, desktop_ready)
                     .is_some_and(|app| {
-                        self.file_target(&app, press.display).is_some()
+                        self.file_target(&app, press.display, press.window_id)
+                            .is_some()
                             && self
                                 .app_view_backend
                                 .as_ref()
@@ -349,7 +370,9 @@ impl HostSession {
                 let (_, scan) = state.scan.take().expect("finished drag scan");
                 match scan.await {
                     Ok(Ok(Some(files))) => {
-                        if let Ok(offer) = features.offer_host_drag(press.display, files) {
+                        if let Ok(offer) =
+                            features.offer_host_drag(press.display, press.window_id, files)
+                        {
                             let count = offer.files.len();
                             state.drag = Some(Drag {
                                 id: offer.id,

@@ -32,6 +32,7 @@ pub(super) enum VideoEvent {
 
 pub(super) struct EncodedFrame {
     pub(super) generation: u64,
+    pub(super) layout_generation: u64,
     pub(super) pts: i64,
     pub(super) timestamp: Instant,
     pub(super) packets: Vec<EncodedPacket>,
@@ -154,7 +155,11 @@ impl CaptureEncoder {
         force: bool,
         generation: u64,
         boost: bool,
-        (popup_sample, measurement): (Option<Instant>, Option<(Instant, VideoFrameTiming)>),
+        (popup_sample, measurement, layout_generation): (
+            Option<Instant>,
+            Option<(Instant, VideoFrameTiming)>,
+            u64,
+        ),
     ) {
         debug_assert!(self.pending.is_none());
         let queued = Instant::now();
@@ -216,6 +221,7 @@ impl CaptureEncoder {
                 };
             let encoded = result.map(|(packets, stages)| EncodedFrame {
                 generation,
+                layout_generation,
                 pts,
                 timestamp: frame.timestamp(),
                 packets,

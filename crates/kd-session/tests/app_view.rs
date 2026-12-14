@@ -74,6 +74,8 @@ enum Step {
     Restored(u32),
     Destroyed(u32),
     WindowCapture(AppWindowCapture),
+    StageCapture(kd_capture::AppStageCapture),
+    StageFilter(kd_capture::AppStageCapture),
     WindowFilter(AppWindowCapture),
     Raised(u64),
     Closed(u64),
@@ -203,10 +205,13 @@ impl Desktop {
                 .iter()
                 .filter(|window| {
                     window.owner.pid == pid
-                        && view
-                            .selected
-                            .as_ref()
-                            .is_none_or(|selected| selected.contains(&window.id))
+                        && view.selected.as_ref().is_none_or(|selected| {
+                            selected.contains(&window.id)
+                                || self
+                                    .parents
+                                    .get(&window.id)
+                                    .is_some_and(|(parent, _)| selected.contains(parent))
+                        })
                 })
                 .enumerate()
                 .map(|(index, window)| {
@@ -418,6 +423,7 @@ impl AppViewBackend for Backend {
         size: MatchWindowSize,
         seamless: bool,
         windows: AppViewStartWindows,
+        _stage_limit: Option<(u32, u32)>,
         reservation: AppViewReservation,
     ) -> Result<Box<dyn AppViewLease>, Status> {
         assert!(self.knows_app(app_id));
@@ -929,6 +935,43 @@ impl Capturer for Displays {
             .push(Step::WindowFilter(region.clone()));
         Ok(())
     }
+
+    fn start_app_stage(
+        &mut self,
+        stage: &kd_capture::AppStageCapture,
+        _options: CaptureOptions,
+    ) -> kd_capture::Result<FrameReceiver> {
+        let (sender, frames) = frame_channel();
+        let frame = PatternCapturer::new(stage.pixels.0, stage.pixels.1)?.frame_at(0);
+        sender.send_with_layout(frame, stage.generation);
+        let sender = Arc::new(sender);
+        self.state
+            .lock()
+            .unwrap()
+            .window_frames
+            .insert(0, Arc::downgrade(&sender));
+        self.window_frames = Some(sender);
+        self.state
+            .lock()
+            .unwrap()
+            .steps
+            .push(Step::StageCapture(stage.clone()));
+        Ok(frames)
+    }
+
+    fn update_app_stage(&mut self, stage: &kd_capture::AppStageCapture) -> kd_capture::Result<()> {
+        let frame = PatternCapturer::new(stage.pixels.0, stage.pixels.1)?.frame_at(0);
+        self.window_frames
+            .as_ref()
+            .unwrap()
+            .send_with_layout(frame, stage.generation);
+        self.state
+            .lock()
+            .unwrap()
+            .steps
+            .push(Step::StageFilter(stage.clone()));
+        Ok(())
+    }
 }
 
 struct DesktopEncoders {
@@ -936,9 +979,14 @@ struct DesktopEncoders {
     state: State,
 }
 
+#[async_trait(?Send)]
 impl EncoderFactory for DesktopEncoders {
     fn available(&self) -> &[CodecKind] {
         self.inner.available()
+    }
+
+    async fn app_stage_limit(&self, _: CodecKind) -> Option<(u32, u32)> {
+        Some((640, 480))
     }
 
     fn create(
@@ -993,6 +1041,7 @@ struct Lab {
     track_desktop_encoding: bool,
     legacy_window_visibility: bool,
     window_choice: (bool, bool),
+    stage: (bool, bool),
     clipboards: Option<(Arc<FakeClipboard>, Arc<FakeClipboard>)>,
     #[cfg(feature = "assist")]
     system: Option<Arc<ScreenLockBackend>>,
@@ -1030,6 +1079,7 @@ impl Lab {
             track_desktop_encoding: false,
             legacy_window_visibility: false,
             window_choice: (false, false),
+            stage: (false, false),
             clipboards: None,
             #[cfg(feature = "assist")]
             system: None,
@@ -1089,7 +1139,7 @@ impl Lab {
         let actions = Arc::default();
         let mut resources = resources(Arc::clone(&actions), 320, 180);
         resources.capturer = Box::new(Displays::new(self.state.clone()));
-        if self.track_desktop_encoding {
+        if self.track_desktop_encoding || self.stage.0 {
             resources.encoders = Box::new(DesktopEncoders {
                 inner: resources.encoders,
                 state: self.state.clone(),
@@ -1116,6 +1166,7 @@ impl Lab {
             advertise_app_view_window_visibility(&mut host);
         }
         host.app_view_window_choice &= self.window_choice.0;
+        host.app_view_stage &= self.stage.0;
         if self.legacy_window_visibility {
             host.app_view_window_presence = false;
             host.app_view_window_subscription = false;
@@ -1148,6 +1199,7 @@ impl Lab {
         viewer.app_view_input_details = supported && self.input_details.1;
         viewer.app_view_windows &= capabilities.windows.1;
         viewer.app_view_window_choice &= self.window_choice.1;
+        viewer.app_view_stage &= self.stage.1;
         viewer.app_view_multi &= capabilities.multiple.1;
         viewer.capabilities.as_mut().unwrap().codecs = vec![wire::Codec::Vp8 as i32];
         let host_ui = HostUi::default();
@@ -3796,6 +3848,292 @@ fn window_at(id: u64, x: f64, y: f64, width: f64, height: f64) -> DesktopWindow 
     window.origin.y = y;
     window.size = (width, height);
     window
+}
+
+#[tokio::test]
+async fn six_stage_windows_use_one_capture_and_decoder_and_keep_window_local_input() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.stage = (true, true);
+        lab.window_choice = (true, true);
+        lab.state.lock().unwrap().windows = (0..6)
+            .map(|i| {
+                window_at(
+                    41 + i,
+                    12.0 + 100.0 * (i % 3) as f64,
+                    26.0 + 95.0 * (i / 3) as f64,
+                    90.0,
+                    80.0,
+                )
+            })
+            .collect();
+        let peer = lab
+            .join_with_seamless("viewer", true, true, true, Platform::Windows, (true, true))
+            .await;
+        let viewer = &peer.viewer;
+        viewer.wait_displays().await.unwrap();
+        viewer.list_app_view_apps().await.unwrap();
+        let ids: Vec<_> = (41..47).collect();
+        viewer
+            .start_app_view_selected(
+                APP_ID,
+                MODE,
+                true,
+                Some(wire::AppViewWindowSelection {
+                    window_ids: ids.clone(),
+                    new_window: false,
+                }),
+            )
+            .await
+            .unwrap();
+        let mut windows = viewer.app_view_windows_changes();
+        let first = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(first.windows.len(), 6);
+        let stream = first.windows[0].stream_id.unwrap();
+        assert!(
+            first
+                .windows
+                .iter()
+                .all(|window| window.stream_id == Some(stream))
+        );
+        let generation = first.windows[0]
+            .stage_crop
+            .as_ref()
+            .unwrap()
+            .layout_generation;
+        let mut frames = viewer.frames_for_display(stream);
+        let frame = frames.recv().await.unwrap();
+        assert_eq!(frame.layout_generation, generation);
+        let mut resources = viewer.video_decoder_resources();
+        assert_eq!(resources.borrow().get(&stream), Some(&1));
+        assert_eq!(
+            lab.state
+                .lock()
+                .unwrap()
+                .steps
+                .iter()
+                .filter(|step| matches!(step, Step::StageCapture(_)))
+                .count(),
+            1
+        );
+        assert!(
+            !lab.state
+                .lock()
+                .unwrap()
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::WindowCapture(_)))
+        );
+        viewer.focus_app_view_display(Some(stream)).await.unwrap();
+        viewer
+            .send_app_stage_pointer(
+                45,
+                wire::AppViewPointer {
+                    position: Some(wire::MouseMove {
+                        display_id: stream,
+                        x: 16,
+                        y: 32,
+                    }),
+                    action: None,
+                },
+            )
+            .await
+            .unwrap();
+        wait_for(|| {
+            peer.input
+                .lock()
+                .unwrap()
+                .contains(&Action::MoveGlobal(128.0, 153.0))
+        })
+        .await;
+
+        use wire::AppViewWindowPresence as Presence;
+        let report_presence = |window_id, presence: Presence| {
+            peer.viewer_control.send(wire::SessionMessage {
+                payload: Some(Payload::AppViewWindowVisibility(
+                    wire::AppViewWindowVisibility {
+                        window_id,
+                        stream_id: stream,
+                        visible: presence != Presence::Hidden,
+                        presence: presence as i32,
+                    },
+                )),
+            })
+        };
+        for id in ids.iter().copied() {
+            report_presence(id, Presence::Hidden).await.unwrap();
+        }
+        for (reports, expected) in [
+            (None, 1),
+            (Some((41, Presence::Background)), 15),
+            (Some((42, Presence::Foreground)), 60),
+        ] {
+            if let Some((window, presence)) = reports {
+                report_presence(window, presence).await.unwrap();
+            }
+            wait_for(|| {
+                lab.state
+                    .lock()
+                    .unwrap()
+                    .steps
+                    .iter()
+                    .rev()
+                    .find_map(|step| {
+                        if let Step::StageFilter(stage) = step {
+                            Some(stage.fps)
+                        } else {
+                            None
+                        }
+                    })
+                    == Some(expected)
+            })
+            .await;
+        }
+
+        // A popup and its parent keep their stream and use its new frame even when
+        // the capture's dimensions and synthetic pixels have not changed.
+        {
+            let mut state = lab.state.lock().unwrap();
+            state
+                .parents
+                .insert(49, (41, wire::AppViewWindowKind::Popup));
+            state.windows.push(window_at(49, 24.0, 32.0, 36.0, 24.0));
+            state.publish_windows();
+        }
+        let popup = windows
+            .wait_for(|snapshot| {
+                snapshot
+                    .as_ref()
+                    .is_some_and(|list| list.windows.iter().any(|window| window.window_id == 49))
+            })
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        let crop = popup
+            .windows
+            .iter()
+            .find(|window| window.window_id == 49)
+            .unwrap()
+            .stage_crop
+            .as_ref()
+            .unwrap();
+        assert_eq!(crop.layout_generation, generation + 1);
+        assert_eq!((crop.x, crop.y, crop.width, crop.height), (24, 32, 36, 24));
+        loop {
+            if frames.recv().await.unwrap().layout_generation == generation + 1 {
+                break;
+            }
+        }
+        for (window_ids, keep_stream) in [(vec![41], true), (ids[1..].to_vec(), false)] {
+            peer.viewer_control
+                .send(wire::SessionMessage {
+                    payload: Some(Payload::SubscribeDisplays(wire::SubscribeDisplays {
+                        app_view_windows: Some(wire::AppViewWindowSubscription {
+                            app_view_id: 0,
+                            window_ids,
+                            subscribed: false,
+                        }),
+                        ..Default::default()
+                    })),
+                })
+                .await
+                .unwrap();
+            if keep_stream {
+                windows
+                    .wait_for(|snapshot| {
+                        snapshot.as_ref().is_some_and(|list| {
+                            list.windows
+                                .iter()
+                                .find(|window| window.window_id == 41)
+                                .is_some_and(|window| window.stream_id.is_none())
+                        })
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(resources.borrow().get(&stream), Some(&1));
+            } else {
+                resources
+                    .wait_for(|active| !active.contains_key(&stream))
+                    .await
+                    .unwrap();
+                wait_for(|| frames.latest().is_none()).await;
+                assert!(!viewer.subscribed_displays().contains(&stream));
+            }
+        }
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stage_overflow_and_either_older_peer_use_independent_window_streams() {
+    for stage in [(true, true), (true, false), (false, true)] {
+        app_lab(async move {
+            let mut lab = Lab::new();
+            lab.stage = stage;
+            lab.window_choice = (true, true);
+            lab.state.lock().unwrap().windows = vec![
+                window_at(41, 16.0, 26.0, 90.0, 80.0),
+                window_at(42, 116.0, 26.0, 90.0, 80.0),
+                window_at(43, 82.0, 44.0, 55.0, 60.0),
+            ];
+            let peer = lab
+                .join_with_seamless("viewer", true, true, true, Platform::Windows, (true, true))
+                .await;
+            peer.viewer.list_app_view_apps().await.unwrap();
+            peer.viewer
+                .start_app_view_selected(
+                    APP_ID,
+                    MODE,
+                    true,
+                    Some(wire::AppViewWindowSelection {
+                        window_ids: vec![41, 42, 43],
+                        new_window: false,
+                    }),
+                )
+                .await
+                .unwrap();
+            let mut windows = peer.viewer.app_view_windows_changes();
+            let list = windows
+                .wait_for(Option::is_some)
+                .await
+                .unwrap()
+                .clone()
+                .unwrap();
+            let ids: HashSet<_> = list
+                .windows
+                .iter()
+                .map(|window| window.stream_id.unwrap())
+                .collect();
+            if stage == (true, true) {
+                assert_eq!(ids.len(), 2);
+                assert!(
+                    list.windows[..2]
+                        .iter()
+                        .all(|window| window.stage_crop.is_some())
+                );
+                assert!(list.windows[2].stage_crop.is_none());
+            } else {
+                assert_eq!(ids.len(), 3);
+                assert!(
+                    list.windows
+                        .iter()
+                        .all(|window| window.stage_crop.is_none())
+                );
+            }
+            for id in ids {
+                peer.viewer.frames_for_display(id).recv().await.unwrap();
+            }
+            peer.close().await;
+        })
+        .await;
+    }
 }
 
 async fn operate(

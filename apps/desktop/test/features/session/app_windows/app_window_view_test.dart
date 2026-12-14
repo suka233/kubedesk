@@ -29,7 +29,7 @@ class _SlowDragProbe extends SeamlessMac {
   int probes = 0;
 
   @override
-  Future<bool> probeAppViewDrag(int streamId, int x, int y) {
+  Future<bool> probeAppViewDrag(int streamId, int x, int y, {int? windowId}) {
     probes++;
     return Future.delayed(const Duration(milliseconds: 630), () => true);
   }

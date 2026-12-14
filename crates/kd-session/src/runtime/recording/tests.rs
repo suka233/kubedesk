@@ -19,6 +19,7 @@ fn video(codec: Codec, pts_us: u64, keyframe: bool) -> VideoFrame {
         data: vec![1, 3, 9],
         workspace_input_id: 0,
         timing: None,
+        layout_generation: 0,
     }
 }
 

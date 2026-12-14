@@ -144,6 +144,7 @@ impl Context {
         &self,
         upload: bool,
         display_id: u64,
+        window_id: u64,
         files: LocalFiles,
     ) -> Result<Selection> {
         let epoch = self.require_app_files(upload)?;
@@ -158,6 +159,7 @@ impl Context {
                 Action::Offer
             } as i32,
             drop_point: None,
+            window_id,
         };
         validate(&selection)?;
         let mut source = self.app_files.source.lock().expect("app file offer");
@@ -450,13 +452,23 @@ impl FeatureHandle {
         position: wire::MouseMove,
         paths: Vec<PathBuf>,
     ) -> Result<()> {
+        self.upload_app_view_window_files(position, 0, paths).await
+    }
+
+    /// Pastes dropped files into the named window of a shared application stream.
+    pub async fn upload_app_view_window_files(
+        &self,
+        position: wire::MouseMove,
+        window_id: u64,
+        paths: Vec<PathBuf>,
+    ) -> Result<()> {
         let ctx = &self.context;
         ctx.require_app_files(true)?;
         let files =
             tokio::task::spawn_blocking(move || LocalFiles::from_drag_paths(paths, MAX_ENTRIES))
                 .await
                 .map_err(|_| Error::Closed)??;
-        let mut selection = ctx.offer_app_files(true, position.display_id, files)?;
+        let mut selection = ctx.offer_app_files(true, position.display_id, window_id, files)?;
         selection.drop_point = Some(position);
         let _lease = UploadLease {
             ctx,
@@ -502,6 +514,7 @@ impl FeatureHandle {
         self.send_app_files(Selection {
             id,
             display_id: offer.display_id,
+            window_id: offer.window_id,
             action: Action::Take as i32,
             ..Default::default()
         })
@@ -598,9 +611,11 @@ impl FeatureHandle {
     pub(in crate::runtime) fn offer_host_drag(
         &self,
         display: u64,
+        window_id: u64,
         files: LocalFiles,
     ) -> Result<Selection> {
-        self.context.offer_app_files(false, display, files)
+        self.context
+            .offer_app_files(false, display, window_id, files)
     }
 
     #[cfg(target_os = "macos")]
@@ -752,6 +767,7 @@ mod tests {
             action: Action::Upload as i32,
             files: descriptor_entries(&files),
             drop_point: None,
+            window_id: 0,
         };
         assert_eq!(selection.files[0].name, "photos");
         assert_eq!(selection.files[1].name, "example.png");

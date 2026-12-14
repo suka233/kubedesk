@@ -70,6 +70,7 @@ class NativeRemoteSession
         MatchWindowAccess,
         AppViewAccess,
         AppViewWindowsAccess,
+        AppViewStagePresentation,
         AppViewInputAccess,
         AppViewActivityAccess {
   NativeRemoteSession(
@@ -498,11 +499,18 @@ class NativeRemoteSession
   }
 
   @override
-  Future<bool> probeAppViewDrag(int streamId, int x, int y) =>
-      _appWindows.probeDrag(streamId, x, y);
+  Future<bool> probeAppViewDrag(int streamId, int x, int y, {int? windowId}) =>
+      _appWindows.probeDrag(streamId, x, y, windowId: windowId);
   @override
   Future<void> sendAppViewPointer(int streamId, int x, int y, AppViewPointerEvent event) =>
       _appWindows.sendPointer(streamId, x, y, event);
+
+  final _appStageFrames = <int, AppViewStageFrame>{};
+  final _appStageFrameEvents = StreamController<void>.broadcast();
+  @override
+  Stream<void> get appStageFrameChanges => _appStageFrameEvents.stream;
+  @override
+  AppViewStageFrame? appStageFrame(int streamId) => _appStageFrames[streamId];
 
   final NativeAppViewActivity _appActivity = NativeAppViewActivity();
   @override
@@ -527,6 +535,9 @@ class NativeRemoteSession
   void _setDisplaySubscriptions(List<int> ids) {
     if (!listEquals(ids, _displayIds)) {
       _displayIds = List.of(ids);
+      final before = _appStageFrames.length;
+      _appStageFrames.removeWhere((id, _) => !ids.contains(id));
+      if (before != _appStageFrames.length) _appStageFrameEvents.add(null);
       _displaySubscriptions.add(subscribedDisplayIds);
     }
     final current = ids.firstOrNull;
@@ -942,6 +953,8 @@ class NativeRemoteSession
         _syncVideoCodecs();
         _presentedDisplays.clear();
         _setDisplayTextures(const {});
+        _appStageFrames.clear();
+        _appStageFrameEvents.add(null);
         _setVirtualDisplayAvailable(info.canAddVirtualDisplay ?? false);
         _setMatchWindowState(const MatchWindowState());
         _appView.reset();
@@ -982,6 +995,14 @@ class NativeRemoteSession
         _reportsFramePresentation = true;
         _presentedDisplays[data['texture_id'] as int] = data['display_id'] as int;
         _framePresentationEvents.add(null);
+      case 'app_stage_frame':
+        final data = jsonDecode(event.text) as Map<String, dynamic>;
+        final display = data['display_id'] as int;
+        if (!_displayIds.contains(display)) return;
+        final frame = AppViewStageFrame.fromJson(data);
+        if ((_appStageFrames[display]?.generation ?? 0) > frame.generation) return;
+        _appStageFrames[display] = frame;
+        _appStageFrameEvents.add(null);
       case 'stats':
         final stats = event.stats!;
         final displayStats = event.text.isEmpty
@@ -1658,6 +1679,7 @@ class NativeRemoteSession
       _matchWindowEvents.close(),
       _appView.dispose(),
       _appWindows.dispose(),
+      _appStageFrameEvents.close(),
       _appActivity.dispose(),
       _activeEvents.close(),
       _viewOnlyEvents.close(),

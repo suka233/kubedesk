@@ -1,12 +1,15 @@
 use std::{cell::RefCell, rc::Rc, sync::Mutex, thread, time::Duration};
 
-use kd_capture::{AppWindowCapture, DisplayCaptureFactory, FrameReceiver, FrameSender};
+use kd_capture::{
+    AppStageCapture, AppWindowCapture, DisplayCaptureFactory, FrameReceiver, FrameSender,
+};
 
 use super::{CaptureError, CaptureOptions, Capturer, Instant, Weak, watch};
 
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 const RETRY_LOG_INTERVAL: Duration = Duration::from_secs(5);
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
+const STAGE_LAYOUT_TIMEOUT: Duration = Duration::from_secs(2);
 static LAST_RETRY_LOG: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn log_retry() -> bool {
@@ -26,6 +29,7 @@ pub(super) struct CaptureTiming {
     pub(super) display_ready: Instant,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) enum Target {
     Application {
         display: u32,
@@ -33,6 +37,7 @@ pub(super) enum Target {
         id: Option<String>,
     },
     Window(AppWindowCapture),
+    Stage(AppStageCapture),
 }
 
 impl Target {
@@ -52,12 +57,29 @@ impl Target {
                 source.start_application_on_display(*display, *pid, options)
             }
             Self::Window(region) => source.start_app_window(region, options),
+            Self::Stage(stage) => source.start_app_stage(stage, options),
+        }
+    }
+
+    fn update(&self, source: &mut dyn Capturer) -> kd_capture::Result<()> {
+        match self {
+            Self::Window(region) => source.update_app_window(region),
+            Self::Stage(stage) => source.update_app_stage(stage),
+            Self::Application { .. } => unreachable!("application capture is replaced to resize"),
+        }
+    }
+
+    fn layout_generation(&self) -> Option<u64> {
+        match self {
+            Self::Stage(stage) => Some(stage.generation),
+            _ => None,
         }
     }
 
     fn ids(&self) -> (u32, u32, Option<u64>) {
         match self {
             Self::Application { display, pid, .. } => (*display, *pid, None),
+            Self::Stage(stage) => (stage.display, stage.pid, None),
             Self::Window(region) => (
                 region.display,
                 region.windows[0].owner_pid,
@@ -75,7 +97,7 @@ struct Startup {
 
 pub(in crate::runtime::host) struct AppViewStream {
     pub(in crate::runtime::host) frames: FrameReceiver,
-    updates: RefCell<Option<watch::Sender<Option<AppWindowCapture>>>>,
+    updates: RefCell<Option<watch::Sender<Option<Target>>>>,
     startup: watch::Receiver<Startup>,
     stopped: watch::Receiver<()>,
 }
@@ -155,7 +177,7 @@ impl AppViewStream {
             .cloned()
     }
 
-    pub(super) fn update(&self, region: AppWindowCapture) {
+    pub(super) fn update(&self, region: Target) {
         if let Some(updates) = self.updates.borrow().as_ref() {
             updates.send_replace(Some(region));
         }
@@ -213,7 +235,7 @@ struct Worker {
     options: CaptureOptions,
     timing: CaptureTiming,
     queued: Instant,
-    updates: watch::Receiver<Option<AppWindowCapture>>,
+    updates: watch::Receiver<Option<Target>>,
     ready: watch::Sender<Startup>,
     send: FrameSender,
 }
@@ -225,7 +247,7 @@ impl Worker {
         let mut attempts = 0;
         while self.updates.has_changed().is_ok() {
             if let Some(region) = self.updates.borrow_and_update().clone() {
-                self.target = Target::Window(region);
+                self.target = region;
             }
             attempts += 1;
             let outcome =
@@ -297,6 +319,7 @@ impl Worker {
     ) -> kd_capture::Result<()> {
         let mut first_frame = Some(first_frame);
         let deadline = tokio::time::Instant::now() + FIRST_FRAME_TIMEOUT;
+        let mut layout_deadline = None;
         loop {
             tokio::select! {
                 biased;
@@ -306,20 +329,42 @@ impl Worker {
                     }
                     let region = self.updates.borrow_and_update().clone();
                     if let Some(region) = region {
-                        kd_capture::with_platform_context(|| source.update_app_window(&region))?;
-                        self.target = Target::Window(region);
+                        if let Some(generation) = region.layout_generation()
+                            && self.target.layout_generation() != Some(generation)
+                        {
+                            layout_deadline = Some(tokio::time::Instant::now() + STAGE_LAYOUT_TIMEOUT);
+                        }
+                        kd_capture::with_platform_context(|| region.update(source))?;
+                        self.target = region;
                     }
                 }
                 () = tokio::time::sleep_until(deadline), if first_frame.is_some() => {
                     return Err(CaptureError::Timeout("waiting for the first app view frame"));
                 }
-                frame = incoming.recv() => {
-                    let Some(frame) = frame else {
+                () = async {
+                    if let Some(deadline) = layout_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    // A still stage can finish recompositing before ScreenCaptureKit
+                    // applies the update. Reopen the capture to obtain its current surface.
+                    return Err(CaptureError::Timeout("waiting for the new app stage layout"));
+                }
+                frame = incoming.recv_with_layout() => {
+                    let Some((frame, generation)) = frame else {
                         return Err(incoming.terminal_error().unwrap_or_else(|| {
                             CaptureError::Platform("app view capture stream closed".into())
                         }));
                     };
-                    if !self.send.send(frame) {
+                    if let Some(expected) = self.target.layout_generation() {
+                        if generation != expected {
+                            continue;
+                        }
+                        layout_deadline = None;
+                    }
+                    if !self.send.send_with_layout(frame, generation) {
                         return Ok(());
                     }
                     if let Some(first_frame) = first_frame.take() {

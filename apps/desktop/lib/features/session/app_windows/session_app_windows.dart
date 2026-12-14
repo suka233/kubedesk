@@ -526,7 +526,14 @@ class SessionAppWindows extends ChangeNotifier {
   Future<void> _syncPopups(RemoteAppWindows host) async {
     final wanted = <int, (AppLocalWindow, AppViewWindow)>{};
     for (final window in _windows.values) {
-      for (final popup in popupsReachingOut(window.info, window.children)) {
+      final popups = window.info.stageCrop == null
+          ? popupsReachingOut(window.info, window.children)
+          : window.children.where(
+              (child) =>
+                  child.stageCrop != null &&
+                  (child.kind == AppViewWindowKind.popup || popupReachesOut(window.info, child)),
+            );
+      for (final popup in popups) {
         wanted[popup.windowId] = (window, popup);
       }
     }
@@ -834,7 +841,9 @@ class SessionAppWindows extends ChangeNotifier {
   void _bringRemoteForward(AppLocalWindow window) {
     final scoped = appView.appViewId != null;
     final work = scoped && window.info.streamId != null
-        ? appView.focusSettled
+        ? window.info.stageCrop == null
+              ? appView.focusSettled
+              : appView.focusSettled.then((_) => _operate(window, AppViewWindowAction.activate))
         : _operate(window, AppViewWindowAction.activate);
     if (scoped) window._activation = work;
     _sender.barrier = work;
@@ -888,7 +897,12 @@ class SessionAppWindows extends ChangeNotifier {
   Future<bool> probeDrag(AppLocalWindow window, int x, int y) async {
     final stream = window.info.streamId;
     if (stream == null) return false;
-    return access.probeAppViewDrag(stream, x, y);
+    return access.probeAppViewDrag(
+      stream,
+      x,
+      y,
+      windowId: window.info.stageCrop == null ? null : window.id,
+    );
   }
 
   void startNativeDrag(AppLocalWindow window) {

@@ -298,6 +298,7 @@ fn subscribed(selection: &Option<Vec<u64>>, id: u64) -> bool {
 struct Submitted {
     pts: i64,
     dimensions: (u32, u32),
+    layout_generation: u64,
     bytes: usize,
     at: Instant,
     received_at: WallClock,
@@ -305,6 +306,7 @@ struct Submitted {
 
 pub(super) struct Output {
     pub(super) pixels: DecoderOutput,
+    pub(super) layout_generation: u64,
     pub(super) bytes: usize,
     pub(super) decode_time: Duration,
     pub(super) decoded_at: WallClock,
@@ -422,6 +424,51 @@ impl DecodeFeedback {
     }
 }
 
+pub(super) struct DecoderResources {
+    session_id: String,
+    pub(super) active: watch::Sender<std::collections::BTreeMap<u64, usize>>,
+}
+
+impl DecoderResources {
+    pub(super) fn new(session: &SecureSession) -> Self {
+        Self {
+            session_id: session.info().handshake_hash[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            active: watch::channel(Default::default()).0,
+        }
+    }
+
+    fn change(&self, id: u64, opening: bool) {
+        self.active.send_modify(|active| {
+            let count = active.entry(id).or_default();
+            if opening {
+                *count += 1;
+            } else {
+                *count -= 1;
+                if *count == 0 {
+                    active.remove(&id);
+                }
+            }
+            tracing::info!(event = "video_resources", session_id = %self.session_id, display_id = id,
+                decoder_count = active.values().sum::<usize>(), decoder_displays = ?active.keys(),
+                "viewer video decoders changed");
+        });
+    }
+}
+
+struct DecoderLease {
+    resources: Arc<DecoderResources>,
+    id: u64,
+}
+
+impl Drop for DecoderLease {
+    fn drop(&mut self) {
+        self.resources.change(self.id, false);
+    }
+}
+
 pub(super) struct StreamDecoder {
     codec: Codec,
     decoder: SessionCodec<Box<dyn VideoDecoder>>,
@@ -430,6 +477,7 @@ pub(super) struct StreamDecoder {
     polls: bool,
     feedback: Option<DecodeFeedback>,
     minimum_decode_time: Duration,
+    lease: Option<DecoderLease>,
 }
 
 impl StreamDecoder {
@@ -481,6 +529,7 @@ impl StreamDecoder {
     fn new(codec: Codec, decoder: Box<dyn VideoDecoder>) -> Self {
         let polls = decoder.buffers_frames();
         Self {
+            lease: None,
             codec,
             decoder: SessionCodec::Inline(decoder),
             hardware: false,
@@ -503,6 +552,7 @@ impl StreamDecoder {
             })
             .await?;
         Ok(Self {
+            lease: None,
             codec,
             decoder,
             hardware,
@@ -553,6 +603,7 @@ impl StreamDecoder {
         let input = Submitted {
             pts: frame.pts_us as i64,
             dimensions: (frame.width, frame.height),
+            layout_generation: frame.layout_generation,
             bytes: frame.data.len(),
             at: Instant::now(),
             received_at,
@@ -627,6 +678,7 @@ impl StreamDecoder {
             .take(self.codec, &pixels)?
             .map(|input| Output {
                 pixels,
+                layout_generation: input.layout_generation,
                 bytes: input.bytes,
                 decode_time,
                 decoded_at,
@@ -652,13 +704,14 @@ type Delivery<'a> = (
     &'a mpsc::Sender<Inbound>,
     broadcast::Sender<Arc<PresentedFrame>>,
     Arc<Mutex<DecodeTarget>>,
+    Arc<DecoderResources>,
 );
 
 pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
     (channel, mut receiver): (usize, MessageReceiver),
     session: &SecureSession,
     codecs: &VideoCodecs,
-    (incoming, diagnostic_frames, decode_target): Delivery<'_>,
+    (incoming, diagnostic_frames, decode_target, resources): Delivery<'_>,
     (mut selection, mut hidden): (
         watch::Receiver<Option<Vec<u64>>>,
         watch::Receiver<HashSet<u64>>,
@@ -680,7 +733,15 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
     let decode_feedback = session
         .ready()
         .is_some_and(|ready| ready.negotiated.video_decode_feedback);
-    let configure = |mut decoder: StreamDecoder| {
+    let stage_supported = session
+        .ready()
+        .is_some_and(|ready| ready.negotiated.app_view_stage);
+    let configure = |mut decoder: StreamDecoder, id| {
+        resources.change(id, true);
+        decoder.lease = Some(DecoderLease {
+            resources: resources.clone(),
+            id,
+        });
         decoder.feedback = decode_feedback.then(DecodeFeedback::default);
         decoder.minimum_decode_time = minimum_decode_time;
         decoder
@@ -733,6 +794,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 };
                 if frame.width == 0 || frame.height == 0 || frame.width > 16383 || frame.height > 16383
                     || u64::from(frame.width) * u64::from(frame.height) > 33_554_432
+                    || frame.layout_generation != 0 && (!stage_supported || frame.width > 4096 || frame.height > 2304 || frame.workspace_input_id != 0)
                     || frame.data.is_empty() || frame.pts_us > i64::MAX as u64
                     || last_pts.is_some_and(|last| frame.pts_us <= last)
                     || display.is_some_and(|id| id != frame.display_id)
@@ -797,7 +859,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 } else {
                     active_target = target;
                     requested_target = None;
-                    match create_decoder(codec, software_only, target).await.map(configure) {
+                    match create_decoder(codec, software_only, target).await.map(|decoder| configure(decoder, display.expect("received video display"))) {
                         Ok(created) => {
                             tracing::debug!(display_id = frame.display_id, ?codec,
                                 hardware = created.hardware, "video decoder started");
@@ -812,7 +874,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                     native_failure = Some(error.to_string().into());
                     active_target = DecodeTarget::Cpu;
                     drop(decoder.take());
-                    decoded = match create_decoder(codec, software_only, active_target).await.map(configure) {
+                    decoded = match create_decoder(codec, software_only, active_target).await.map(|decoder| configure(decoder, display.expect("received video display"))) {
                         Ok(created) => decoder.insert(created).submit(keyframe, received_at).await,
                         Err(error) => Err(error),
                     };
@@ -1046,6 +1108,55 @@ mod tests {
 
     use super::*;
     use kd_codec::DecodedFrame;
+
+    #[test]
+    fn staging_holds_future_pixels_until_their_window_snapshot() {
+        use super::super::app_view::StageFrames;
+        let mut layouts = StageFrames::default();
+        let layout = |generation| wire::AppViewWindows {
+            windows: vec![wire::AppViewWindow {
+                window_id: 41,
+                stream_id: Some(9),
+                stage_crop: Some(wire::AppViewStageRect {
+                    width: 2,
+                    height: 2,
+                    layout_generation: generation,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let frame = |generation| {
+            Arc::new(PresentationFrame::new(
+                9,
+                1,
+                Output {
+                    pixels: DecoderOutput::Cpu(DecodedFrame::new(2, 2, generation as i64).unwrap()),
+                    layout_generation: generation,
+                    bytes: 1,
+                    decode_time: Duration::ZERO,
+                    decoded_at: WallClock::now(),
+                    received_at: WallClock::now(),
+                    native_fallback: None,
+                },
+                Arc::new(AtomicI64::new(generation as i64)),
+                Arc::default(),
+            ))
+        };
+
+        assert_eq!(layouts.update(std::iter::once(&layout(1))).0, Some(9));
+        let old = layouts.admit(frame(1)).unwrap();
+        assert!(layouts.admit(frame(2)).is_none());
+        assert_eq!(old.stage_layout().unwrap().generation, 1);
+        let (id, ready) = layouts.update(std::iter::once(&layout(2)));
+        assert_eq!(id, Some(9));
+        assert_eq!(ready.unwrap().stage_layout().unwrap().generation, 2);
+        assert!(layouts.admit(frame(1)).is_none());
+        assert_eq!(layouts.update(std::iter::once(&layout(2))).0, None);
+        layouts.retain(|_| false);
+        assert!(layouts.admit(frame(2)).is_none());
+    }
 
     struct FakeDecoder {
         delay: usize,
@@ -1319,7 +1430,12 @@ mod tests {
                         (1, reader),
                         &viewer,
                         &codecs,
-                        (&incoming, broadcast::channel(1).0, Arc::default()),
+                        (
+                            &incoming,
+                            broadcast::channel(1).0,
+                            Arc::default(),
+                            Arc::new(DecoderResources::new(&viewer)),
+                        ),
                         (selection, hidden),
                         #[cfg(feature = "recording")]
                         recording,

@@ -148,11 +148,11 @@ pub(crate) fn decoders() -> Vec<CodecInfo> {
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(target_os = "macos")]
-fn probe_on_worker(
+fn probe_on_worker<T: Default + Send + 'static>(
     direction: &'static str,
     timeout: Duration,
-    probe: impl FnOnce() -> Vec<CodecInfo> + Send + 'static,
-) -> Vec<CodecInfo> {
+    probe: impl FnOnce() -> T + Send + 'static,
+) -> T {
     // Initializing either side can open a VideoToolbox session. Keep these
     // probes serialized and leave any stalled native call on its own thread.
     static PROBE: Mutex<()> = Mutex::new(());
@@ -165,13 +165,13 @@ fn probe_on_worker(
         })
     {
         tracing::warn!(direction, %error, "could not start VideoToolbox capability probe");
-        return Vec::new();
+        return T::default();
     }
     match result.recv_timeout(timeout) {
         Ok(codecs) => codecs,
         Err(error) => {
             tracing::warn!(direction, %error, "VideoToolbox capability probe failed");
-            Vec::new()
+            T::default()
         }
     }
 }
@@ -192,6 +192,48 @@ fn stalled_probe_returns_before_the_worker() {
     assert!(codecs.is_empty());
     release.send(()).unwrap();
     completion.recv_timeout(PROBE_TIMEOUT).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn app_stage_limit(kind: CodecKind) -> Option<(u32, u32)> {
+    static AVC: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+    static HEVC: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+    static AV1: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+    let cache = match kind {
+        CodecKind::H264 => &AVC,
+        CodecKind::H265 => &HEVC,
+        CodecKind::Av1 => &AV1,
+        _ => return None,
+    };
+    *cache.get_or_init(|| {
+        probe_on_worker("application stage", PROBE_TIMEOUT, move || {
+            // Exercise the actual hardware session with the stage's encoder settings.
+            [
+                (4096, 2304),
+                (3840, 2160),
+                (2560, 1440),
+                (1920, 1080),
+                (1280, 720),
+            ]
+            .into_iter()
+            .find(|&(width, height)| {
+                Encoder::new(
+                    CodecInfo {
+                        kind,
+                        hardware: true,
+                    },
+                    EncoderConfig {
+                        width,
+                        height,
+                        framerate: 60,
+                        text_content: true,
+                        ..Default::default()
+                    },
+                )
+                .is_ok()
+            })
+        })
+    })
 }
 
 fn probe_encoders() -> Vec<CodecInfo> {

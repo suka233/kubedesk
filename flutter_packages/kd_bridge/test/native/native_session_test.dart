@@ -276,6 +276,34 @@ void main() {
     }
   });
 
+  test('the stage presentation shares its texture and disappears with the subscription', () {
+    final remote = session();
+    addTearDown(remote.disposeStreams);
+    appInputEvent(remote, 'display_textures', {
+      'ids': [9],
+      'textures': {'9': 23},
+    });
+    final picture = {
+      'display_id': 9,
+      'texture_id': 23,
+      'layout_generation': 4,
+      'width': 400,
+      'height': 150,
+      'crops': {
+        '41': [0, 24, 120, 100],
+        '42': [128, 24, 120, 100],
+      },
+    };
+    appInputEvent(remote, 'app_stage_frame', picture);
+    final layout = remote.appStageFrame(9)!;
+    expect(layout.textureId, 23);
+    expect(layout.generation, 4);
+    expect(layout.crops[42], const ui.Rect.fromLTWH(128, 24, 120, 100));
+    appInputEvent(remote, 'display_textures', {'ids': [], 'textures': {}});
+    appInputEvent(remote, 'app_stage_frame', picture);
+    expect(remote.appStageFrame(9), isNull);
+  });
+
   test('native caret events publish physical rectangles and clear the position', () {
     final remote = session();
     addTearDown(remote.disposeStreams);
@@ -313,7 +341,7 @@ void main() {
     offer(11, 901);
     offer(13, 902);
     finish(11);
-    expect(input.files.value, (id: 13, displayId: 902));
+    expect(input.files.value, (id: 13, displayId: 902, windowId: null));
     finish(13);
     offer(15, 902);
     appInputEvent(remote, 'app_view_caret', {
@@ -323,10 +351,10 @@ void main() {
     });
     appInputEvent(remote, 'app_view', {'supported': true, 'available': true, 'display': null});
     expect(seen, [
-      (id: 11, displayId: 901),
-      (id: 13, displayId: 902),
+      (id: 11, displayId: 901, windowId: null),
+      (id: 13, displayId: 902, windowId: null),
       null,
-      (id: 15, displayId: 902),
+      (id: 15, displayId: 902, windowId: null),
       null,
     ]);
     expect(input.caret.value, isNull);

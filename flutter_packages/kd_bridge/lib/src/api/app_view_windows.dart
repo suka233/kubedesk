@@ -57,6 +57,8 @@ class AppViewWindow {
     this.captureHeightPx = 0,
     this.titleBar,
     this.windowButtons,
+    this.stageCrop,
+    this.layoutGeneration = 0,
   });
 
   factory AppViewWindow.fromJson(Map<String, dynamic> json) => AppViewWindow(
@@ -80,6 +82,8 @@ class AppViewWindow {
     captureHeightPx: (json['capture_height_px'] as num?)?.toInt() ?? 0,
     titleBar: _pointRect(json['title_bar']),
     windowButtons: _pointRect(json['window_buttons']),
+    stageCrop: _pointRect(json['stage_crop']),
+    layoutGeneration: (json['stage_crop'] as Map?)?['layout_generation'] as int? ?? 0,
   );
 
   static Rect? _pointRect(Object? value) {
@@ -144,6 +148,12 @@ class AppViewWindow {
 
   /// Bounds enclosing the system window buttons, in the same points as [titleBar].
   final Rect? windowButtons;
+
+  /// Bounds in the shared stage texture, in physical pixels.
+  final Rect? stageCrop;
+
+  /// Layout code required to show [stageCrop].
+  final int layoutGeneration;
 
   /// A window of its own (not a menu or sheet that belongs to another).
   bool get isTopLevel => parentWindowId == null;
@@ -219,6 +229,8 @@ class AppViewWindow {
     captureHeightPx: captureHeightPx ?? this.captureHeightPx,
     titleBar: titleBar,
     windowButtons: windowButtons,
+    stageCrop: stageCrop,
+    layoutGeneration: layoutGeneration,
   );
 
   @override
@@ -243,7 +255,9 @@ class AppViewWindow {
       other.captureWidthPx == captureWidthPx &&
       other.captureHeightPx == captureHeightPx &&
       other.titleBar == titleBar &&
-      other.windowButtons == windowButtons;
+      other.windowButtons == windowButtons &&
+      other.stageCrop == stageCrop &&
+      other.layoutGeneration == layoutGeneration;
 
   @override
   int get hashCode => Object.hash(
@@ -268,6 +282,8 @@ class AppViewWindow {
       captureHeightPx,
       titleBar,
       windowButtons,
+      stageCrop,
+      layoutGeneration,
     ),
   );
 }
@@ -370,22 +386,25 @@ enum AppViewWindowAction {
 
 /// One input at a position in a window: a move, a button or the wheel.
 sealed class AppViewPointerEvent {
-  const AppViewPointerEvent();
+  const AppViewPointerEvent({this.windowId});
+
+  /// Top-level input target when several windows use the same stream.
+  final int? windowId;
 }
 
 class AppViewPointerMove extends AppViewPointerEvent {
-  const AppViewPointerMove();
+  const AppViewPointerMove({super.windowId});
 }
 
 class AppViewPointerButton extends AppViewPointerEvent {
-  const AppViewPointerButton(this.button, {required this.down});
+  const AppViewPointerButton(this.button, {required this.down, super.windowId});
 
   final MouseButton button;
   final bool down;
 }
 
 class AppViewPointerWheel extends AppViewPointerEvent {
-  const AppViewPointerWheel(this.dx, this.dy, {this.pixels = true});
+  const AppViewPointerWheel(this.dx, this.dy, {this.pixels = true, super.windowId});
 
   final double dx;
   final double dy;
@@ -424,7 +443,7 @@ abstract interface class AppViewWindowsAccess {
   /// Asks whether a press of the main button at ([x], [y]) of the window of stream
   /// [streamId] is on the window's own title bar, which this side then drags with
   /// the system, so that the press is not sent. Reads, changes nothing.
-  Future<bool> probeAppViewDrag(int streamId, int x, int y);
+  Future<bool> probeAppViewDrag(int streamId, int x, int y, {int? windowId});
 
   /// Reports whether a native top-level window has any visible content.
   Future<void> reportAppViewWindowVisibility(
@@ -455,4 +474,42 @@ extension RemoteSessionAppViewWindows on RemoteSession {
     final AppViewWindowsAccess access => access,
     _ => null,
   };
+}
+
+/// Crops of one stage frame that has been submitted to the native texture.
+@immutable
+class AppViewStageFrame {
+  const AppViewStageFrame({
+    required this.textureId,
+    required this.generation,
+    required this.size,
+    required this.crops,
+  });
+
+  final int textureId;
+  final int generation;
+  final Size size;
+  final Map<int, Rect> crops;
+
+  factory AppViewStageFrame.fromJson(Map<String, dynamic> value) => AppViewStageFrame(
+    textureId: value['texture_id'] as int,
+    generation: value['layout_generation'] as int,
+    size: Size((value['width'] as num).toDouble(), (value['height'] as num).toDouble()),
+    crops: Map.unmodifiable({
+      for (final entry in (value['crops'] as Map<String, dynamic>).entries)
+        if (entry.value case [final num x, final num y, final num w, final num h])
+          int.parse(entry.key): Rect.fromLTWH(
+            x.toDouble(),
+            y.toDouble(),
+            w.toDouble(),
+            h.toDouble(),
+          ),
+    }),
+  );
+}
+
+/// Shared application textures carry their own presentation geometry.
+abstract interface class AppViewStagePresentation {
+  AppViewStageFrame? appStageFrame(int streamId);
+  Stream<void> get appStageFrameChanges;
 }

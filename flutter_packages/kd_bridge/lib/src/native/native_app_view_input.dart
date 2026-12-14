@@ -54,7 +54,11 @@ class NativeAppViewInput implements AppViewInputDetails {
     final json = jsonDecode(payload) as Map<String, dynamic>;
     final id = json['id'] as int;
     if (json['offered'] == true) {
-      files.value = (id: id, displayId: json['display'] as int);
+      files.value = (
+        id: id,
+        displayId: json['display'] as int,
+        windowId: json['window_id'] as int?,
+      );
     } else if (files.value?.id == id) {
       files.value = null;
     }
@@ -67,9 +71,15 @@ class NativeAppViewInput implements AppViewInputDetails {
   }
 
   @override
-  Future<void> dropFiles(int displayId, (int, int) position, List<String> localPaths) async {
+  Future<void> dropFiles(
+    int displayId,
+    (int, int) position,
+    List<String> localPaths, {
+    int? windowId,
+  }) async {
     await _call({
       'kind': 'app_files_upload',
+      'window_id': ?windowId,
       'display': displayId,
       'paths': localPaths,
       'x': position.$1,

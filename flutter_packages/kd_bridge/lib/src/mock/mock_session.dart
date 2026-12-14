@@ -1848,7 +1848,7 @@ class MockRemoteSession
   }
 
   @override
-  Future<bool> probeAppViewDrag(int streamId, int x, int y) async {
+  Future<bool> probeAppViewDrag(int streamId, int x, int y, {int? windowId}) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
     final band = options.appView.nativeTitleBarPx;
     return _acceptsInput && band > 0 && y >= 0 && y < band;

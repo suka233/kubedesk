@@ -21,10 +21,14 @@ mod macos {
         time::{Duration, Instant},
     };
 
-    use kd_core::internal::kd_proto::v1::AppViewWindowSelection;
+    use kd_core::internal::kd_proto::v1::{
+        AppViewStageRect, AppViewWindowSelection, AppViewWindowSubscription, AppViewWindows,
+        KeyState, MouseButton, MouseButtonKind, MouseMove, app_view_pointer,
+    };
     use kd_core::{
         AppViewEndReason, AppViewWindowAction, AppViewWindowOperation, ConnectConfig,
-        MatchWindowSize, Node, NodeConfig, Permission, RemoteSession, VideoFrame, frame_bgra,
+        MatchWindowSize, Node, NodeConfig, Permission, RemoteSession, VideoCodec, VideoFrame,
+        frame_bgra,
     };
     use tokio::sync::broadcast::{Receiver, error::RecvError};
 
@@ -77,6 +81,7 @@ mod macos {
                     password: Some(password),
                     permissions: vec![Permission::View, Permission::Input],
                     defer_display_selection: true,
+                    preferred_video_codec: (scenario == "shared-stage").then_some(VideoCodec::H265),
                     ..Default::default()
                 },
             )
@@ -91,6 +96,13 @@ mod macos {
                     tokio::time::timeout(
                         idle + Duration::from_secs(145),
                         isolate(&session, &target.to_string_lossy(), idle),
+                    )
+                    .await?
+                }
+                Some("shared-stage") => {
+                    tokio::time::timeout(
+                        Duration::from_secs(110),
+                        check_shared_stage(&session, &target.to_string_lossy()),
                     )
                     .await?
                 }
@@ -109,6 +121,418 @@ mod macos {
         result?;
         closed?;
         Ok(())
+    }
+
+    const MARKERS: [[u8; 3]; 6] = [
+        [48, 51, 212],
+        [61, 184, 46],
+        [212, 71, 54],
+        [43, 189, 212],
+        [191, 51, 171],
+        [201, 184, 51],
+    ];
+
+    async fn check_shared_stage(session: &RemoteSession, identifier: &str) -> Result<()> {
+        let apps = session.list_app_view_apps().await?;
+        let app = apps
+            .iter()
+            .find(|app| app.running && app.identifier.as_deref() == Some(identifier))
+            .ok_or("stage fixture missing from the app catalog")?;
+        let choices = session.list_app_view_choices(app.id).await?;
+        if choices.windows.len() != 6 {
+            return Err("the stage fixture must have six windows".into());
+        }
+        let ids = choices
+            .windows
+            .iter()
+            .map(|window| window.window_id)
+            .collect::<Vec<_>>();
+        session.subscribe_displays(vec![]).await?;
+        let started = Instant::now();
+        let view = session
+            .start_app_view_selected(
+                app.id,
+                STAGE,
+                true,
+                Some(AppViewWindowSelection {
+                    window_ids: ids.clone(),
+                    new_window: false,
+                }),
+            )
+            .await?;
+        let mut lists = session.app_view_window_lists();
+        let snapshot = lists
+            .wait_for(|lists| {
+                lists
+                    .get(&view.app_view_id)
+                    .is_some_and(|snapshot| !snapshot.windows.is_empty())
+            })
+            .await?[&view.app_view_id]
+            .clone();
+        let stream = snapshot.windows[0]
+            .stream_id
+            .ok_or("missing stage stream")?;
+        let generation = snapshot.windows[0]
+            .stage_crop
+            .as_ref()
+            .ok_or("shared stage not available")?
+            .layout_generation;
+        if snapshot.windows.len() != 6
+            || snapshot.windows.iter().any(|window| {
+                window.stream_id != Some(stream)
+                    || window
+                        .stage_crop
+                        .as_ref()
+                        .is_none_or(|crop| crop.layout_generation != generation)
+            })
+        {
+            return Err("the six windows do not share one video stream".into());
+        }
+        let first = stage_frame(session, stream, generation).await?;
+        let first_ms = first.decoded_at.duration_since(started).as_secs_f64() * 1000.0;
+        let opening = stage_colors(&snapshot, &first)?;
+        let codec = session.statistics().codec;
+        if codec != "H265" {
+            return Err("the stage did not start with HEVC".into());
+        }
+        let mut resources = session.video_decoder_resources();
+        if *resources.borrow() != BTreeMap::from([(stream, 1)]) {
+            return Err("the six windows did not use exactly one decoder".into());
+        }
+        println!(
+            "App view video_resources {}",
+            serde_json::json!({"open_decoders": resources.borrow().values().sum::<usize>()})
+        );
+
+        let first_window = snapshot
+            .windows
+            .iter()
+            .find(|window| window.title == "Choice 1")
+            .ok_or("fixture window missing")?;
+        let second_window = snapshot
+            .windows
+            .iter()
+            .find(|window| window.title == "Choice 2")
+            .ok_or("fixture window missing")?;
+        session.focus_app_view_display(Some(stream)).await?;
+        activate_stage_window(session, view.app_view_id, second_window.window_id).await?;
+        let switched = lists
+            .wait_for(|lists| {
+                lists[&view.app_view_id]
+                    .windows
+                    .iter()
+                    .any(|window| window.window_id == second_window.window_id && window.active)
+            })
+            .await?[&view.app_view_id]
+            .clone();
+        let switched_colors = stage_colors(&switched, &first)?;
+
+        let resized = session
+            .operate_app_view_window_for(
+                view.app_view_id,
+                AppViewWindowOperation {
+                    window_id: second_window.window_id,
+                    action: AppViewWindowAction::Resize as i32,
+                    width_px: 440,
+                    height_px: 300,
+                },
+            )
+            .await?
+            .ok_or("resize lost its window")?;
+        let resized_generation = resized
+            .stage_crop
+            .as_ref()
+            .ok_or("resized window left the stage")?
+            .layout_generation;
+        if resized_generation <= generation {
+            return Err("resizing did not produce a new layout".into());
+        }
+        let list = lists
+            .wait_for(|lists| {
+                lists[&view.app_view_id].windows.iter().any(|window| {
+                    window.window_id == resized.window_id
+                        && window
+                            .stage_crop
+                            .as_ref()
+                            .is_some_and(|crop| crop.layout_generation == resized_generation)
+                })
+            })
+            .await?[&view.app_view_id]
+            .clone();
+        let resized_frame = stage_frame(session, stream, resized_generation).await?;
+        let resized_colors = stage_colors(&list, &resized_frame)?;
+
+        click_stage(
+            session,
+            stream,
+            second_window.window_id,
+            (80, 84),
+            MouseButtonKind::Right,
+        )
+        .await?;
+        let popup = lists
+            .wait_for(|lists| {
+                lists[&view.app_view_id].windows.iter().any(|window| {
+                    window.parent_window_id == Some(second_window.window_id)
+                        && window.stage_crop.is_some()
+                })
+            })
+            .await?[&view.app_view_id]
+            .windows
+            .iter()
+            .find(|window| {
+                window.parent_window_id == Some(second_window.window_id)
+                    && window.stage_crop.is_some()
+            })
+            .cloned()
+            .ok_or("menu crop missing")?;
+        let menu = popup.stage_crop.ok_or("menu crop missing")?;
+        let frame = stage_frame(session, stream, menu.layout_generation).await?;
+        let marker = crop_coverage(&frame, &frame_bgra(&frame)?, &menu, [255, 0, 255])?;
+        if marker < 3.0 {
+            return Err("the menu crop missed the fixture marker".into());
+        }
+        for down in [true, false] {
+            session
+                .send_input(kd_core::InputEvent::Key {
+                    code: "Escape".into(),
+                    down,
+                })
+                .await?;
+        }
+        let settled_generation = lists
+            .wait_for(|lists| {
+                let windows = &lists[&view.app_view_id].windows;
+                windows.len() == 6 && windows.iter().all(|window| window.stage_crop.is_some())
+            })
+            .await?[&view.app_view_id]
+            .windows[0]
+            .stage_crop
+            .ok_or("stage crop missing after the menu closed")?
+            .layout_generation;
+        stage_frame(session, stream, settled_generation).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let idle = measure_stage_rate(session, stream).await?;
+        if idle.0 != 0.0 {
+            return Err("the static stage kept sending video".into());
+        }
+
+        activate_stage_window(session, view.app_view_id, first_window.window_id).await?;
+        click_stage(
+            session,
+            stream,
+            first_window.window_id,
+            (70, 84),
+            MouseButtonKind::Left,
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let one_moving = measure_stage_rate(session, stream).await?;
+        click_stage(
+            session,
+            stream,
+            first_window.window_id,
+            (165, 84),
+            MouseButtonKind::Left,
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let all_moving = measure_stage_rate(session, stream).await?;
+        click_stage(
+            session,
+            stream,
+            first_window.window_id,
+            (165, 84),
+            MouseButtonKind::Left,
+        )
+        .await?;
+        if one_moving.0 == 0.0 || all_moving.0 == 0.0 {
+            return Err("stage animation produced no video".into());
+        }
+        let one_moving_bits = 1000.0 * one_moving.1 / one_moving.0;
+        let all_moving_bits = 1000.0 * all_moving.1 / all_moving.0;
+
+        session
+            .features()
+            .set_app_view_windows_subscribed(AppViewWindowSubscription {
+                app_view_id: view.app_view_id,
+                window_ids: ids,
+                subscribed: false,
+            })
+            .await?;
+        lists
+            .wait_for(|lists| {
+                lists[&view.app_view_id]
+                    .windows
+                    .iter()
+                    .all(|window| window.stream_id != Some(stream))
+            })
+            .await?;
+        resources.wait_for(BTreeMap::is_empty).await?;
+        let frames = session.frames_for_display(stream);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while session.subscribed_displays().contains(&stream) || frames.latest().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| "the last stage frame survived unsubscription")?;
+        println!(
+            "App view video_resources {}",
+            serde_json::json!({"closed_decoders": resources.borrow().len()})
+        );
+        session.end_app_view_for(view.app_view_id).await?;
+        println!(
+            "App view shared stage {}",
+            serde_json::json!({
+                "first_ms": first_ms, "codec": codec,
+                "open_marker_percent": opening, "switch_marker_percent": switched_colors,
+                "resize_marker_percent": resized_colors, "menu_marker_percent": marker,
+                "idle_fps": idle.0, "idle_kbps": idle.1,
+                "one_moving_fps": one_moving.0, "one_moving_kbps": one_moving.1,
+                "all_moving_fps": all_moving.0, "all_moving_kbps": all_moving.1,
+                "one_moving_bits_per_frame": one_moving_bits, "all_moving_bits_per_frame": all_moving_bits,
+            })
+        );
+        Ok(())
+    }
+
+    async fn stage_frame(
+        session: &RemoteSession,
+        stream: u64,
+        generation: u64,
+    ) -> Result<Arc<VideoFrame>> {
+        let mut frames = session.frames_for_display(stream);
+        loop {
+            let frame = frames.recv().await.ok_or("stage stream closed")?;
+            if frame.layout_generation == generation {
+                return Ok(frame);
+            }
+            if frame.layout_generation > generation {
+                return Err("stage layout changed before pixel verification".into());
+            }
+        }
+    }
+
+    async fn activate_stage_window(
+        session: &RemoteSession,
+        view: u64,
+        window_id: u64,
+    ) -> Result<()> {
+        session
+            .operate_app_view_window_for(
+                view,
+                AppViewWindowOperation {
+                    window_id,
+                    action: AppViewWindowAction::Activate as i32,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn click_stage(
+        session: &RemoteSession,
+        stream: u64,
+        window: u64,
+        (x, y): (i32, i32),
+        kind: MouseButtonKind,
+    ) -> Result<()> {
+        for state in [KeyState::Down, KeyState::Up] {
+            session
+                .send_app_stage_pointer(
+                    window,
+                    kd_core::AppViewPointer {
+                        position: Some(MouseMove {
+                            display_id: stream,
+                            x,
+                            y,
+                        }),
+                        action: Some(app_view_pointer::Action::Button(MouseButton {
+                            button: kind as i32,
+                            state: state as i32,
+                        })),
+                    },
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn measure_stage_rate(session: &RemoteSession, stream: u64) -> Result<(f64, f64)> {
+        let mut incoming = session.decoded_video_frames();
+        let span = Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + span;
+        let (mut count, mut bytes) = (0, 0);
+        while let Ok(frame) = tokio::time::timeout_at(deadline, next_frame(&mut incoming)).await {
+            let frame = frame?;
+            if frame.display_id == stream {
+                count += 1;
+                bytes += frame.encoded_bytes;
+            }
+        }
+        Ok((
+            f64::from(count) / span.as_secs_f64(),
+            bytes as f64 * 0.008 / span.as_secs_f64(),
+        ))
+    }
+
+    fn stage_colors(snapshot: &AppViewWindows, frame: &VideoFrame) -> Result<Vec<f64>> {
+        let bgra = frame_bgra(frame)?;
+        snapshot
+            .windows
+            .iter()
+            .filter(|window| window.parent_window_id.is_none())
+            .map(|window| {
+                let number: usize = window
+                    .title
+                    .strip_prefix("Choice ")
+                    .ok_or("invalid fixture title")?
+                    .parse()?;
+                let crop = window
+                    .stage_crop
+                    .as_ref()
+                    .ok_or("fixture window has no stage crop")?;
+                let coverage = crop_coverage(frame, &bgra, crop, MARKERS[number - 1])?;
+                if coverage < 55.0 {
+                    return Err(
+                        format!("fixture color coverage below threshold: {coverage}").into(),
+                    );
+                }
+                Ok(coverage)
+            })
+            .collect()
+    }
+
+    fn crop_coverage(
+        frame: &VideoFrame,
+        bgra: &[u8],
+        crop: &AppViewStageRect,
+        color: [u8; 3],
+    ) -> Result<f64> {
+        if crop.layout_generation != frame.layout_generation
+            || crop.x + crop.width > frame.pixels.width
+            || crop.y + crop.height > frame.pixels.height
+        {
+            return Err("crop and decoded stage layout disagree".into());
+        }
+        let stride = frame.pixels.width as usize * 4;
+        let colored: usize = (crop.y..crop.y + crop.height)
+            .map(|row| {
+                let start = row as usize * stride + crop.x as usize * 4;
+                bgra[start..start + crop.width as usize * 4]
+                    .chunks_exact(4)
+                    .filter(|pixel| {
+                        pixel[..3]
+                            .iter()
+                            .zip(color)
+                            .all(|(&actual, expected)| actual.abs_diff(expected) < 55)
+                    })
+                    .count()
+            })
+            .sum();
+        Ok(100.0 * colored as f64 / f64::from(crop.width * crop.height))
     }
 
     async fn check_window_choice(session: &RemoteSession, fixture: &str) -> Result<()> {
@@ -243,7 +667,13 @@ mod macos {
                     frames.recv().await.ok_or("missing window frame")?
                 }
             };
-            if color_coverage(&frame)? < 30.0 {
+            let coverage = if let Some(crop) = &window.stage_crop {
+                let frame = stage_frame(session, frame.display_id, crop.layout_generation).await?;
+                crop_coverage(&frame, &frame_bgra(&frame)?, crop, MARKERS[5])?
+            } else {
+                color_coverage(&frame)?
+            };
+            if coverage < 30.0 {
                 return Err("a selected window did not show its fixture color".into());
             }
         }

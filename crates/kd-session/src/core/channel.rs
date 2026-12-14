@@ -325,6 +325,7 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | MouseButton(_)
             | MouseWheel(_)
             | AppViewPointer(_)
+            | AppViewStagePointer(_)
             | KeyEvent(_)
             | TextInput(_)
             | InputRelease(_)

@@ -14,7 +14,7 @@ import zlib
 
 from pixels import check_frame, latency_quality
 from runner import (
-    AppProcess, Host, ProductionGuard, check_input, check_multi_app, check_seamless, check_single_frame,
+    AppProcess, Host, ProductionGuard, check_input, check_multi_app, check_seamless, check_shared_stage, check_single_frame,
     controller_command, popup_timings, scenario, startup_numbers,
 )
 
@@ -54,6 +54,14 @@ class RunnerTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.output = Path(temporary.name).resolve()
+
+    def test_shared_stage_requires_decoder_teardown_and_pixel_statistics(self):
+        opened = 'App view video_resources {"open_decoders": 1}\n'
+        closed = 'App view video_resources {"closed_decoders": 0}\n'
+        pixels = 'App view shared stage {"first_ms": 321.5, "menu_marker_percent": 21.5}\n'
+        self.assertEqual(check_shared_stage(opened + closed + pixels)["first_ms"], 321.5)
+        with self.assertRaisesRegex(RuntimeError, "decoder lifetime"):
+            check_shared_stage(opened + pixels)
 
     def test_sessions_stay_busy_until_their_own_end(self):
         log = self.output / "host.log"

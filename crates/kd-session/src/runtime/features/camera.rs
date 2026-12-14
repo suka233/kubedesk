@@ -532,6 +532,7 @@ async fn receive_video(
                         decode_time: start.elapsed(),
                         decoded_at: std::time::Instant::now(),
                         encoded_bytes: packet.data.len(),
+                        layout_generation: 0,
                     });
                 }
             }
@@ -816,6 +817,7 @@ async fn send_video(
                 data: packet.data,
                 workspace_input_id: 0,
                 timing: None,
+                layout_generation: 0,
             };
             timeout(
                 IO_TIMEOUT,

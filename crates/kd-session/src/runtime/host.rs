@@ -97,7 +97,7 @@ pub(super) struct SessionResources {
     capturer: Box<dyn Capturer>,
     cursor: Box<dyn CursorSource>,
     input: Rc<RefCell<Box<dyn InputInjector>>>,
-    encoders: Box<dyn EncoderFactory>,
+    encoders: Rc<dyn EncoderFactory>,
     rebuild_input: InputRebuilder,
 }
 
@@ -107,7 +107,7 @@ impl From<HostResources> for SessionResources {
             capturer: resources.capturer,
             cursor: resources.cursor,
             input: Rc::new(RefCell::new(resources.input)),
-            encoders: resources.encoders,
+            encoders: resources.encoders.into(),
             rebuild_input: resources.rebuild_input,
         }
     }
@@ -819,7 +819,13 @@ struct Capture {
 }
 impl Capture {
     fn area(&self) -> u64 {
-        u64::from(self.dimensions.0) * u64::from(self.dimensions.1)
+        self.window_video
+            .as_ref()
+            .and_then(|video| video.stage)
+            .map_or(
+                u64::from(self.dimensions.0) * u64::from(self.dimensions.1),
+                |(_, area)| area,
+            )
     }
 
     fn rate(&self, allocation: DisplayRateAllocation) -> CongestionSample {
@@ -1667,7 +1673,14 @@ impl HostSession {
             force,
             generation,
             force && active.window_video.is_some(),
-            (popup, measurement),
+            (
+                popup,
+                measurement,
+                active
+                    .window_video
+                    .as_ref()
+                    .map_or(0, WindowVideo::generation),
+            ),
         );
         Ok(())
     }
@@ -2523,7 +2536,7 @@ impl HostSession {
                                 && let Some(active) = concurrent.iter_mut().find(|active| active.id == update.stream_id)
                                 && let Some(window) = &mut active.window_video
                             {
-                                if window.set_presence(presence) {
+                                if window.set_presence(self.app_window_presence(update.stream_id)) {
                                     active.request_keyframe();
                                 }
                                 displays::apply_display_rates(&mut concurrent);
@@ -2756,7 +2769,7 @@ impl HostSession {
                                 self.resources.capturer = resources.capturer;
                                 self.resources.cursor = resources.cursor;
                                 *self.resources.input.borrow_mut() = resources.input;
-                                self.resources.encoders = resources.encoders;
+                                self.resources.encoders = resources.encoders.into();
                                 self.resources.rebuild_input = resources.rebuild_input;
                                 self.displays = DisplayMap::from_capturer(self.resources.capturer.as_ref())?;
                                 self.refresh_collaboration_displays();
@@ -3012,6 +3025,10 @@ impl HostSession {
                         None => capture.as_mut().expect("active capture branch"),
                     };
                     active.last_pts = encoded.pts;
+                    if encoded.layout_generation != active.window_video.as_ref().map_or(0, WindowVideo::generation) {
+                        active.need_keyframe = true;
+                        continue;
+                    }
                     if restoring_match && self.displays.get(display_id).is_some_and(|display| !display.is_virtual)
                         || restored_video_after.is_some_and(|(id, after)| id == display_id && encoded.timestamp < after) {
                         active.need_keyframe = true;
@@ -3032,6 +3049,10 @@ impl HostSession {
                     #[cfg(feature = "recording")]
                     let record = index.is_none_or(|index| index == 0);
                     for packet in encoded.packets {
+                        if encoded.layout_generation != 0 && packet.pts != encoded.pts {
+                            active.need_keyframe = true;
+                            continue;
+                        }
                         if active.need_keyframe && !packet.keyframe { active.record_drop(&mut congestion); continue; }
                         let keyframe = packet.keyframe;
                         let pts = packet.pts;
@@ -3042,7 +3063,7 @@ impl HostSession {
                         let video = wire::VideoFrame { display_id: active.id,
                             codec: active.codec as i32,
                             keyframe, pts_us: pts as u64, width, height, data: packet.data,
-                            workspace_input_id: active.workspace_input_id, timing };
+                            workspace_input_id: active.workspace_input_id, timing, layout_generation: encoded.layout_generation };
                         #[cfg(feature = "recording")]
                         if record { self.recording.video(&video, encoded.timestamp)?; }
                         let popup = encoded.popup.filter(|_| pts == encoded.pts);
@@ -3428,6 +3449,25 @@ impl HostSession {
             input
         };
         let action = match &input.payload {
+            Some(Payload::AppViewStagePointer(stage)) => {
+                if !self
+                    .session
+                    .ready()
+                    .expect("authenticated")
+                    .negotiated
+                    .app_view_stage
+                    || stage.window_id == 0
+                {
+                    return None;
+                }
+                if matches!(stage.pointer.as_ref().and_then(|pointer| pointer.action.as_ref()),
+                    Some(wire::app_view_pointer::Action::Button(event)) if event.state() == KeyState::Down)
+                {
+                    CollaborationInput::Press { click: false }
+                } else {
+                    CollaborationInput::Other
+                }
+            }
             Some(Payload::AppViewPointer(pointer)) => {
                 if !self
                     .session
@@ -3494,10 +3534,24 @@ impl HostSession {
         received_at: Instant,
     ) -> Result<()> {
         if let Some(Payload::AppViewPointer(pointer)) = input.payload {
-            return self.inject_window_pointer(pointer, injector, cursor, can_view, received_at);
+            return self.inject_window_pointer(pointer, 0, injector, cursor, can_view, received_at);
+        }
+        if let Some(Payload::AppViewStagePointer(stage)) = input.payload {
+            return if let Some(pointer) = stage.pointer {
+                self.inject_window_pointer(
+                    pointer,
+                    stage.window_id,
+                    injector,
+                    cursor,
+                    can_view,
+                    received_at,
+                )
+            } else {
+                Ok(())
+            };
         }
         if let Some(Payload::MouseMove(mouse)) = &input.payload
-            && self.app_view_motion(mouse, injector, cursor.as_deref_mut(), can_view)?
+            && self.app_view_motion(mouse, 0, injector, cursor.as_deref_mut(), can_view)?
         {
             return Ok(());
         }

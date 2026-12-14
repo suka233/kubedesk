@@ -18,6 +18,7 @@ class DisplayPicture extends StatefulWidget {
     required this.session,
     required this.displayId,
     this.showFailure = true,
+    this.presentedTextureId,
     this.fallbackTextureId,
   });
 
@@ -31,6 +32,7 @@ class DisplayPicture extends StatefulWidget {
   /// picture that only lends its pixels (to paint over what is black in a corner) does
   /// not tell it again.
   final bool showFailure;
+  final int? presentedTextureId;
 
   @override
   State<DisplayPicture> createState() => _DisplayPictureState();
@@ -111,9 +113,11 @@ class _DisplayPictureState extends State<DisplayPicture> {
         live.hasPresentedFrame(displayId: widget.displayId) != false,
       _ => true,
     };
-    final texture = fallback != null && !hasPicture
-        ? fallback
-        : _access.textureIdForDisplay(widget.displayId) ?? fallback;
+    final texture =
+        widget.presentedTextureId ??
+        (fallback != null && !hasPicture
+            ? fallback
+            : _access.textureIdForDisplay(widget.displayId) ?? fallback);
     return Stack(
       fit: StackFit.expand,
       children: [

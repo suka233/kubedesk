@@ -46,6 +46,11 @@ pub trait EncoderFactory {
         self.create(kind, config)
     }
 
+    /// Returns the hardware size limit for composite application video.
+    async fn app_stage_limit(&self, _kind: CodecKind) -> Option<(u32, u32)> {
+        None
+    }
+
     /// Provides display captures that can be encoded without transferring pixels.
     fn desktop_video(&self) -> Option<&dyn DesktopVideo> {
         None
@@ -139,6 +144,13 @@ impl EncoderFactory for RegistryEncoderFactory {
         config: EncoderConfig,
     ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
         kd_codec::create_encoder(kind, config)
+    }
+
+    async fn app_stage_limit(&self, kind: CodecKind) -> Option<(u32, u32)> {
+        tokio::task::spawn_blocking(move || kd_codec::app_stage_limit(kind))
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn create_async(
@@ -610,6 +622,7 @@ pub fn advertise_app_view_window_visibility(hello: &mut Hello) {
     hello.app_view_quit = hello.app_view_windows;
     hello.app_view_window_subscription = hello.app_view_windows;
     hello.app_view_window_choice = hello.app_view_windows;
+    hello.app_view_stage = hello.app_view_windows;
 }
 
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {

@@ -10,7 +10,7 @@ use std::{
 use kd_codec::{DecodeTarget, DecoderOutput, NativeDecodedFrame};
 use tokio::sync::watch;
 
-use super::PresentedFrame;
+use super::{PresentedFrame, app_view::AppViewStageLayout};
 
 /// Decoded frame and metadata for renderers that can use native video surfaces.
 pub struct PresentationFrame {
@@ -22,6 +22,9 @@ pub struct PresentationFrame {
     pub decode_time: Duration,
     pub decoded_at: Instant,
     pub encoded_bytes: usize,
+    /// Application stage layout of the decoded frame, or zero for other video.
+    pub layout_generation: u64,
+    pub(super) stage_layout: OnceLock<Arc<AppViewStageLayout>>,
     latest_pts: Arc<AtomicI64>,
     target: Arc<Mutex<DecodeTarget>>,
     surface: Option<NativeDecodedFrame>,
@@ -46,6 +49,8 @@ impl PresentationFrame {
             decode_time: output.decode_time,
             decoded_at: output.decoded_at,
             encoded_bytes: output.bytes,
+            layout_generation: output.layout_generation,
+            stage_layout: OnceLock::new(),
             latest_pts,
             target,
             surface: None,
@@ -68,7 +73,13 @@ impl PresentationFrame {
             decode_time: self.decode_time,
             decoded_at: self.decoded_at,
             encoded_bytes: self.encoded_bytes,
+            layout_generation: self.layout_generation,
         })
+    }
+
+    /// The crop inventory verified for these stage pixels.
+    pub fn stage_layout(&self) -> Option<&AppViewStageLayout> {
+        self.stage_layout.get().map(Arc::as_ref)
     }
 
     /// True while no newer output from this decoder stream has been produced.

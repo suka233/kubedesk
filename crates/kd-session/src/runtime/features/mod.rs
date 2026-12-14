@@ -486,6 +486,7 @@ impl FeatureHandle {
                 size,
                 seamless,
                 selection,
+                true,
             )
             .await
     }

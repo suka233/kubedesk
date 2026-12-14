@@ -8,7 +8,7 @@ import 'session.dart';
 typedef AppViewCaret = ({int displayId, int windowId, Rect rect});
 
 /// A file drag presently held in a remote application.
-typedef AppViewFileOffer = ({int id, int displayId});
+typedef AppViewFileOffer = ({int id, int displayId, int? windowId});
 
 /// One root represented by a native drag promise.
 typedef AppViewPromisedFile = ({String name, bool directory});
@@ -20,7 +20,12 @@ abstract interface class AppViewInputDetails {
   ValueListenable<Map<int, AppViewCaret>> get carets;
   ValueListenable<AppViewFileOffer?> get files;
   Future<({bool upload, bool download})> filePermissions();
-  Future<void> dropFiles(int displayId, (int, int) position, List<String> localPaths);
+  Future<void> dropFiles(
+    int displayId,
+    (int, int) position,
+    List<String> localPaths, {
+    int? windowId,
+  });
   Future<({int token, List<AppViewPromisedFile> files})> takeFileDrag(int id);
   Future<String> promisedFile(int id, String name);
   Future<void> finishFileDrag(int id);
