@@ -74,14 +74,21 @@ void main() {
       expect(e.echo.value, isNull);
     });
 
-    testEngine('stops at the edge of the picture while the finger goes on', (tester) async {
+    testEngine('goes past the edge of the picture until a quarter of the screen is left', (
+      tester,
+    ) async {
       final e = direct()..pointerDown(1, const Offset(100, 200));
       e.pointerMove(1, const Offset(350, 200));
-      expect(view.pan.dx, 200, reason: 'the picture may move 200 pixels');
+      expect(view.pan.dx, 250, reason: 'past the edge, 200 pixels away');
+      e.pointerMove(1, const Offset(700, 200));
+      // 800 pixels of picture on a 400 pixel screen: 100 of them stay on it.
+      expect(view.pan.dx, 500);
       e.pointerMove(1, const Offset(100, 200));
-      // The finger came back all the way: so does the picture, from the edge.
-      expect(view.pan.dx, -50);
+      // The finger came back all the way: so does the picture, from the limit.
+      expect(view.pan.dx, -100);
       e.pointerUp(1);
+      expect(view.pan.dx, -100, reason: 'it stays where it was left');
+      expect(sink.log, isEmpty);
     });
 
     testEngine('does not turn into a long press, however long it lasts', (tester) async {
@@ -140,11 +147,35 @@ void main() {
     });
   });
 
-  testEngine('with the whole picture on screen one finger has nothing to move', (tester) async {
+  testEngine('with the whole picture on screen one finger moves it anywhere', (tester) async {
     final e = direct()..pointerDown(1, const Offset(100, 100));
     e.pointerMove(1, const Offset(160, 150));
-    expect(view.pan, Offset.zero);
+    expect(view.pan, const Offset(60, 50));
+    e.pointerMove(1, const Offset(-900, 900));
+    // A quarter of the 400 pixel picture stays on the screen.
+    expect(view.pan, const Offset(-300, 300));
     e.pointerUp(1);
+    expect(view.isAdjusted, isTrue);
+    expect(sink.log, isEmpty);
+  });
+
+  testEngine('a pinch keeps a picture that one finger moved where it is', (tester) async {
+    final e = direct()..pointerDown(1, const Offset(200, 200));
+    e
+      ..pointerMove(1, const Offset(300, 200))
+      ..pointerUp(1);
+    expect(view.pan.dx, 100);
+    // The fingers go apart around the middle of the moved picture.
+    e
+      ..pointerDown(1, const Offset(250, 200))
+      ..pointerDown(2, const Offset(350, 200))
+      ..pointerMove(1, const Offset(230, 200))
+      ..pointerMove(2, const Offset(370, 200));
+    expect(view.zoom, closeTo(1.4, 1e-9));
+    expect(view.pan.dx, closeTo(100, 1e-9), reason: 'not pulled back towards the middle');
+    e
+      ..pointerUp(1)
+      ..pointerUp(2);
     expect(sink.log, isEmpty);
   });
 

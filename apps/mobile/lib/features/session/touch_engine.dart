@@ -694,9 +694,10 @@ class TouchEngine extends ChangeNotifier {
           _lastMoveTime = time;
           _relative(position - _start[id]!);
         } else {
-          // The picture goes with the finger from where it touched.
+          // The picture goes with the finger from where it touched, anywhere
+          // the touchpad mode lets two fingers put it.
           _phase = _Phase.panning;
-          view.panBy(position - _start[id]!);
+          view.panBy(position - _start[id]!, free: true);
         }
       case _Phase.moving:
         if (id != _primary) return;
@@ -719,7 +720,7 @@ class TouchEngine extends ChangeNotifier {
         notifyListeners();
       case _Phase.panning:
         if (id != _primary) return;
-        view.panBy(position - old);
+        view.panBy(position - old, free: true);
       case _Phase.pendingTwo:
         _classifyTwo();
       case _Phase.scrolling:
@@ -984,7 +985,7 @@ class TouchEngine extends ChangeNotifier {
     _lastCentroid = centroid;
     if (d == Offset.zero || !view.hasPicture) return;
     if (viewOnly) {
-      view.panBy(d);
+      view.panBy(d, free: true);
       return;
     }
     // The picture follows the fingers with natural scrolling and goes against
@@ -997,9 +998,9 @@ class TouchEngine extends ChangeNotifier {
   }
 
   /// Two fingers pinch and slide. The picture point under the fingers stays
-  /// under them, also while the picture is clamped. Touchpad mode lets the
-  /// picture go anywhere (a quarter of it stays on screen) and keeps the cursor
-  /// on the screen; direct mode keeps the picture between its edges.
+  /// under them, also while the picture is clamped. The picture may go anywhere
+  /// (a quarter of it stays on screen); the touchpad mode also keeps the cursor
+  /// on the screen.
   ///
   /// The zoom is that of the start times how much the fingers have gone apart
   /// since: fingers report one at a time, so a parallel slide changes their
@@ -1011,12 +1012,11 @@ class TouchEngine extends ChangeNotifier {
     final distance = math.max(1.0, (a - b).distance);
     final factor = _startZoom * distance / _startDistance / view.zoom;
     final pan = centroid - _lastCentroid;
-    final free = _mode == TouchMode.touchpad;
     view
-      ..zoomBy(factor, _lastCentroid, free: free)
-      ..panBy(pan, free: free);
+      ..zoomBy(factor, _lastCentroid, free: true)
+      ..panBy(pan, free: true);
     _lastCentroid = centroid;
-    if (free) _pinCursor();
+    if (_mode == TouchMode.touchpad) _pinCursor();
   }
 
   // Edge following -----------------------------------------------------------
@@ -1120,7 +1120,7 @@ class TouchEngine extends ChangeNotifier {
   void _relative(Offset delta, [Duration? dt]) {
     if (!view.hasPicture || delta == Offset.zero) return;
     if (viewOnly) {
-      view.panBy(delta);
+      view.panBy(delta, free: true);
       return;
     }
     var stroke = delta.distance;

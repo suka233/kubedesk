@@ -117,15 +117,22 @@ void main() {
       expect(_echo, findsNothing);
     });
 
-    testWidgets('a picture that is all on screen stays put under one finger', (tester) async {
+    testWidgets('a picture that is all on screen goes anywhere under one finger', (tester) async {
       final s = await _pump(tester);
+      final view = _surface(tester).view;
       final g = await tester.startGesture(_centre);
       await g.moveBy(const Offset(40, 0));
       await g.moveBy(const Offset(0, 40));
       await g.up();
       await tester.pump();
-      expect(_surface(tester).view.pan, Offset.zero);
-      expect(find.byTooltip('Fit to screen'), findsNothing);
+      expect(view.pan.dx, closeTo(40, 0.01));
+      expect(view.pan.dy, closeTo(40, 0.01));
+      expect(_inputs(s), isEmpty);
+      // Fitting it to the screen brings it back.
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Fit to screen'));
+      await tester.pumpAndSettle();
+      expect(view.pan, Offset.zero);
       expect(_inputs(s), isEmpty);
     });
 
