@@ -50,6 +50,10 @@ mod macos {
         hi_dpi: false,
     };
 
+    fn progress(step: std::fmt::Arguments<'_>) {
+        eprintln!("App view step {step}");
+    }
+
     pub(super) async fn run() -> Result<()> {
         let [address, password_file, data_dir, scenario, target, count]: [std::ffi::OsString; 6] =
             std::env::args_os()
@@ -73,6 +77,7 @@ mod macos {
             listen: "127.0.0.1:0".parse()?,
             ..Default::default()
         })?;
+        progress(format_args!("connecting to the loopback host"));
         let mut session = node
             .connect_direct(
                 address,
@@ -87,6 +92,10 @@ mod macos {
                 },
             )
             .await?;
+        progress(format_args!(
+            "connected, starting {}",
+            scenario.to_string_lossy()
+        ));
         let result = async {
             match scenario.to_str() {
                 Some("matched-startup") => {
@@ -95,29 +104,33 @@ mod macos {
                 Some("idle-isolation") => {
                     let idle = Duration::from_secs(u64::from(count));
                     tokio::time::timeout(
-                        idle + Duration::from_secs(145),
+                        // Allow another full interval after a late repaint on the local desktop.
+                        idle * 2 + Duration::from_secs(145),
                         isolate(&session, &target.to_string_lossy(), idle),
                     )
-                    .await?
+                    .await
+                    .map_err(|_| "idle isolation timed out; see the last App view step")?
                 }
-                Some("shared-stage") => {
-                    tokio::time::timeout(
-                        Duration::from_secs(110),
-                        check_shared_stage(&session, &target.to_string_lossy()),
-                    )
-                    .await?
-                }
-                Some("window-choice") => {
-                    tokio::time::timeout(
-                        Duration::from_secs(110),
-                        check_window_choice(&session, &target.to_string_lossy()),
-                    )
-                    .await?
-                }
+                Some("shared-stage") => tokio::time::timeout(
+                    Duration::from_secs(110),
+                    check_shared_stage(&session, &target.to_string_lossy()),
+                )
+                .await
+                .map_err(|_| "shared stage timed out; see the last App view step")?,
+                Some("window-choice") => tokio::time::timeout(
+                    Duration::from_secs(110),
+                    check_window_choice(&session, &target.to_string_lossy()),
+                )
+                .await
+                .map_err(|_| "window choice timed out; see the last App view step")?,
                 _ => Err("unknown app view scenario".into()),
             }
         }
         .await;
+        if let Err(error) = &result {
+            progress(format_args!("scenario failed: {error}"));
+        }
+        progress(format_args!("closing the session"));
         let closed = session.close().await;
         result?;
         closed?;
@@ -134,6 +147,7 @@ mod macos {
     ];
 
     async fn check_shared_stage(session: &RemoteSession, identifier: &str) -> Result<()> {
+        progress(format_args!("reading the shared stage fixture catalog"));
         let apps = session.list_app_view_apps().await?;
         let app = apps
             .iter()
@@ -149,6 +163,7 @@ mod macos {
             .map(|window| window.window_id)
             .collect::<Vec<_>>();
         session.subscribe_displays(vec![]).await?;
+        progress(format_args!("opening the six selected windows"));
         let started = Instant::now();
         let view = session
             .start_app_view_selected(
@@ -161,6 +176,7 @@ mod macos {
                 }),
             )
             .await?;
+        progress(format_args!("waiting for the shared stage layout"));
         let mut lists = session.app_view_window_lists();
         let snapshot = lists
             .wait_for(|lists| {
@@ -189,6 +205,9 @@ mod macos {
         {
             return Err("the six windows do not share one video stream".into());
         }
+        progress(format_args!(
+            "waiting for shared stream {stream}, layout {generation}"
+        ));
         let first = stage_frame(session, stream, generation).await?;
         let first_ms = first.decoded_at.duration_since(started).as_secs_f64() * 1000.0;
         let opening = stage_colors(&snapshot, &first)?;
@@ -216,6 +235,7 @@ mod macos {
             .find(|window| window.title == "Choice 2")
             .ok_or("fixture window missing")?;
         session.focus_app_view_display(Some(stream)).await?;
+        progress(format_args!("switching the active window on the stage"));
         activate_stage_window(session, view.app_view_id, second_window.window_id).await?;
         let switched = lists
             .wait_for(|lists| {
@@ -228,6 +248,9 @@ mod macos {
             .clone();
         let switched_colors = stage_colors(&switched, &first)?;
 
+        progress(format_args!(
+            "resizing the second window and checking its new crop"
+        ));
         let resized = session
             .operate_app_view_window_for(
                 view.app_view_id,
@@ -263,6 +286,9 @@ mod macos {
         let resized_frame = stage_frame(session, stream, resized_generation).await?;
         let resized_colors = stage_colors(&list, &resized_frame)?;
 
+        progress(format_args!(
+            "opening the second window's menu and checking its crop"
+        ));
         click_stage(
             session,
             stream,
@@ -301,6 +327,9 @@ mod macos {
                 })
                 .await?;
         }
+        progress(format_args!(
+            "waiting for the menu to close and the stage to go idle"
+        ));
         let settled_generation = lists
             .wait_for(|lists| {
                 let windows = &lists[&view.app_view_id].windows;
@@ -318,6 +347,9 @@ mod macos {
             return Err("the static stage kept sending video".into());
         }
 
+        progress(format_args!(
+            "measuring video with one and then all windows animating"
+        ));
         activate_stage_window(session, view.app_view_id, first_window.window_id).await?;
         click_stage(
             session,
@@ -353,6 +385,9 @@ mod macos {
         let one_moving_bits = 1000.0 * one_moving.1 / one_moving.0;
         let all_moving_bits = 1000.0 * all_moving.1 / all_moving.0;
 
+        progress(format_args!(
+            "unsubscribing the stage and waiting for decoder release"
+        ));
         session
             .features()
             .set_app_view_windows_subscribed(AppViewWindowSubscription {
@@ -537,6 +572,9 @@ mod macos {
     }
 
     async fn check_window_choice(session: &RemoteSession, fixture: &str) -> Result<()> {
+        progress(format_args!(
+            "reading the window choice fixture catalog and geometry"
+        ));
         let apps = session.list_app_view_apps().await?;
         let app = apps
             .iter()
@@ -561,6 +599,9 @@ mod macos {
             .ok_or("missing physical desktop")?
             .id;
         session.subscribe_displays(vec![desktop]).await?;
+        progress(format_args!(
+            "waiting for the first desktop frame on {desktop}"
+        ));
         let mut desktop_frames = session.frames_for_display(desktop);
         let desktop_before = desktop_frames.recv().await.ok_or("missing desktop frame")?;
 
@@ -572,6 +613,7 @@ mod macos {
             new_window: true,
             ..Default::default()
         };
+        progress(format_args!("opening only existing window {}", original[1]));
         let view = session
             .start_app_view_selected(app.id, STAGE, true, Some(existing(original[1])))
             .await?;
@@ -580,14 +622,19 @@ mod macos {
         if roots != [original[1]] {
             return Err("the host staged a window outside the initial selection".into());
         }
-        unchanged_windows(&positions, &[original[0], original[2]])?;
+        unchanged_windows(&positions, &[original[0], original[2]]).await?;
+        progress(format_args!("creating a window in view {scope}"));
         session.open_app_view_windows(scope, new_window()).await?;
         let roots = window_streams(session, scope, 2).await?;
         let added_new = *roots
             .iter()
             .find(|id| !original.contains(id))
             .ok_or("a window was not created in the active view")?;
-        unchanged_windows(&positions, &[original[0], original[2]])?;
+        unchanged_windows(&positions, &[original[0], original[2]]).await?;
+        progress(format_args!(
+            "adding existing window {} to view {scope}",
+            original[0]
+        ));
         session
             .open_app_view_windows(scope, existing(original[0]))
             .await?;
@@ -595,12 +642,18 @@ mod macos {
         if !roots.contains(&original[0]) || roots.contains(&original[2]) {
             return Err("the wrong existing window was added".into());
         }
-        unchanged_windows(&positions, &[original[2]])?;
+        unchanged_windows(&positions, &[original[2]]).await?;
+        progress(format_args!(
+            "ending view {scope} and checking restored geometry"
+        ));
         session.end_app_view_for(scope).await?;
-        unchanged_windows(&positions, &original)?;
+        unchanged_windows(&positions, &original).await?;
         on_physical_display(added_new)?;
 
         let before_new = window_positions()?;
+        progress(format_args!(
+            "starting a fresh view with the New Window choice"
+        ));
         let view = session
             .start_app_view_selected(app.id, STAGE, true, Some(new_window()))
             .await?;
@@ -609,10 +662,16 @@ mod macos {
             return Err("starting with New Window opened an existing window".into());
         }
         let existing = [original[0], original[1], original[2], added_new];
-        unchanged_windows(&before_new, &existing)?;
+        unchanged_windows(&before_new, &existing).await?;
+        progress(format_args!(
+            "ending the fresh view and checking restored geometry"
+        ));
         session.end_app_view_for(view.app_view_id).await?;
-        unchanged_windows(&before_new, &existing)?;
+        unchanged_windows(&before_new, &existing).await?;
         on_physical_display(created)?;
+        progress(format_args!(
+            "checking that desktop stream {desktop} still produces frames"
+        ));
         if session.subscribed_displays() != [desktop]
             || desktop_frames
                 .recv()
@@ -636,6 +695,9 @@ mod macos {
         view_id: u64,
         count: usize,
     ) -> Result<Vec<u64>> {
+        progress(format_args!(
+            "waiting for {count} window streams in view {view_id}"
+        ));
         let mut lists = session.app_view_window_lists();
         let windows = lists
             .wait_for(|lists| {
@@ -659,9 +721,13 @@ mod macos {
             return Err("unexpected number of top-level windows on the stage".into());
         }
         for window in &roots {
+            let stream = window.stream_id.ok_or("missing window stream")?;
+            progress(format_args!(
+                "verifying window {} on stream {stream}, crop {:?}",
+                window.window_id, window.stage_crop
+            ));
             let frame = {
-                let mut frames =
-                    session.frames_for_display(window.stream_id.ok_or("missing window stream")?);
+                let mut frames = session.frames_for_display(stream);
                 if let Some(frame) = frames.latest() {
                     frame
                 } else {
@@ -690,19 +756,33 @@ mod macos {
         )
     }
 
-    fn unchanged_windows(
+    async fn unchanged_windows(
         before: &BTreeMap<u64, kd_capture::DesktopWindow>,
         ids: &[u64],
     ) -> Result<()> {
-        let after = window_positions()?;
-        for id in ids {
-            let old = before.get(id).ok_or("missing original test window")?;
-            let current = after.get(id).ok_or("a fixture window disappeared")?;
-            if current.origin != old.origin || current.size != old.size {
-                return Err(format!("window {id} changed physical position or size").into());
+        let expected = ids
+            .iter()
+            .map(|id| {
+                let window = before.get(id).ok_or("missing original test window")?;
+                Ok((*id, (window.origin, window.size)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
+        loop {
+            let after = window_positions()?;
+            let mismatch = expected.iter().find_map(|&(id, geometry)| {
+                let observed = after.get(&id).map(|window| (window.origin, window.size));
+                (observed != Some(geometry)).then_some((id, geometry, observed))
+            });
+            let Some((id, expected, observed)) = mismatch else {
+                return Ok(());
+            };
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!("window {id} changed physical geometry: expected {expected:?}, observed {observed:?}").into());
             }
+            // Quartz can publish intermediate coordinates while a screen arrangement settles.
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        Ok(())
     }
 
     fn on_physical_display(id: u64) -> Result<()> {
@@ -730,8 +810,12 @@ mod macos {
     async fn isolate(session: &RemoteSession, fixture: &str, idle: Duration) -> Result<()> {
         let browser = open_window(session, CHROMIUM).await?;
         let editor = open_window(session, fixture).await?;
-        let mut browser_frames = session.frames_for_display(browser.1);
-        let mut editor_frames = session.frames_for_display(editor.1);
+        let mut browser_frames = session.frames_for_display(browser.stream);
+        let mut editor_frames = session.frames_for_display(editor.stream);
+        progress(format_args!(
+            "waiting for the first Chromium frame on {}",
+            browser.stream
+        ));
         let first = browser_frames
             .recv()
             .await
@@ -739,11 +823,22 @@ mod macos {
         if color_coverage(&first)? < 30.0 {
             return Err("the first decoded frame did not contain the Chromium fixture".into());
         }
-        editor_frames.recv().await.ok_or("missing editor frame")?;
+        progress(format_args!(
+            "waiting for the first editor frame on {}",
+            editor.stream
+        ));
+        let editor_before = editor_frames.recv().await.ok_or("missing editor frame")?;
         let mut views = session.app_view_changes();
         let mut last_frame = tokio::time::Instant::now();
+        let idle_started = last_frame;
+        let mut next_report = idle_started + Duration::from_secs(30);
+        let mut browser_updates = 0;
+        progress(format_args!(
+            "waiting for {} seconds without a Chromium frame",
+            idle.as_secs()
+        ));
         loop {
-            if [browser.0, editor.0].iter().any(|id| {
+            if [browser.view, editor.view].iter().any(|id| {
                 views
                     .borrow()
                     .views
@@ -755,51 +850,103 @@ mod macos {
             tokio::select! {
                 frame = browser_frames.recv() => {
                     frame.ok_or("the idle Chromium stream closed")?;
+                    let quiet = last_frame.elapsed().as_secs_f64();
+                    if quiet >= 2.0 {
+                        progress(format_args!("Chromium sent another frame after {quiet:.1}s of quiet (elapsed {:.1}s)", idle_started.elapsed().as_secs_f64()));
+                    }
                     last_frame = tokio::time::Instant::now();
+                    browser_updates += 1;
                 }
                 updated = views.changed() => updated?,
+                () = tokio::time::sleep_until(next_report) => {
+                    progress(format_args!("idle wait: elapsed={:.1}s quiet={:.1}s Chromium_frames={browser_updates}", idle_started.elapsed().as_secs_f64(), last_frame.elapsed().as_secs_f64()));
+                    next_report += Duration::from_secs(30);
+                }
                 () = tokio::time::sleep_until(last_frame + idle) => break,
             }
         }
 
+        progress(format_args!(
+            "asking Chromium view {} to quit",
+            browser.view
+        ));
         session
             .operate_app_view_window_for(
-                browser.0,
+                browser.view,
                 AppViewWindowOperation {
                     action: AppViewWindowAction::QuitApplication as i32,
                     ..Default::default()
                 },
             )
             .await?;
+        progress(format_args!(
+            "waiting for the Chromium application-exit notification"
+        ));
         views
             .wait_for(|state| {
                 state
                     .views
-                    .get(&browser.0)
+                    .get(&browser.view)
                     .is_some_and(|view| view.end_reason == AppViewEndReason::AppExited)
             })
             .await?;
-        let ended = Instant::now();
-        loop {
-            if editor_frames
-                .recv()
-                .await
-                .ok_or("the other application stream closed")?
-                .decoded_at
-                > ended
-            {
-                break;
-            }
-        }
         if views
             .borrow()
             .views
-            .get(&editor.0)
+            .get(&editor.view)
             .is_none_or(|view| view.display.is_none())
         {
             return Err("the other application was restored with Chromium".into());
         }
-        session.end_app_view_for(editor.0).await?;
+        // A static editor need not produce frames on its own. A new size verifies that
+        // both input and capture still work after the other application has exited.
+        let ended = Instant::now();
+        let expected = (
+            editor_before.pixels.width + 80,
+            editor_before.pixels.height + 60,
+        );
+        progress(format_args!(
+            "resizing the surviving editor to {}x{} after Chromium exited",
+            expected.0, expected.1
+        ));
+        let resized = session
+            .operate_app_view_window_for(
+                editor.view,
+                AppViewWindowOperation {
+                    window_id: editor.window,
+                    action: AppViewWindowAction::Resize as i32,
+                    width_px: expected.0,
+                    height_px: expected.1,
+                },
+            )
+            .await?
+            .ok_or("the surviving editor window could not be resized")?;
+        progress(format_args!(
+            "waiting for the editor frame {}x{} on {} (resize reply reports {}x{})",
+            expected.0,
+            expected.1,
+            editor.stream,
+            resized.capture_width_px,
+            resized.capture_height_px
+        ));
+        // The operation can return before the host publishes the updated crop metadata.
+        // The fixture fits the requested size, so use its decoded frame as the check.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let frame = editor_frames
+                    .recv()
+                    .await
+                    .ok_or("the other application stream closed")?;
+                if frame.decoded_at > ended && (frame.pixels.width, frame.pixels.height) == expected
+                {
+                    return Ok::<_, &str>(());
+                }
+            }
+        })
+        .await
+        .map_err(|_| "no resized editor frame after Chromium exited")??;
+        progress(format_args!("ending the surviving editor view"));
+        session.end_app_view_for(editor.view).await?;
         println!(
             "App view isolation {}",
             serde_json::json!({
@@ -809,14 +956,23 @@ mod macos {
         Ok(())
     }
 
-    async fn open_window(session: &RemoteSession, identifier: &str) -> Result<(u64, u64)> {
+    struct OpenedWindow {
+        view: u64,
+        window: u64,
+        stream: u64,
+    }
+
+    async fn open_window(session: &RemoteSession, identifier: &str) -> Result<OpenedWindow> {
+        progress(format_args!("looking up the application {identifier}"));
         let apps = session.list_app_view_apps().await?;
         let app = apps
             .iter()
             .find(|app| app.running && app.identifier.as_deref() == Some(identifier))
             .ok_or("a running test application is missing from the catalog")?;
+        progress(format_args!("opening the application {identifier}"));
         let view = session.start_app_view_windows(app.id, STAGE).await?;
         let mut lists = session.app_view_window_lists();
+        progress(format_args!("waiting for a stream ID for {identifier}"));
         let lists = lists
             .wait_for(|lists| {
                 lists.get(&view.app_view_id).is_some_and(|layout| {
@@ -827,12 +983,16 @@ mod macos {
                 })
             })
             .await?;
-        let stream = lists[&view.app_view_id]
+        let (window, stream) = lists[&view.app_view_id]
             .windows
             .iter()
-            .find_map(|window| window.stream_id)
+            .find_map(|window| window.stream_id.map(|stream| (window.window_id, stream)))
             .ok_or("missing application stream ID")?;
-        Ok((view.app_view_id, stream))
+        Ok(OpenedWindow {
+            view: view.app_view_id,
+            window,
+            stream,
+        })
     }
 
     async fn select_test_source(session: &RemoteSession, pid: u32) -> Result<()> {
@@ -866,12 +1026,16 @@ mod macos {
     }
 
     async fn measure(session: &RemoteSession, pid: u32, runs: u32) -> Result<()> {
+        progress(format_args!(
+            "locating Chromium and selecting a safe physical source for matching"
+        ));
         let apps = session.list_app_view_apps().await?;
         let app = apps
             .iter()
             .find(|app| app.running && app.identifier.as_deref() == Some(CHROMIUM))
             .ok_or("Chrome for Testing is not in the application catalog")?;
         select_test_source(session, pid).await?;
+        progress(format_args!("starting window matching"));
         let matched = session.start_match_window(MATCH).await?;
         let result: Result<()> = async {
             let match_is_primary = session
@@ -888,11 +1052,15 @@ mod macos {
                     Duration::from_secs(65),
                     open_and_check(session, matched.id, app.id, attempt),
                 )
-                .await??;
+                .await
+                .map_err(|_| {
+                    format!("startup sample {attempt} timed out; see the last App view step")
+                })??;
             }
             Ok(())
         }
         .await;
+        progress(format_args!("ending window matching"));
         let ended = session.end_match_window().await;
         result?;
         ended?;
@@ -907,6 +1075,9 @@ mod macos {
     ) -> Result<()> {
         let mut incoming = session.decoded_video_frames();
         let mut lists = session.app_view_window_lists();
+        progress(format_args!(
+            "sample {attempt}: opening Chromium on its application stage"
+        ));
         let started = Instant::now();
         let mut first = BTreeMap::new();
         let opening = session.start_app_view_windows(app, STAGE);
@@ -926,6 +1097,7 @@ mod macos {
             if !display.seamless || display.app_view_id == 0 {
                 return Err("the test requires seamless window streams".into());
             }
+            progress(format_args!("sample {attempt}: waiting for stream IDs"));
             let streams = lists
                 .wait_for(|lists| {
                     lists.get(&display.app_view_id).is_some_and(|layout| {
@@ -945,6 +1117,9 @@ mod macos {
                 return Err("the application did not publish distinct window streams".into());
             }
             first.retain(|id, _| streams.contains(id));
+            progress(format_args!(
+                "sample {attempt}: verifying first frames on {streams:?}"
+            ));
             while first.len() < streams.len() {
                 let frame = next_frame(&mut incoming).await?;
                 if streams.contains(&frame.display_id) {
@@ -980,6 +1155,9 @@ mod macos {
             Ok(())
         }
         .await;
+        progress(format_args!(
+            "sample {attempt}: restoring Chromium to the matched desktop"
+        ));
         let ended = session.end_app_view_for(display.app_view_id).await;
         result?;
         ended?;

@@ -74,9 +74,13 @@ impl VirtualDisplayScope {
                 "saving the desktop before application display creation: {error}"
             ))
         })?;
-        let display = VirtualDisplay::create(self, Kind::AppView, size, limit, hi_dpi)?;
-        before.position_new_app_view(display.id())?;
-        Ok(display)
+        before.finish_app_view_creation(VirtualDisplay::create(
+            self,
+            Kind::AppView,
+            size,
+            limit,
+            hi_dpi,
+        ))
     }
 
     pub(super) fn claim(self, kind: Kind) -> Result<(u32, File)> {
@@ -155,10 +159,18 @@ fn slot_directory() -> Result<PathBuf> {
     Ok(directory)
 }
 
-pub(super) fn serial_online(serial: u32) -> Result<bool> {
+fn serial_online(serial: u32) -> Result<bool> {
     Ok(display_ids(CGGetOnlineDisplayList)?
         .into_iter()
         .any(|id| native_kind(id).is_some() && CGDisplaySerialNumber(id) == serial))
+}
+
+pub(super) fn product_online(product: u32, serial: u32) -> Result<bool> {
+    Ok(display_ids(CGGetOnlineDisplayList)?.into_iter().any(|id| {
+        CGDisplayVendorNumber(id) == VENDOR_ID
+            && CGDisplayModelNumber(id) == product
+            && CGDisplaySerialNumber(id) == serial
+    }))
 }
 
 fn platform_error(error: std::io::Error) -> CaptureError {

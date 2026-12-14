@@ -136,8 +136,12 @@ nearest-rank P50 and P95. The limits are 1500 ms and 3000 ms, respectively.
 
 `idle-isolation` leaves Chromium and the editor open for a continuous
 400 seconds without a decoded Chromium frame. It then requests Chromium quit
-and checks that the editor decodes another frame with its view still open.
+and resizes the surviving editor to verify that it still delivers a new frame.
+The runner allows a second quiet interval if a local repaint interrupts the first.
 Both scenarios record numbers and keep no frame images.
+
+`seamless` accepts `--record-popup-latency` to record menu latency overruns without
+failing the scenario. The menu still has to be discovered and decoded.
 
 The first Rust build may take several minutes. Set `KD_E2E_HOST_LOG` to a Rust
 log filter for the test host. It defaults to `info`. Include INFO output for

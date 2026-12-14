@@ -123,7 +123,7 @@ impl WindowClassification {
         seamless: bool,
         quartz: &[DesktopWindow],
     ) -> Outcome<Vec<AppWindow>> {
-        self.read_top_level(owner, seamless, quartz, false)
+        self.read_top_level(owner, seamless, quartz, false, None)
     }
 
     pub(super) fn selectable(
@@ -131,7 +131,7 @@ impl WindowClassification {
         owner: Process,
         quartz: &[DesktopWindow],
     ) -> Outcome<Vec<AppWindow>> {
-        self.read_top_level(owner, true, quartz, true)
+        self.read_top_level(owner, true, quartz, true, None)
     }
 
     fn read_top_level(
@@ -140,6 +140,7 @@ impl WindowClassification {
         seamless: bool,
         quartz: &[DesktopWindow],
         include_minimized: bool,
+        retry_until: Option<Instant>,
     ) -> Outcome<Vec<AppWindow>> {
         let ax = if seamless {
             let sizes: HashMap<_, _> = quartz
@@ -147,10 +148,12 @@ impl WindowClassification {
                 .filter(|window| window.owner.pid == owner.pid && visible(window))
                 .map(|window| (window.id, window.size))
                 .collect();
-            self.accessibility
-                .read(owner, |id| sizes.get(&id.0).copied())
+            retry_ax(retry_until, || {
+                self.accessibility
+                    .read(owner, |id| sizes.get(&id.0).copied())
+            })
         } else {
-            native::app_windows(owner, false)
+            retry_ax(retry_until, || native::app_windows(owner, false))
         }
         .map_err(window_error)?;
         let mut candidates = placement_candidates(owner, ax, quartz, self, include_minimized);
@@ -194,10 +197,11 @@ pub(super) fn top_level(
     owner: Process,
     seamless: bool,
     classification: &mut WindowClassification,
+    retry_until: Option<Instant>,
 ) -> Outcome<Vec<AppWindow>> {
     let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
     classification.live_windows(None, &quartz, owner.pid, true, all_windows)?;
-    classification.top_level(owner, seamless, &quartz)
+    classification.read_top_level(owner, seamless, &quartz, false, retry_until)
 }
 
 pub(super) fn all_windows() -> Outcome<Vec<DesktopWindow>> {

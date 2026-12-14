@@ -540,7 +540,8 @@ def browser_scenario(args):
                         lambda: any(entry["event"] == "ready" for entry in event_records(events)),
                         15, "The editor fixture did not start.", guard,
                     )
-                    target, count, fixtures, limit = editor.identifier, args.idle_seconds, [editor], 180 + args.idle_seconds
+                    # The controller can restart the full quiet interval after a late repaint.
+                    target, count, fixtures, limit = editor.identifier, args.idle_seconds, [editor], 180 + 2 * args.idle_seconds
                 launch_controller(
                     [args.controller.resolve(), status["listen"], host.password,
                      output / "controller-data", args.scenario, str(target), str(count)],
@@ -773,7 +774,8 @@ def popup_timings(host_log, controller_log, window_id, events=()):
     return timings
 
 
-def check_seamless(output, events, checks, errors):
+def check_seamless(output, events, checks, errors, *, popup_latency_warnings=None):
+    latency = errors if popup_latency_warnings is None else popup_latency_warnings
     controller_log = read_if_present(output / "controller.log")
     listings = list(controller_records(controller_log, "App view windows "))
     streams = {
@@ -821,11 +823,11 @@ def check_seamless(output, events, checks, errors):
         if popup["discovery_ms"] is None:
             errors.append("The host did not report discovering the main window's menu.")
         elif popup["discovery_ms"] >= 50:
-            errors.append(f"The host found the main window's menu after {popup['discovery_ms']:.1f} ms, expected under 50 ms.")
+            latency.append(f"The host found the main window's menu after {popup['discovery_ms']:.1f} ms, expected under 50 ms.")
         if popup["first_frame_ms"] is None:
             errors.append("No decoded frame showed the main window's menu marker.")
         elif popup["first_frame_ms"] >= 100:
-            errors.append(f"The main window's menu took {popup['first_frame_ms']:.1f} ms to decode, expected under 100 ms.")
+            latency.append(f"The main window's menu took {popup['first_frame_ms']:.1f} ms to decode, expected under 100 ms.")
 
 
 def clean_up(actions, errors):
@@ -985,7 +987,10 @@ def scenario(args, latency_mode=None):
             errors.append(f"Could not read input events: {error}")
         try:
             if args.scenario == "seamless":
-                check_seamless(output, events, checks, errors)
+                check_seamless(
+                    output, events, checks, errors,
+                    popup_latency_warnings=expected_failures if args.record_popup_latency else None,
+                )
             else:
                 checks["frame"] = check_single_frame(output / "frame.png", errors, expected_failures)
         except (OSError, ValueError, KeyError) as error:
@@ -1073,6 +1078,8 @@ def main():
     run.add_argument("--controller", type=Path)
     run.add_argument("--runs", type=int, default=20)
     run.add_argument("--idle-seconds", type=int, default=400)
+    run.add_argument("--record-popup-latency", action="store_true",
+                     help="Report measured menu latency overruns without failing seamless.")
     host = commands.add_parser("host")
     actions = host.add_subparsers(dest="action", required=True)
     for action in ("start", "stop", "status"):

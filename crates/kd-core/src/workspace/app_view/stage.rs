@@ -31,6 +31,7 @@ impl Placement {
         info: &DisplayInfo,
         owner: Process,
         windows: &[wire::AppViewWindow],
+        growth: &mut StageGrowth,
     ) -> Outcome<bool> {
         let area = PlacementArea::read(display, true)?;
         let usable = area.work_area();
@@ -82,8 +83,18 @@ impl Placement {
             .fold((0, 0), |(width, height), rect| {
                 (width.max(end_x(rect) - left), height.max(end_y(rect) - top))
             });
-        let area = grow_stage_display(display, (point(content.0), point(content.1)))?;
-        let changed = display.requested_size() != (info.width, info.height);
+        let area = grow_stage_display(display, (point(content.0), point(content.1)), growth)?;
+        let changed = (px(area.bounds.width) as u32, px(area.bounds.height) as u32)
+            != (info.width, info.height);
+        let usable = area.work_area();
+        let max_x = px(usable.x + usable.width - area.bounds.x);
+        let max_y = px(usable.y + usable.height - area.bounds.y);
+        // A replacement is pending if the current mode could not accommodate the tiles.
+        // Keep overflow windows on the stage so they can still use individual streams.
+        let plan: Vec<_> = plan
+            .into_iter()
+            .filter(|(_, rect)| end_x(*rect) <= max_x && end_y(*rect) <= max_y)
+            .collect();
         let mut moved = Vec::new();
         for &(id, tile) in &plan {
             if !changed && self.plan.contains(&(id, tile)) {

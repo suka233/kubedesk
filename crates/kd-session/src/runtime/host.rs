@@ -3241,6 +3241,7 @@ impl HostSession {
                         continue;
                     }
                     if locked { continue; }
+                    if self.recover_app_view_stage(&mut match_video!()) { continue; }
                     let recovering_lock = capture.iter().chain(&concurrent).any(|active| active.recovering_from_lock);
                     let mut removed = false;
                     if let Some(id) = self.remote_display.as_ref().map(|display| display.id)

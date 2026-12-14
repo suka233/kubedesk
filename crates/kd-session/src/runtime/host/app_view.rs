@@ -165,6 +165,14 @@ pub trait AppViewLease: Send {
     fn target(&self) -> AppViewTarget;
     /// Changes the mode or replaces the screen while preserving the saved placements.
     fn resize(&mut self, size: wire::MatchWindowSize) -> Outcome<()>;
+    /// Reports a stage size that could not be reached by an in-place growth operation.
+    fn pending_stage_growth(&self) -> Option<wire::MatchWindowSize> {
+        None
+    }
+    /// Replaces the stage after in-place growth failed.
+    fn recover_stage_growth(&mut self, size: wire::MatchWindowSize) -> Outcome<()> {
+        self.resize(size)
+    }
     /// Signals when the original application process exits.
     fn exited(&self) -> watch::Receiver<bool>;
     /// Signals when the local recovery controls release this lease.
@@ -792,7 +800,7 @@ impl HostSession {
             } else if let Some(size) = request.size.filter(valid_size) {
                 if action == Action::Resize {
                     if let Some(target) = target {
-                        self.resize_app_view(id, target, size, requested, &mut video);
+                        self.resize_app_view(Some(id), target, size, requested, &mut video);
                         return Ok(());
                     }
                     Status::NotActive
@@ -1031,9 +1039,21 @@ impl HostSession {
         Ok(())
     }
 
+    pub(super) fn recover_app_view_stage(&mut self, video: &mut MatchWindowVideo<'_>) -> bool {
+        let growth = self.app_views.iter().find_map(|(&id, app)| {
+            app.display.as_ref()?;
+            Some((id, app.lease.pending_stage_growth()?))
+        });
+        if let Some((id, size)) = growth {
+            self.resize_app_view(None, id, size, Instant::now(), video);
+            return true;
+        }
+        false
+    }
+
     fn resize_app_view(
         &mut self,
-        id: u64,
+        request: Option<u64>,
         target: u64,
         size: wire::MatchWindowSize,
         requested: Instant,
@@ -1048,10 +1068,15 @@ impl HostSession {
             .is_some_and(|display| selected.contains(&display.id));
         let factory = self.resources.capturer.app_view_capture_factory();
         let (cancel, cancelled) = oneshot::channel();
+        let id = request.unwrap_or_default();
         self.run_app_view_job(id, async move {
             wait_stopped(stops).await;
             let result = tokio::task::spawn_blocking(move || {
-                let status = active.lease.resize(size);
+                let status = if request.is_some() {
+                    active.lease.resize(size)
+                } else {
+                    active.lease.recover_stage_growth(size)
+                };
                 (active, status)
             })
             .await;

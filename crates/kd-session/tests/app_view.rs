@@ -89,6 +89,7 @@ struct Desktop {
     matched: Option<DisplayInfo>,
     match_captures: usize,
     stage_origin: Option<LogicalPoint>,
+    stage_growth: Option<MatchWindowSize>,
     next_id: u32,
     steps: Vec<Step>,
     physical_captures: usize,
@@ -577,6 +578,36 @@ struct Lease {
     _reservation: AppViewReservation,
 }
 
+impl Lease {
+    fn resize_display(&mut self, size: MatchWindowSize, replace: bool) {
+        let mut desktop = self.state.lock().unwrap();
+        assert!(!desktop.views[&self.pid].captured);
+        if replace
+            || size.width > self.size.max_width
+            || size.height > self.size.max_height
+            || size.hi_dpi != self.size.hi_dpi
+        {
+            let (id, info) = desktop.display(size);
+            self.id = id;
+            let view = desktop.views.get_mut(&self.pid).unwrap();
+            view.id = id;
+            view.info = Some(info);
+            desktop.steps.push(Step::Rebuilt(self.id));
+            self.size = size;
+        } else {
+            let info = desktop
+                .views
+                .get_mut(&self.pid)
+                .unwrap()
+                .info
+                .as_mut()
+                .unwrap();
+            (info.width, info.height) = (size.width, size.height);
+            desktop.steps.push(Step::Resized(self.id));
+        }
+    }
+}
+
 impl AppViewLease for Lease {
     fn window_catalog_changes(&self) -> Option<watch::Receiver<wire::AppViewWindowCatalog>> {
         self.state.lock().unwrap().views[&self.pid]
@@ -657,30 +688,17 @@ impl AppViewLease for Lease {
     }
 
     fn resize(&mut self, size: MatchWindowSize) -> Result<(), Status> {
-        let mut desktop = self.state.lock().unwrap();
-        assert!(!desktop.views[&self.pid].captured);
-        if size.width > self.size.max_width
-            || size.height > self.size.max_height
-            || size.hi_dpi != self.size.hi_dpi
-        {
-            let (id, info) = desktop.display(size);
-            self.id = id;
-            let view = desktop.views.get_mut(&self.pid).unwrap();
-            view.id = id;
-            view.info = Some(info);
-            desktop.steps.push(Step::Rebuilt(self.id));
-            self.size = size;
-        } else {
-            let info = desktop
-                .views
-                .get_mut(&self.pid)
-                .unwrap()
-                .info
-                .as_mut()
-                .unwrap();
-            (info.width, info.height) = (size.width, size.height);
-            desktop.steps.push(Step::Resized(self.id));
-        }
+        self.resize_display(size, false);
+        Ok(())
+    }
+
+    fn pending_stage_growth(&self) -> Option<MatchWindowSize> {
+        self.state.lock().unwrap().stage_growth
+    }
+
+    fn recover_stage_growth(&mut self, size: MatchWindowSize) -> Result<(), Status> {
+        assert_eq!(self.state.lock().unwrap().stage_growth.take(), Some(size));
+        self.resize_display(size, true);
         Ok(())
     }
 
@@ -3410,6 +3428,79 @@ async fn still_windows_survive_missing_stage_geometry_and_recovery_is_per_app() 
             .await
             .unwrap();
         assert!(second_frames.recv().await.unwrap().pixels.pts > before.pixels.pts);
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stage_growth_republishes_the_replacement_and_resumes_capture_without_a_request() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.stage = (true, true);
+        lab.window_choice = (true, true);
+        lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 25.0, 200.0, 120.0)];
+        let peer = multi_app_peer(&lab, "Owner", (true, true)).await;
+        let viewer = &peer.viewer;
+        viewer.list_app_view_apps().await.unwrap();
+        let app = viewer
+            .start_app_view_selected(
+                APP_ID,
+                MODE,
+                true,
+                Some(wire::AppViewWindowSelection {
+                    window_ids: vec![41],
+                    new_window: false,
+                }),
+            )
+            .await
+            .unwrap();
+        let mut lists = viewer.app_view_window_lists();
+        let crop = |lists: &std::collections::BTreeMap<u64, wire::AppViewWindows>| {
+            let window = lists.get(&app.app_view_id)?.windows.first()?;
+            Some((window.stream_id?, window.stage_crop?.layout_generation))
+        };
+        let (stream, generation) =
+            crop(&lists.wait_for(|lists| crop(lists).is_some()).await.unwrap()).unwrap();
+        let mut frames = viewer.frames_for_display(stream);
+        frames.recv().await.unwrap();
+
+        let size = MatchWindowSize {
+            width: MODE.width + 64,
+            ..MODE
+        };
+        lab.state.lock().unwrap().stage_growth = Some(size);
+        let mut state = viewer.app_view_changes();
+        state
+            .wait_for(|state| {
+                state
+                    .views
+                    .get(&app.app_view_id)
+                    .and_then(|view| view.display.as_ref())
+                    .is_some_and(|display| display.id != app.id && display.width == size.width)
+            })
+            .await
+            .unwrap();
+        let (stream, replacement_generation) = crop(
+            &lists
+                .wait_for(|lists| crop(lists).is_some_and(|(_, current)| current > generation))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let mut frames = viewer.frames_for_display(stream);
+        while frames.recv().await.unwrap().layout_generation != replacement_generation {}
+        assert_eq!(
+            lab.state
+                .lock()
+                .unwrap()
+                .steps
+                .iter()
+                .filter(|step| matches!(step, Step::Rebuilt(_)))
+                .count(),
+            1
+        );
+        viewer.end_app_view_for(app.app_view_id).await.unwrap();
         peer.close().await;
     })
     .await;

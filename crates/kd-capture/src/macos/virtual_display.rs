@@ -19,7 +19,7 @@ pub use identity::VirtualDisplayScope;
 
 const VENDOR_ID: u32 = 0x6b64;
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
-// Up to four attempts: original, exact-limit rebuild, narrower, and narrower HiDPI.
+// Up to four attempts: original, rebuild, narrower, and narrower HiDPI.
 // Each can spend one readiness and one release wait. Allow one second of overhead.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() * 2 * 4 + 1);
 const MIN_HIDPI_POINTS: (u32, u32) = (960, 540);
@@ -28,8 +28,9 @@ static REMOTE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static MATCHED_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static APP_VIEW_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static OWNED_DISPLAYS: Mutex<BTreeMap<u32, OwnedDisplay>> = Mutex::new(BTreeMap::new());
+static RECOVERED_SLOTS: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Workspace,
     Remote,
@@ -37,14 +38,68 @@ enum Kind {
     AppView,
 }
 
-impl Kind {
-    fn product_id(self) -> u32 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProductIdentity {
+    Original,
+    Alternate,
+}
+
+impl ProductIdentity {
+    fn other(self) -> Self {
         match self {
+            Self::Original => Self::Alternate,
+            Self::Alternate => Self::Original,
+        }
+    }
+
+    fn preferred(serial: u32) -> Self {
+        if RECOVERED_SLOTS
+            .lock()
+            .expect("recovered display slots")
+            .contains(&serial)
+        {
+            Self::Alternate
+        } else {
+            Self::Original
+        }
+    }
+
+    fn remember(self, serial: u32) {
+        let mut recovered = RECOVERED_SLOTS.lock().expect("recovered display slots");
+        match self {
+            Self::Original => recovered.remove(&serial),
+            Self::Alternate => recovered.insert(serial),
+        };
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Creation {
+    Initial,
+    Adjust,
+    Replacement(ProductIdentity),
+}
+
+impl Kind {
+    fn product_id(self, identity: ProductIdentity) -> u32 {
+        let product = match self {
             Self::Workspace => 0x7764,
             Self::Remote => 0x7264,
             Self::Matched => 0x6d64,
             Self::AppView => 0x6164,
-        }
+        };
+        // Keep a fixed pair of identities per slot. WindowServer derives a display UUID
+        // from the vendor, product and serial and uses it to restore a saved layout.
+        product | u32::from(self.can_retry_identity() && identity == ProductIdentity::Alternate)
+    }
+
+    fn can_retry_identity(self) -> bool {
+        matches!(self, Self::Matched | Self::AppView)
+    }
+
+    fn matches_product(self, product: u32) -> bool {
+        product == self.product_id(ProductIdentity::Original)
+            || product == self.product_id(ProductIdentity::Alternate)
     }
 
     fn reserve(self) -> Result<DisplaySlot> {
@@ -137,6 +192,7 @@ impl Classes {
     fn create(
         &self,
         kind: Kind,
+        identity: ProductIdentity,
         (max_width, max_height): (u32, u32),
         mode: Mode,
         serial: u32,
@@ -158,7 +214,7 @@ impl Classes {
             let _: () = msg_send![&*descriptor, setName: &*name];
             let _: () = msg_send![&*descriptor, setQueue: &*queue];
             let _: () = msg_send![&*descriptor, setVendorID: VENDOR_ID];
-            let _: () = msg_send![&*descriptor, setProductID: kind.product_id()];
+            let _: () = msg_send![&*descriptor, setProductID: kind.product_id(identity)];
             let _: () = msg_send![&*descriptor, setSerialNumber: serial];
             let _: () = msg_send![&*descriptor, setMaxPixelsWide: max_width];
             let _: () = msg_send![&*descriptor, setMaxPixelsHigh: max_height];
@@ -402,28 +458,44 @@ enum CreateError {
 struct NativeDisplay {
     object: Option<Retained<AnyObject>>,
     registration: DisplayRegistration,
+    product_identity: ProductIdentity,
 }
 
 impl NativeDisplay {
     fn create(
         classes: &Classes,
         kind: Kind,
+        product_identity: ProductIdentity,
         limit: (u32, u32),
         mode: Mode,
         serial: u32,
     ) -> std::result::Result<(Self, Mode), CreateError> {
         // A previous candidate can still be online after a timed-out removal.
-        if identity::serial_online(serial).map_err(CreateError::Native)? {
+        if identity::product_online(kind.product_id(product_identity), serial)
+            .map_err(CreateError::Native)?
+        {
             return Err(CreateError::Native(CaptureError::VirtualDisplayLimit));
         }
-        let (object, id) =
-            objc2::rc::autoreleasepool(|_| classes.create(kind, limit, mode, serial))
-                .map_err(CreateError::Native)?;
+        let creating = Instant::now();
+        let (object, id) = objc2::rc::autoreleasepool(|_| {
+            classes.create(kind, product_identity, limit, mode, serial)
+        })
+        .map_err(CreateError::Native)?;
+        let settings_applied = Instant::now();
         let display = Self {
             object: Some(object),
             registration: DisplayRegistration::new(id, kind, mode.hi_dpi),
+            product_identity,
         };
         let actual = wait_for_mode(id, mode).map_err(CreateError::BoundsUnavailable)?;
+        if kind.can_retry_identity() {
+            tracing::debug!(
+                display_id = id,
+                settings_ms = (settings_applied - creating).as_millis(),
+                activation_ms = settings_applied.elapsed().as_millis(),
+                "application or match display mode observed"
+            );
+        }
         Ok((display, actual))
     }
 }
@@ -472,7 +544,7 @@ fn native_kind(id: u32) -> Option<Kind> {
     let product = CGDisplayModelNumber(id);
     [Kind::Workspace, Kind::Remote, Kind::Matched, Kind::AppView]
         .into_iter()
-        .find(|kind| product == kind.product_id())
+        .find(|kind| kind.matches_product(product))
 }
 
 pub(super) fn kind(id: u32) -> Option<VirtualDisplayKind> {
@@ -485,7 +557,7 @@ pub(super) fn kind(id: u32) -> Option<VirtualDisplayKind> {
 }
 
 fn is_kind(id: u32, kind: Kind) -> bool {
-    CGDisplayVendorNumber(id) == VENDOR_ID && CGDisplayModelNumber(id) == kind.product_id()
+    CGDisplayVendorNumber(id) == VENDOR_ID && kind.matches_product(CGDisplayModelNumber(id))
 }
 
 pub(crate) fn supported() -> bool {
@@ -501,6 +573,7 @@ pub struct VirtualDisplay {
     removed: Option<mpsc::Receiver<()>>,
     removal_timeout: Duration,
     scope: VirtualDisplayScope,
+    product_identity: ProductIdentity,
 }
 
 impl VirtualDisplay {
@@ -551,8 +624,7 @@ impl VirtualDisplay {
             kind,
             Mode::requested(size, limit, hi_dpi)?,
             limit,
-            true,
-            matches!(kind, Kind::Matched),
+            Creation::Initial,
         )
     }
 
@@ -561,8 +633,7 @@ impl VirtualDisplay {
         kind: Kind,
         requested: Mode,
         limit: (u32, u32),
-        retry_substituted: bool,
-        starting_match: bool,
+        creation: Creation,
     ) -> Result<Self> {
         let classes = Classes::load().ok_or(CaptureError::Unsupported)?;
         let slot = kind.reserve()?;
@@ -573,17 +644,33 @@ impl VirtualDisplay {
         let _worker = thread::Builder::new()
             .name("capture.virtual-display".into())
             .spawn(move || {
-                let attempt =
-                    |limit, mode| NativeDisplay::create(&classes, kind, limit, mode, serial);
-                let display = if starting_match {
-                    create_initial_match(requested, limit, attempt)
+                let preferred = if kind.can_retry_identity() {
+                    ProductIdentity::preferred(serial)
                 } else {
-                    create_mode(requested, limit, retry_substituted, attempt)
+                    ProductIdentity::Original
                 };
+                let display = create_mode(
+                    kind,
+                    requested,
+                    limit,
+                    creation,
+                    preferred,
+                    |limit, mode, product| {
+                        NativeDisplay::create(&classes, kind, product, limit, mode, serial)
+                    },
+                );
                 match display {
                     Ok((display, limit, mode)) => {
                         let id = display.registration.0;
-                        if ready.send(Ok((id, limit, mode))).is_ok() {
+                        if kind.can_retry_identity()
+                            && read_mode(id, requested.hi_dpi) == Some(requested)
+                        {
+                            display.product_identity.remember(serial);
+                        }
+                        if ready
+                            .send(Ok((id, limit, mode, display.product_identity)))
+                            .is_ok()
+                        {
                             while let Ok(Command::Resize(mode, reply)) = work.recv() {
                                 let actual = objc2::rc::autoreleasepool(|_| {
                                     classes.apply_mode(
@@ -605,7 +692,7 @@ impl VirtualDisplay {
                 let _ = done.send(());
             })
             .map_err(|error| CaptureError::Platform(error.to_string()))?;
-        let (id, limit, mode) = result.recv_timeout(CREATE_TIMEOUT).map_err(|_| {
+        let (id, limit, mode, product_identity) = result.recv_timeout(CREATE_TIMEOUT).map_err(|_| {
             CaptureError::Platform(format!(
                 "creating a macOS virtual display timed out with requested {requested}, effective bounds unavailable"
             ))
@@ -623,6 +710,7 @@ impl VirtualDisplay {
                 }
             },
             scope,
+            product_identity,
         })
     }
 
@@ -635,8 +723,8 @@ impl VirtualDisplay {
     ) -> Result<Option<Self>> {
         let requested = Mode::requested(size, limit, hi_dpi)?;
         let scope = self.scope;
-        self.resize_matched_with(requested, limit, |mode, limit, retry_substituted| {
-            Self::spawn(scope, Kind::Matched, mode, limit, retry_substituted, false)
+        self.resize_matched_with(requested, limit, |mode, limit, creation| {
+            Self::spawn(scope, Kind::Matched, mode, limit, creation)
         })
     }
 
@@ -648,17 +736,23 @@ impl VirtualDisplay {
         hi_dpi: bool,
     ) -> Result<Self> {
         let requested = Mode::requested(size, limit, hi_dpi)?;
-        Self::spawn(self.scope, Kind::Matched, requested, limit, false, false)
+        Self::spawn(
+            self.scope,
+            Kind::Matched,
+            requested,
+            limit,
+            Creation::Replacement(self.product_identity.other()),
+        )
     }
 
     fn resize_matched_with<T>(
         &mut self,
         requested: Mode,
         limit: (u32, u32),
-        replace: impl FnOnce(Mode, (u32, u32), bool) -> Result<T>,
+        replace: impl FnOnce(Mode, (u32, u32), Creation) -> Result<T>,
     ) -> Result<Option<T>> {
         if requested.hi_dpi != self.requested.hi_dpi || !requested.fits(self.limit) {
-            return replace(requested, limit, true).map(Some);
+            return replace(requested, limit, Creation::Adjust).map(Some);
         }
 
         match self.resize_in_place(requested) {
@@ -666,8 +760,9 @@ impl VirtualDisplay {
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "could not apply matched display mode in place"),
         }
-        log_rebuild(requested);
-        replace(requested, limit, false).map(Some)
+        let identity = self.product_identity.other();
+        log_identity_retry(Kind::Matched, requested, identity);
+        replace(requested, limit, Creation::Replacement(identity)).map(Some)
     }
 
     /// Changes the pixel dimensions of an application display without replacing its native ID.
@@ -684,12 +779,45 @@ impl VirtualDisplay {
                 "requested size requires changing the application display scale".into(),
             ));
         }
-        if !self.resize_in_place(requested)? {
+        let before = DisplayArrangement::capture()?;
+        let resized = self.resize_in_place(requested);
+        before.restore_app_view_layout()?;
+        if !resized? {
             return Err(CaptureError::Platform(format!(
                 "macOS substituted a different mode for the requested {requested}"
             )));
         }
         Ok(())
+    }
+
+    /// Replaces an application display after its in-place mode change failed.
+    pub fn rebuild_app_view(
+        &self,
+        size: (u32, u32),
+        limit: (u32, u32),
+        hi_dpi: bool,
+    ) -> Result<Self> {
+        let requested = Mode::requested(size, limit, hi_dpi)?;
+        let before = DisplayArrangement::capture()?;
+        let identity = self.product_identity.other();
+        log_identity_retry(Kind::AppView, requested, identity);
+        let replacement = Self::spawn(
+            self.scope,
+            Kind::AppView,
+            requested,
+            limit,
+            Creation::Replacement(identity),
+        )
+        .and_then(|display| {
+            if read_mode(display.id(), requested.hi_dpi) == Some(requested) {
+                Ok(display)
+            } else {
+                Err(CaptureError::Platform(format!(
+                    "replacement application display did not reach {requested}"
+                )))
+            }
+        });
+        before.finish_app_view_creation(replacement)
     }
 
     fn resize_in_place(&mut self, requested: Mode) -> Result<bool> {
@@ -803,69 +931,53 @@ impl Drop for VirtualDisplay {
     }
 }
 
-fn create_initial_match<T>(
-    requested: Mode,
-    limit: (u32, u32),
-    mut attempt: impl FnMut((u32, u32), Mode) -> std::result::Result<(T, Mode), CreateError>,
-) -> Result<(T, (u32, u32), Mode)> {
-    let initial_limit = requested.creation_limit(limit);
-    let (result, effective_limit, exact_limit) = match attempt(initial_limit, requested) {
-        Ok((display, actual)) if actual != requested => {
-            drop(display);
-            log_rebuild(requested);
-            (attempt(requested.pixels, requested), requested.pixels, true)
-        }
-        result => (result, initial_limit, false),
-    };
-    let (display, actual, effective_limit, mode) = match result {
-        Ok((display, actual)) => (display, actual, effective_limit, requested),
-        Err(CreateError::Native(error)) => return Err(error),
-        Err(CreateError::BoundsUnavailable(error)) => {
-            let retry = requested.narrower().ok_or(error)?;
-            retry_narrower(requested, retry, |mode| {
-                let retry_limit = if mode.hi_dpi != requested.hi_dpi {
-                    initial_limit
-                } else if exact_limit {
-                    mode.pixels
-                } else {
-                    mode.creation_limit(limit)
-                };
-                attempt(retry_limit, mode)
-                    .map(|(display, actual)| (display, actual, retry_limit, mode))
-            })?
-        }
-    };
-    if actual != mode && actual.points() == (1, 1) {
-        return Err(CaptureError::Platform(format!(
-            "activating a macOS window match display timed out with requested {requested}, effective {actual}"
-        )));
-    }
-    if actual != mode {
-        tracing::warn!(requested = %mode, %actual, "using the effective macOS virtual display mode");
-    }
-    Ok((display, effective_limit, mode))
-}
-
 fn create_mode<T>(
+    kind: Kind,
     requested: Mode,
     limit: (u32, u32),
-    retry_substituted: bool,
-    mut attempt: impl FnMut((u32, u32), Mode) -> std::result::Result<(T, Mode), CreateError>,
+    creation: Creation,
+    preferred: ProductIdentity,
+    mut attempt: impl FnMut(
+        (u32, u32),
+        Mode,
+        ProductIdentity,
+    ) -> std::result::Result<(T, Mode), CreateError>,
 ) -> Result<(T, (u32, u32), Mode)> {
-    // An in-place resize can serve as the first attempt, without creating another display here.
-    let initial_limit = if retry_substituted {
-        requested.creation_limit(limit)
-    } else {
+    let replacement = matches!(creation, Creation::Replacement(_));
+    let mut identity = match creation {
+        Creation::Replacement(identity) => identity,
+        Creation::Initial | Creation::Adjust => preferred,
+    };
+    let mut exact_limit = replacement && kind != Kind::AppView;
+    let mut effective_limit = if exact_limit {
         requested.pixels
+    } else {
+        requested.creation_limit(limit)
     };
-    let (result, effective_limit, exact_limit) = match attempt(initial_limit, requested) {
-        Ok((display, actual)) if retry_substituted && actual != requested => {
-            drop(display);
+    let initial_limit = effective_limit;
+    let result = attempt(effective_limit, requested, identity);
+    let substituted = matches!(&result, Ok((_, actual)) if *actual != requested);
+    let unavailable = matches!(&result, Err(CreateError::BoundsUnavailable(_)));
+    let result = if !replacement && (substituted || kind.can_retry_identity() && unavailable) {
+        // The saved display group can override the requested mode even with a different
+        // settings table. Release the candidate before reusing its reserved serial.
+        let placeholder = matches!(&result, Ok((_, actual)) if actual.points() == (1, 1));
+        drop(result);
+        if kind.can_retry_identity() {
+            identity = identity.other();
+            log_identity_retry(kind, requested, identity);
+        } else {
             log_rebuild(requested);
-            (attempt(requested.pixels, requested), requested.pixels, true)
         }
-        result => (result, initial_limit, !retry_substituted),
+        if !kind.can_retry_identity() || placeholder && kind == Kind::Matched {
+            exact_limit = true;
+            effective_limit = requested.pixels;
+        }
+        attempt(effective_limit, requested, identity)
+    } else {
+        result
     };
+    let starting_match = kind == Kind::Matched && matches!(creation, Creation::Initial);
     let (display, actual, effective_limit, mode) = match result {
         Ok((display, actual)) => (display, actual, effective_limit, requested),
         Err(CreateError::Native(error)) => return Err(error),
@@ -875,20 +987,29 @@ fn create_mode<T>(
             };
             retry_narrower(requested, retry, |mode| {
                 let retry_limit = if mode.hi_dpi != requested.hi_dpi {
-                    limit
+                    if starting_match { initial_limit } else { limit }
                 } else if exact_limit {
                     mode.pixels
                 } else {
                     mode.creation_limit(limit)
                 };
-                attempt(retry_limit, mode).map(|(display, actual)| (display, actual, retry_limit, mode))
+                attempt(retry_limit, mode, identity)
+                    .map(|(display, actual)| (display, actual, retry_limit, mode))
             })
             .map_err(|failure| {
+                if starting_match {
+                    return failure;
+                }
                 tracing::info!(%requested, reason = %error, fallback_error = %failure, "macOS virtual display activation retry failed");
                 error
             })?
         }
     };
+    if starting_match && actual != mode && actual.points() == (1, 1) {
+        return Err(CaptureError::Platform(format!(
+            "activating a macOS window match display timed out with requested {requested}, effective {actual}"
+        )));
+    }
     if actual != mode {
         tracing::warn!(requested = %mode, %actual, "using the effective macOS virtual display mode");
     }
@@ -919,6 +1040,11 @@ fn retry_narrower<T>(
 
 fn log_rebuild(requested: Mode) {
     tracing::info!(%requested, "rebuilding macOS virtual display with the requested pixel limit");
+}
+
+fn log_identity_retry(kind: Kind, requested: Mode, identity: ProductIdentity) {
+    let product_id = kind.product_id(identity);
+    tracing::info!(%requested, product_id, "retrying macOS virtual display mode with the other product identity");
 }
 
 fn read_mode(id: u32, hi_dpi: bool) -> Option<Mode> {
@@ -1104,6 +1230,19 @@ impl DisplayArrangement {
             .collect()
     }
 
+    fn finish_app_view_creation(&self, created: Result<VirtualDisplay>) -> Result<VirtualDisplay> {
+        let result = created.and_then(|display| {
+            self.position_new_app_view(display.id())?;
+            Ok(display)
+        });
+        if result.is_err()
+            && let Err(error) = self.restore_app_view_layout()
+        {
+            tracing::warn!(%error, "could not restore the layout after application display creation failed");
+        }
+        result
+    }
+
     fn position_new_app_view(&self, display_id: u32) -> Result<()> {
         let current = Self::capture().map_err(|error| {
             CaptureError::Platform(format!(
@@ -1124,7 +1263,8 @@ impl DisplayArrangement {
         if !app_views.contains(&display_id) {
             app_views.push(display_id);
         }
-        let positions = current.app_view_positions(self, &app_views)?;
+        let positions =
+            current.app_view_positions(self, &app_views, is_kind(primary_before, Kind::Matched))?;
         if !positions.is_empty() {
             configure_layout(primary_before, &positions)?;
         }
@@ -1140,10 +1280,11 @@ impl DisplayArrangement {
         Ok(())
     }
 
-    /// Places application displays immediately beyond the live desktop's right edge.
+    /// Keeps application displays outside the live desktop while preserving their placement.
     pub fn position_app_views() -> Result<()> {
         let current = Self::capture()?;
-        let positions = current.app_view_positions(&current, &current.app_view_displays())?;
+        let positions =
+            current.app_view_positions(&current, &current.app_view_displays(), false)?;
         if positions.is_empty() {
             return Ok(());
         }
@@ -1152,10 +1293,22 @@ impl DisplayArrangement {
         Ok(())
     }
 
-    fn app_view_positions(&self, before: &Self, app_views: &[u32]) -> Result<Vec<DisplayOrigin>> {
-        if app_views.is_empty() {
-            return Ok(Vec::new());
+    /// Restores the primary display and surviving origins after removing application displays.
+    pub fn restore_app_view_layout(&self) -> Result<()> {
+        let current = Self::capture()?;
+        let positions = current.app_view_positions(self, &current.app_view_displays(), false)?;
+        if positions.is_empty() {
+            return Ok(());
         }
+        configure_layout(self.displays[0].0, &positions)
+    }
+
+    fn app_view_positions(
+        &self,
+        before: &Self,
+        app_views: &[u32],
+        keep_new_left: bool,
+    ) -> Result<Vec<DisplayOrigin>> {
         let primary = before.displays[0].0;
         let restore_primary = self.displays[0].0 != primary;
         let mut positions = Vec::new();
@@ -1169,6 +1322,7 @@ impl DisplayArrangement {
         }
 
         let mut edge = None;
+        let mut left = i64::MAX;
         for &(id, live) in &self.displays {
             if app_views.contains(&id) {
                 continue;
@@ -1179,6 +1333,7 @@ impl DisplayArrangement {
                 positions.push((id, saved.x, saved.y));
             }
             let right = i64::from(saved.x) + i64::from(live.width);
+            left = left.min(i64::from(saved.x));
             if edge.is_none_or(|(x, _)| right >= x) {
                 edge = Some((right, saved.y));
             }
@@ -1188,6 +1343,26 @@ impl DisplayArrangement {
         };
         let y = i64::from(y);
 
+        // WindowServer can attach an application stage immediately to the left of the
+        // matched primary. Keep that placement when the desktop did not move, and keep
+        // an existing left stage there when another stage opens or matching ends.
+        let left_stage = app_views
+            .iter()
+            .find_map(|&id| {
+                let saved = before.bounds(id)?;
+                (i64::from(saved.x) + i64::from(saved.width) <= left).then_some((id, saved))
+            })
+            .or_else(|| {
+                if keep_new_left
+                    && positions.is_empty()
+                    && let [id] = app_views
+                {
+                    let live = self.bounds(*id)?;
+                    return (i64::from(live.x) + i64::from(live.width) == left)
+                        .then_some((*id, live));
+                }
+                None
+            });
         // Keep existing stages in their previous order even if the new display was listed first.
         let mut app_views = app_views.to_vec();
         app_views.sort_by_key(|id| {
@@ -1199,6 +1374,15 @@ impl DisplayArrangement {
         });
         for id in app_views {
             if let Some(rect) = self.bounds(id) {
+                if let Some((left_id, saved)) = left_stage
+                    && id == left_id
+                {
+                    let stage_x = i64::from(saved.x).min(left - i64::from(rect.width));
+                    if restore_primary || (i64::from(rect.x), rect.y) != (stage_x, saved.y) {
+                        positions.push(display_origin(id, stage_x, i64::from(saved.y))?);
+                    }
+                    continue;
+                }
                 if restore_primary || (i64::from(rect.x), i64::from(rect.y)) != (x, y) {
                     positions.push(display_origin(id, x, y)?);
                 }
@@ -1320,6 +1504,42 @@ fn apply_layout(primary: u32, positions: &[DisplayOrigin]) -> Result<()> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    fn create_ordinary_mode<T>(
+        requested: Mode,
+        limit: (u32, u32),
+        retry_substituted: bool,
+        mut attempt: impl FnMut((u32, u32), Mode) -> std::result::Result<(T, Mode), CreateError>,
+    ) -> Result<(T, (u32, u32), Mode)> {
+        let creation = if retry_substituted {
+            Creation::Initial
+        } else {
+            Creation::Replacement(ProductIdentity::Original)
+        };
+        create_mode(
+            Kind::Remote,
+            requested,
+            limit,
+            creation,
+            ProductIdentity::Original,
+            |limit, mode, _| attempt(limit, mode),
+        )
+    }
+
+    fn create_initial_match<T>(
+        requested: Mode,
+        limit: (u32, u32),
+        mut attempt: impl FnMut((u32, u32), Mode) -> std::result::Result<(T, Mode), CreateError>,
+    ) -> Result<(T, (u32, u32), Mode)> {
+        create_mode(
+            Kind::Matched,
+            requested,
+            limit,
+            Creation::Initial,
+            ProductIdentity::Original,
+            |limit, mode, _| attempt(limit, mode),
+        )
+    }
 
     fn bounds(width: f64, height: f64) -> CGRect {
         CGRect::new(CGPoint::default(), CGSize::new(width, height))
@@ -1469,7 +1689,7 @@ mod tests {
         let mut current = DisplayArrangement {
             displays: vec![(2, screen(0, 0, 960, 540)), (1, screen(960, 0, 1536, 960))],
         };
-        let positions = current.app_view_positions(&before, &[2]).unwrap();
+        let positions = current.app_view_positions(&before, &[2], false).unwrap();
         assert_eq!(positions, [(1, 0, 0), (2, 1536, 0)]);
         apply_positions(&mut current, &positions);
         assert_eq!(
@@ -1478,10 +1698,62 @@ mod tests {
         );
         assert!(
             current
-                .app_view_positions(&current, &[2])
+                .app_view_positions(&current, &[2], false)
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn removing_the_last_app_stage_restores_the_matched_primary_and_desktop_origins() {
+        let desktop = screen(1920, 0, 1536, 960);
+        let matched = screen(0, 0, 1920, 940);
+        let before = DisplayArrangement {
+            displays: vec![(2, matched), (1, desktop), (3, screen(3456, 0, 1280, 800))],
+        };
+        let mut current = DisplayArrangement {
+            displays: vec![
+                (1, screen(0, 0, 1536, 960)),
+                (2, screen(1536, 0, 1920, 940)),
+            ],
+        };
+        let positions = current.app_view_positions(&before, &[], false).unwrap();
+        assert_eq!(positions, [(2, 0, 0), (1, 1920, 0)]);
+        apply_scoped_positions(&mut current, 2, &positions);
+        assert_eq!(current.displays(), [(2, matched), (1, desktop)]);
+    }
+
+    #[test]
+    fn an_existing_left_stage_keeps_its_origin_when_a_second_stage_opens() {
+        let stable = screen(0, 0, 1920, 940);
+        let desktop = screen(1920, 0, 1536, 960);
+        let first = screen(-1280, 0, 1280, 800);
+        let matching = DisplayArrangement {
+            displays: vec![(1, stable), (2, desktop)],
+        };
+        let mut current = DisplayArrangement {
+            displays: vec![(1, stable), (2, desktop), (3, first)],
+        };
+        assert!(
+            current
+                .app_view_positions(&matching, &[3], true)
+                .unwrap()
+                .is_empty()
+        );
+        let before = DisplayArrangement {
+            displays: current.displays.clone(),
+        };
+        current.displays.push((4, screen(2000, 960, 1280, 800)));
+        let positions = current.app_view_positions(&before, &[3, 4], true).unwrap();
+        assert_eq!(positions, [(4, 3456, 0)]);
+        apply_scoped_positions(&mut current, 1, &positions);
+        assert!(
+            current
+                .app_view_positions(&current, &[3, 4], false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(current.bounds(3), Some(first));
     }
 
     #[test]
@@ -1505,7 +1777,7 @@ mod tests {
                 current.displays.rotate_right(1);
             }
 
-            let positions = current.app_view_positions(&before, &[4, 3]).unwrap();
+            let positions = current.app_view_positions(&before, &[4, 3], false).unwrap();
             let expected = [(1, 0, 0), (2, 1200, 60), (3, 2480, 60), (4, 3120, 60)];
             assert_eq!(
                 positions,
@@ -1547,7 +1819,7 @@ mod tests {
                         rect.x += 640;
                     }
                     current.displays.insert(0, (APP, screen(0, 0, 640, 480)));
-                    let positions = current.app_view_positions(&before, &[APP]).unwrap();
+                    let positions = current.app_view_positions(&before, &[APP], false).unwrap();
                     assert_eq!(positions[0], (before.displays[0].0, 0, 0));
                     apply_positions(current, &positions);
                 };
@@ -1589,13 +1861,14 @@ mod tests {
                 current.displays.retain(|(id, _)| *id != MATCH);
                 assert_eq!(current.bounds(OTHER), Some(screen(1200, 170, 1280, 720)));
                 if !app_ends_first {
-                    let app_positions = current.app_view_positions(&current, &[APP]).unwrap();
+                    let app_positions =
+                        current.app_view_positions(&current, &[APP], false).unwrap();
                     assert!(app_positions.iter().all(|pos| pos.0 == APP));
                     apply_scoped_positions(&mut current, MAIN, &app_positions);
                     assert_eq!(current.bounds(APP), Some(screen(2480, 170, 640, 480)));
                     assert!(
                         current
-                            .app_view_positions(&current, &[APP])
+                            .app_view_positions(&current, &[APP], false)
                             .unwrap()
                             .is_empty()
                     );
@@ -1647,7 +1920,8 @@ mod tests {
         ] {
             let requested = Mode::requested(size, limit, false).unwrap();
             let (attempt_limit, effective_limit, applied) =
-                create_mode(requested, limit, true, |limit, mode| Ok((limit, mode))).unwrap();
+                create_ordinary_mode(requested, limit, true, |limit, mode| Ok((limit, mode)))
+                    .unwrap();
             assert_eq!(attempt_limit, expected);
             assert_eq!(effective_limit, expected);
             assert_eq!(applied, requested);
@@ -1660,7 +1934,7 @@ mod tests {
         let requested = Mode::requested((1920, 1080), limit, true).unwrap();
         let actual = Mode::from_bounds(bounds(960.0, 540.0), true).unwrap();
         let (display, effective_limit, applied) =
-            create_mode(requested, limit, true, |pixel_limit, mode| {
+            create_ordinary_mode(requested, limit, true, |pixel_limit, mode| {
                 assert_eq!(pixel_limit, limit);
                 assert_eq!(mode, requested);
                 Ok(("original", actual))
@@ -1669,6 +1943,104 @@ mod tests {
         assert_eq!(display, "original");
         assert_eq!(effective_limit, limit);
         assert_eq!(applied, requested);
+    }
+
+    #[test]
+    fn a_saved_mode_rebuilds_once_with_the_same_size_and_an_alternate_product() {
+        let limit = (1536, 1000);
+        let requested = Mode::requested((1280, 800), limit, false).unwrap();
+        let substitute = Mode::from_bounds(bounds(800.0, 600.0), false).unwrap();
+        for kind in [Kind::AppView, Kind::Matched] {
+            for creation in [Creation::Initial, Creation::Adjust] {
+                let mut products = Vec::new();
+                let (actual, effective_limit, mode) = create_mode(
+                    kind,
+                    requested,
+                    limit,
+                    creation,
+                    ProductIdentity::Original,
+                    |limit_used, mode, identity| {
+                        assert_eq!((limit_used, mode), (limit, requested));
+                        let product = kind.product_id(identity);
+                        assert!(kind.matches_product(product));
+                        products.push(product);
+                        let actual = match identity {
+                            ProductIdentity::Original => substitute,
+                            ProductIdentity::Alternate => requested,
+                        };
+                        Ok((actual, actual))
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    products,
+                    [
+                        kind.product_id(ProductIdentity::Original),
+                        kind.product_id(ProductIdentity::Alternate)
+                    ]
+                );
+                assert_ne!(products[0], products[1]);
+                assert_eq!(
+                    (actual, effective_limit, mode),
+                    (requested, limit, requested)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_in_place_mode_failure_creates_the_replacement_directly_with_the_other_product() {
+        let limit = (1536, 1000);
+        let requested = Mode::requested((1280, 800), limit, false).unwrap();
+        for kind in [Kind::AppView, Kind::Matched] {
+            for running in [ProductIdentity::Original, ProductIdentity::Alternate] {
+                let mut attempts = Vec::new();
+                create_mode(
+                    kind,
+                    requested,
+                    limit,
+                    Creation::Replacement(running.other()),
+                    ProductIdentity::Original,
+                    |_, mode, identity| {
+                        attempts.push((mode, identity));
+                        Ok(((), mode))
+                    },
+                )
+                .unwrap();
+                assert_eq!(attempts, [(requested, running.other())]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_exact_recovery_can_be_reused_on_the_next_open_of_its_slot() {
+        let serial = u32::MAX;
+        assert_eq!(
+            ProductIdentity::preferred(serial),
+            ProductIdentity::Original
+        );
+        ProductIdentity::Alternate.remember(serial);
+        let size = (1280, 800);
+        let requested = Mode::requested(size, size, false).unwrap();
+        let mut attempts = Vec::new();
+        create_mode(
+            Kind::AppView,
+            requested,
+            size,
+            Creation::Initial,
+            ProductIdentity::preferred(serial),
+            |_, mode, identity| {
+                attempts.push(identity);
+                Ok(((), mode))
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, [ProductIdentity::Alternate]);
+        ProductIdentity::Original.remember(serial);
+        assert_eq!(
+            ProductIdentity::preferred(serial),
+            ProductIdentity::Original
+        );
     }
 
     #[test]
@@ -1685,14 +2057,21 @@ mod tests {
             removed: Some(removed),
             removal_timeout: Duration::ZERO,
             scope: VirtualDisplayScope::default(),
+            product_identity: ProductIdentity::Original,
         };
 
         let requested = Mode::requested((2562, 1440), limit, false).unwrap();
         let replacement = display
-            .resize_matched_with(requested, limit, |mode, limit, retry_substituted| {
-                create_mode(mode, limit, retry_substituted, |limit, mode| {
-                    Ok((limit, mode))
-                })
+            .resize_matched_with(requested, limit, |mode, limit, creation| {
+                assert!(matches!(creation, Creation::Adjust));
+                create_mode(
+                    Kind::Matched,
+                    mode,
+                    limit,
+                    creation,
+                    ProductIdentity::Original,
+                    |limit, mode, _| Ok((limit, mode)),
+                )
             })
             .unwrap();
         assert_eq!(replacement, Some(((3416, 1920), (3416, 1920), requested)));
@@ -1740,7 +2119,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unavailable_mode_gets_one_initial_match_retry() {
+    fn an_unavailable_mode_gets_one_identity_retry_before_changing_size() {
         for (size, narrower, hi_dpi) in [
             ((1280, 720), (1278, 720), false),
             ((3840, 2020), (3838, 2020), true),
@@ -1751,7 +2130,7 @@ mod tests {
             let (_, effective_limit, activated) =
                 create_initial_match(requested, size, |limit, mode| {
                     attempts.push((limit, mode));
-                    if attempts.len() == 1 {
+                    if attempts.len() <= 2 {
                         Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
                             "activation",
                         )))
@@ -1760,7 +2139,10 @@ mod tests {
                     }
                 })
                 .unwrap();
-            assert_eq!(attempts, [(size, requested), (size, expected)]);
+            assert_eq!(
+                attempts,
+                [(size, requested), (size, requested), (size, expected)]
+            );
             assert_eq!(effective_limit, size);
             assert_eq!(activated, expected);
         }
@@ -1772,8 +2154,13 @@ mod tests {
         let requested = Mode::requested((3840, 2020), limit, false).unwrap();
         let narrower = Mode::requested((3838, 2020), limit, false).unwrap();
         let hidpi = Mode::requested((3838, 2020), limit, true).unwrap();
-        let candidates = [(limit, requested), (limit, narrower), (limit, hidpi)];
-        for expected in [&candidates[..2], &candidates[..]] {
+        let candidates = [
+            (limit, requested),
+            (limit, requested),
+            (limit, narrower),
+            (limit, hidpi),
+        ];
+        for expected in [&candidates[..3], &candidates[..]] {
             let mut attempts = Vec::new();
             let (actual, effective_limit, mode) =
                 create_initial_match(requested, limit, |limit, mode| {
@@ -1845,7 +2232,7 @@ mod tests {
         let mut limits = Vec::new();
         let live = Cell::new(false);
         let ((display, actual), limit, applied) =
-            create_mode(requested, initial_limit, true, |limit, mode| {
+            create_ordinary_mode(requested, initial_limit, true, |limit, mode| {
                 assert!(!live.replace(true));
                 assert_eq!(mode, requested);
                 limits.push(limit);
@@ -1872,12 +2259,13 @@ mod tests {
         let requested = Mode::requested(size, size, false).unwrap();
         let substitute = Mode::from_bounds(bounds(1920.0, 1080.0), false).unwrap();
         let mut limits = Vec::new();
-        let (actual, limit, applied) = create_mode(requested, size, true, |limit, mode| {
-            assert_eq!(mode, requested);
-            limits.push(limit);
-            Ok((substitute, substitute))
-        })
-        .unwrap();
+        let (actual, limit, applied) =
+            create_ordinary_mode(requested, size, true, |limit, mode| {
+                assert_eq!(mode, requested);
+                limits.push(limit);
+                Ok((substitute, substitute))
+            })
+            .unwrap();
         assert_eq!(limits, [size, size]);
         assert_eq!(limit, size);
         assert_eq!(actual.pixels, (1920, 1080));
@@ -1891,7 +2279,7 @@ mod tests {
         let substitute = Mode::from_bounds(bounds(1920.0, 1080.0), false).unwrap();
         let mut limits = Vec::new();
         let (actual, limit, applied) =
-            create_mode(requested, (3840, 2160), false, |limit, mode| {
+            create_ordinary_mode(requested, (3840, 2160), false, |limit, mode| {
                 assert_eq!(mode, requested);
                 limits.push(limit);
                 Ok((substitute, substitute))
@@ -1919,7 +2307,7 @@ mod tests {
             let rect = bounds(f64::from(pixels.0 / 2), f64::from(pixels.1 / 2));
             let mut attempts = Vec::new();
             let (_display, effective_limit, applied) =
-                create_mode(requested, limit, retry_substituted, |limit, mode| {
+                create_ordinary_mode(requested, limit, retry_substituted, |limit, mode| {
                     assert!(!owned_displays().contains_key(&id));
                     attempts.push((limit, mode));
                     let display = DisplayRegistration::new(id, Kind::Matched, mode.hi_dpi);
@@ -1952,17 +2340,18 @@ mod tests {
         let requested = Mode::requested((3840, 2020), limit, false).unwrap();
         let narrower = Mode::requested((3838, 2020), limit, false).unwrap();
         let mut attempts = Vec::new();
-        let (actual, effective_limit, mode) = create_mode(requested, limit, true, |limit, mode| {
-            attempts.push((limit, mode));
-            if mode == requested {
-                Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
-                    "activation",
-                )))
-            } else {
-                Ok((mode, mode))
-            }
-        })
-        .unwrap();
+        let (actual, effective_limit, mode) =
+            create_ordinary_mode(requested, limit, true, |limit, mode| {
+                attempts.push((limit, mode));
+                if mode == requested {
+                    Err(CreateError::BoundsUnavailable(CaptureError::Timeout(
+                        "activation",
+                    )))
+                } else {
+                    Ok((mode, mode))
+                }
+            })
+            .unwrap();
         assert_eq!(attempts, [(limit, requested), (limit, narrower)]);
         assert_eq!((actual, effective_limit, mode), (narrower, limit, narrower));
     }
@@ -1976,7 +2365,7 @@ mod tests {
         let hidpi = Mode::requested(narrower.pixels, limit, true).unwrap();
         let substitute = Mode::from_bounds(bounds(1280.0, 720.0), false).unwrap();
         let mut attempts = Vec::new();
-        let result = create_mode(requested, limit, true, |limit, mode| {
+        let result = create_ordinary_mode(requested, limit, true, |limit, mode| {
             attempts.push((limit, mode));
             match attempts.len() {
                 1 => Ok(((), substitute)),
@@ -2026,6 +2415,10 @@ mod tests {
                 expected.push((mode.creation_limit(size), mode));
             }
             for initial_match in [true, false] {
+                let mut expected = expected.clone();
+                if initial_match {
+                    expected.insert(1, (size, requested));
+                }
                 let mut attempts = Vec::new();
                 let attempt = |limit, mode| {
                     attempts.push((limit, mode));
@@ -2036,7 +2429,7 @@ mod tests {
                 let result = if initial_match {
                     create_initial_match::<()>(requested, size, attempt)
                 } else {
-                    create_mode::<()>(requested, size, true, attempt)
+                    create_ordinary_mode::<()>(requested, size, true, attempt)
                 };
                 assert_eq!(attempts, expected);
                 assert!(matches!(result, Err(CaptureError::Timeout("activation"))));
@@ -2049,7 +2442,7 @@ mod tests {
         let size = (1920, 1080);
         let requested = Mode::requested(size, size, false).unwrap();
         let mut attempts = Vec::new();
-        let result = create_mode::<()>(requested, size, true, |limit, mode| {
+        let result = create_ordinary_mode::<()>(requested, size, true, |limit, mode| {
             attempts.push((limit, mode));
             Err(CreateError::Native(CaptureError::Platform(
                 "descriptor rejected".into(),

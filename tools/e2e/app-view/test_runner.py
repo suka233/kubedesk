@@ -344,6 +344,13 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(any("expected under 100 ms" in error for error in errors))
         self.assertTrue(any("expected under 50 ms" in error for error in errors))
 
+        errors, warnings = [], []
+        check_seamless(self.output, events, {}, errors, popup_latency_warnings=warnings)
+        self.assertEqual(len(warnings), 2)
+        self.assertTrue(any("black top band" in error for error in errors))
+        self.assertTrue(any("pre-drag origin" in error for error in errors))
+        self.assertFalse(any("expected under" in error for error in errors))
+
     def test_popup_trace_joins_the_measured_press_and_frame(self):
         host = """
 app view popup input window_id=41 stream_id=4 received_us=10000 injected_us=20000 posted_us=21000
