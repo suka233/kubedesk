@@ -1135,23 +1135,42 @@ mod macos {
             {
                 return Err("window matching ended while starting the application".into());
             }
-            let mut first_ms = f64::INFINITY;
-            let mut marker_percent = 100.0_f64;
+            let mut first_any_ms = f64::INFINITY;
             for frame in first.values() {
-                first_ms =
-                    first_ms.min(frame.decoded_at.duration_since(started).as_secs_f64() * 1000.0);
-                marker_percent = marker_percent.min(color_coverage(frame)?);
+                first_any_ms = first_any_ms
+                    .min(frame.decoded_at.duration_since(started).as_secs_f64() * 1000.0);
             }
+            // The browser can show its window before the fixture page paints, so the
+            // startup time is the first frame that shows the page.
+            let mut shown = first
+                .values()
+                .map(|frame| Ok((frame.clone(), color_coverage(frame)?)))
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .find(|(_, coverage)| *coverage >= 30.0);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while shown.is_none() {
+                let frame = tokio::time::timeout_at(deadline, next_frame(&mut incoming))
+                    .await
+                    .map_err(
+                        |_| "the Chromium fixture did not appear within 5 s of the first frame",
+                    )??;
+                if streams.contains(&frame.display_id) {
+                    let coverage = color_coverage(&frame)?;
+                    if coverage >= 30.0 {
+                        shown = Some((frame, coverage));
+                    }
+                }
+            }
+            let (frame, marker_percent) = shown.expect("a frame with the fixture");
+            let first_ms = frame.decoded_at.duration_since(started).as_secs_f64() * 1000.0;
             println!(
                 "App view startup {}",
                 serde_json::json!({
-                    "attempt": attempt, "first_ms": first_ms, "windows": first.len(),
-                    "marker_percent": marker_percent,
+                    "attempt": attempt, "first_ms": first_ms, "first_any_ms": first_any_ms,
+                    "windows": first.len(), "marker_percent": marker_percent,
                 })
             );
-            if marker_percent < 30.0 {
-                return Err("the first decoded frame did not contain the Chromium fixture".into());
-            }
             Ok(())
         }
         .await;
