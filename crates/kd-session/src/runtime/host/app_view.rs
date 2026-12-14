@@ -992,6 +992,14 @@ impl HostSession {
         let Some(mut active) = self.app_views.remove(&target) else {
             return;
         };
+        tracing::info!(
+            request_id,
+            app_view_id = target,
+            native_display = active.lease.target().display,
+            reason = ?end.reason,
+            status = ?end.status,
+            "restoring app view"
+        );
         if active.lease.restoring() {
             self.clear_window_move(target);
         }
@@ -1055,24 +1063,18 @@ impl HostSession {
             .collect()
     }
 
-    pub(super) fn unavailable_app_display(&self) -> Option<u64> {
-        self.app_views.keys().copied().find(|&id| {
-            self.owned_app_view(id)
-                .is_some_and(|app| app.info(&*self.resources.capturer).is_err())
-        })
-    }
-
     pub(super) async fn next_app_view_exit(signals: Vec<AppViewExitSignals>) -> (u64, AppViewEnd) {
         use futures::stream::{FuturesUnordered, StreamExt};
         let mut waits: FuturesUnordered<_> = signals.into_iter().map(|(id, mut exited, restored)| async move {
             tokio::select! {
                 Ok(_) = exited.wait_for(|&done| done) => (id, AppViewEnd::new(Reason::AppExited)),
                 () = async move {
-                    if let Some(mut restored) = restored {
-                        let _ = restored.wait_for(|&done| done).await;
-                    } else {
-                        std::future::pending::<()>().await;
+                    if let Some(mut restored) = restored
+                        && restored.wait_for(|&done| done).await.is_ok()
+                    {
+                        return;
                     }
+                    std::future::pending::<()>().await;
                 } => (id, AppViewEnd::new(Reason::HostEnded)),
                 else => std::future::pending().await,
             }
@@ -1214,7 +1216,9 @@ impl HostSession {
                 let previous = self.app_window_selections();
                 self.clear_app_view(target);
                 self.apply_window_budgets();
-                self.refresh_display_inventory()?;
+                if let Err(error) = self.refresh_display_inventory() {
+                    tracing::warn!(app_view_id = target, %error, "could not refresh displays after app view restoration");
+                }
                 self.restore_focus_after_app_view_end(grants);
                 self.prune_app_window_streams(&mut video);
                 selection.retain(|&id| self.displays.get(id).is_some());
@@ -1233,7 +1237,7 @@ impl HostSession {
                     }
                     self.select_app_view_video(&selection, &mut video).await?;
                 }
-                tracing::info!(reason = ?end.reason, status = ?end.status, "app view ended");
+                tracing::info!(app_view_id = target, reason = ?end.reason, status = ?end.status, "app view ended");
                 self.send_app_view_result(
                     id,
                     Some(target),

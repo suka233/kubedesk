@@ -13,7 +13,7 @@ import zlib
 from pixels import check_frame, latency_quality
 from runner import (
     AppProcess, Host, ProductionGuard, check_input, check_multi_app, check_seamless, check_single_frame,
-    controller_command, popup_timings,
+    controller_command, popup_timings, startup_numbers,
 )
 
 
@@ -87,6 +87,27 @@ class RunnerTests(unittest.TestCase):
             file.write(f"{recent}Z INFO kd_session::runtime::host: host session transport peer=p1 local_addr=None\n")
         with self.assertRaisesRegex(RuntimeError, "1 remote session"):
             ProductionGuard([log]).check()
+
+    def test_recent_transport_without_a_matching_start_also_blocks_launch(self):
+        log = self.output / "host.log"
+        now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+        log.write_text(
+            f"{now}Z INFO kd_core::host: local host prepared\n"
+            f"{now}Z INFO kd_session::runtime::host: host session transport\n"
+        )
+        with self.assertRaisesRegex(RuntimeError, "last 30 seconds"):
+            ProductionGuard([log]).check()
+
+    def test_startup_percentiles_use_every_sample(self):
+        records = [
+            {"attempt": index, "first_ms": 150 * index, "marker_percent": 88}
+            for index in range(1, 21)
+        ]
+        stats = startup_numbers(records, 20)
+        self.assertEqual(stats["p50_ms"], 1500)
+        self.assertEqual(stats["p95_ms"], 2850)
+        with self.assertRaisesRegex(ValueError, "Expected 20 ordered startup samples"):
+            startup_numbers(records[1:], 20)
 
     def test_unreadable_and_empty_logs_cannot_establish_idle(self):
         log = self.output / "host.log"

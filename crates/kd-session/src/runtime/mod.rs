@@ -69,6 +69,8 @@ mod recording;
 mod secure;
 mod video_timing;
 mod viewer;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod window_pixel_trace;
 mod windows_sessions;
 #[cfg(feature = "recording")]
 pub use recording::RecordingFile;

@@ -586,8 +586,16 @@ define_class!(
                     SCStreamErrorCode(error.code()),
                     SCStreamErrorCode::UserStopped | SCStreamErrorCode::UserDeclined
                 );
-            if self.mark_stopped(user_stopped.then_some(CaptureError::PermissionDenied)) {
-                tracing::error!(%error, "screen capture stopped");
+            let failure = if user_stopped {
+                Some(CaptureError::PermissionDenied)
+            } else {
+                self.ivars()
+                    .app_window
+                    .as_ref()
+                    .map(|_| CaptureError::Platform(error.to_string()))
+            };
+            if self.mark_stopped(failure) {
+                tracing::error!(code = error.code(), %error, "screen capture stopped");
             }
         }
     }
@@ -697,7 +705,6 @@ pub(super) struct MacCapturer {
     session: Option<Session>,
     window_worker: Option<app_window::Worker>,
     app_view_content_ready: Option<Instant>,
-    app_view_requested: Option<Instant>,
 }
 
 fn matches_window(item: &SCWindow, target: WindowTarget) -> bool {
@@ -715,14 +722,6 @@ fn application_pid(app: &SCRunningApplication) -> u32 {
     // SAFETY: processID is the pid_t property of a retained SCRunningApplication.
     let pid: i32 = unsafe { msg_send![app, processID] };
     pid as u32
-}
-
-fn select_application<T>(
-    apps: impl IntoIterator<Item = T>,
-    pid: u32,
-    process_id: impl Fn(&T) -> u32,
-) -> Option<T> {
-    apps.into_iter().find(|app| process_id(app) == pid)
 }
 
 pub(super) fn visible_windows() -> Result<Vec<WindowTarget>> {
@@ -754,12 +753,7 @@ impl Capturer for MacCapturer {
     }
 
     fn app_view_capture_factory(&self) -> Option<crate::DisplayCaptureFactory> {
-        Some(Box::new(|| {
-            Box::new(Self {
-                app_view_requested: Some(Instant::now()),
-                ..Self::default()
-            })
-        }))
+        self.display_capture_factory()
     }
 
     fn app_view_content_ready(&self) -> Option<Instant> {
@@ -962,40 +956,49 @@ impl Capturer for MacCapturer {
         if permission_status() != PermissionStatus::Granted {
             return Err(CaptureError::PermissionDenied);
         }
-        let observed = self.app_view_requested.unwrap_or_else(Instant::now);
-        let filter =
-            shareable_content::app_view(app_window::START_CONTENT_WAIT, observed, |content| {
-                // SAFETY: All objects originate from the current retained ScreenCaptureKit snapshot.
-                let (display, app, windows) = unsafe {
-                    let display = content
-                        .displays()
-                        .into_iter()
-                        .find(|item| item.displayID() == display_id)
-                        .ok_or_else(|| CaptureError::DisplayNotFound(display_id.to_string()))?;
-                    let app =
-                        select_application(content.applications(), pid, |app| application_pid(app))
-                            .ok_or(CaptureError::WindowNotFound)?;
-                    (display, app, content.windows())
-                };
-                Ok(annotation_filter::registry().application_filter(
+        let info = display_info(display_id)?;
+        if !virtual_display::is_app_view_display(display_id) {
+            // Application capture on an ordinary display retains the inclusion filter.
+            let content = shareable_content()?;
+            // SAFETY: The filter retains the objects from this ScreenCaptureKit snapshot.
+            let filter = unsafe {
+                let display = content
+                    .displays()
+                    .into_iter()
+                    .find(|display| display.displayID() == display_id)
+                    .ok_or_else(|| CaptureError::DisplayNotFound(display_id.to_string()))?;
+                let app = content
+                    .applications()
+                    .into_iter()
+                    .find(|app| application_pid(app) == pid)
+                    .ok_or(CaptureError::WindowNotFound)?;
+                annotation_filter::registry().application_filter(
                     &display,
                     app,
                     pid,
-                    &windows,
+                    &content.windows(),
                     &[],
-                ))
-            })?;
-        let content_ready = Instant::now();
-        let info = display_info(display_id)?;
-        let frames = self.start_filter(
-            &filter,
-            info.width as usize,
-            info.height as usize,
+                )
+            };
+            let content_ready = Instant::now();
+            let frames = self.start_filter(
+                &filter,
+                info.width as usize,
+                info.height as usize,
+                options,
+                false,
+            )?;
+            self.app_view_content_ready = Some(content_ready);
+            return Ok(frames);
+        }
+        self.start_app_view_region(
+            app_window::Region::Application {
+                display: display_id,
+                pid,
+                pixels: (info.width, info.height),
+            },
             options,
-            false,
-        )?;
-        self.app_view_content_ready = Some(content_ready);
-        Ok(frames)
+        )
     }
 
     fn start_app_window(
@@ -1004,12 +1007,10 @@ impl Capturer for MacCapturer {
         options: CaptureOptions,
     ) -> Result<FrameReceiver> {
         self.stop()?;
-        let observed = self.app_view_requested.unwrap_or_else(Instant::now);
-        let (worker, frames, content_ready) =
-            app_window::Worker::start(region.clone(), options, observed)?;
-        self.window_worker = Some(worker);
-        self.app_view_content_ready = Some(content_ready);
-        Ok(frames)
+        if region.windows.is_empty() {
+            return Err(CaptureError::WindowNotFound);
+        }
+        self.start_app_view_region(app_window::Region::Window(region.clone()), options)
     }
 
     fn update_app_window(&mut self, region: &AppWindowCapture) -> Result<()> {
@@ -1090,9 +1091,7 @@ impl Capturer for MacCapturer {
     }
 
     fn stop(&mut self) -> Result<()> {
-        if self.app_view_content_ready.take().is_some() && self.app_view_requested.is_some() {
-            self.app_view_requested = Some(Instant::now());
-        }
+        self.app_view_content_ready = None;
         if let Some(worker) = self.window_worker.take() {
             worker.stop()?;
         }
@@ -1104,6 +1103,18 @@ impl Capturer for MacCapturer {
 }
 
 impl MacCapturer {
+    fn start_app_view_region(
+        &mut self,
+        region: app_window::Region,
+        options: CaptureOptions,
+    ) -> Result<FrameReceiver> {
+        let (worker, frames, content_ready) =
+            app_window::Worker::start(region, options, Instant::now())?;
+        self.window_worker = Some(worker);
+        self.app_view_content_ready = Some(content_ready);
+        Ok(frames)
+    }
+
     fn start_filter(
         &mut self,
         filter: &SCContentFilter,
@@ -1664,13 +1675,6 @@ mod tests {
             ["1", "3", "4"]
         );
         assert!(observer[2].is_virtual && observer[2].is_primary);
-    }
-
-    #[test]
-    fn application_selection_uses_pid_even_for_identical_app_names() {
-        let apps = [(17, "Browser"), (42, "Browser")];
-        assert_eq!(select_application(apps, 42, |app| app.0), Some(apps[1]));
-        assert_eq!(select_application(apps, 1, |app| app.0), None);
     }
 
     #[test]

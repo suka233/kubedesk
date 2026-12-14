@@ -1,10 +1,10 @@
 use super::*;
 use crate::popup_trace;
-use objc2_core_foundation::{CFArray, CFBoolean};
-use std::{sync::atomic::AtomicBool, thread};
+use objc2_core_foundation::CFArray;
+use std::{collections::BTreeSet, sync::atomic::AtomicBool, thread};
 
 const UPDATE_WAIT: Duration = Duration::from_millis(1500);
-pub(super) const START_CONTENT_WAIT: Duration = Duration::from_secs(3);
+const START_CONTENT_WAIT: Duration = Duration::from_secs(3);
 const UPDATE_CONTENT_WAIT: Duration = Duration::from_secs(2);
 const RETRY_WAIT: Duration = Duration::from_millis(100);
 const STOP_CHECK: Duration = Duration::from_millis(25);
@@ -20,14 +20,74 @@ fn display_clock() -> u64 {
 
 #[derive(Clone)]
 struct Update {
-    region: Arc<AppWindowCapture>,
+    region: Arc<Region>,
     observed: Instant,
     generation: u64,
+    refresh_filter: bool,
+}
+
+#[derive(Clone)]
+pub(super) enum Region {
+    Application {
+        display: u32,
+        pid: u32,
+        pixels: (u32, u32),
+    },
+    Window(AppWindowCapture),
+}
+
+impl Region {
+    fn display(&self) -> u32 {
+        match self {
+            Self::Application { display, .. } => *display,
+            Self::Window(region) => region.display,
+        }
+    }
+
+    fn pid(&self) -> u32 {
+        match self {
+            Self::Application { pid, .. } => *pid,
+            Self::Window(region) => region.windows[0].owner_pid,
+        }
+    }
+
+    fn pixels(&self) -> (u32, u32) {
+        match self {
+            Self::Application { pixels, .. } => *pixels,
+            Self::Window(region) => region.pixels,
+        }
+    }
+
+    fn window_id(&self) -> Option<u64> {
+        match self {
+            Self::Application { .. } => None,
+            Self::Window(region) => Some(region.windows[0].id),
+        }
+    }
+
+    fn excludes(&self, id: u64, pid: Option<u32>) -> bool {
+        pid != Some(self.pid()) || self.excluded_windows().contains(&id)
+    }
+
+    fn excluded_windows(&self) -> &[u64] {
+        match self {
+            Self::Application { .. } => &[],
+            Self::Window(region) => &region.excluded_windows,
+        }
+    }
+
+    fn same_crop(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Window(a), Self::Window(b)) => same_crop(a, b),
+            _ => self.pixels() == next.pixels(),
+        }
+    }
 }
 
 struct Applied {
     update: Update,
     after: u64,
+    covered: Arc<BTreeSet<(u64, u32)>>,
 }
 
 #[derive(Default)]
@@ -36,39 +96,63 @@ pub(super) struct Regions {
     requested: u64,
     applied: Option<Applied>,
     ambiguous_crop: bool,
+    changing_filter: bool,
+    wake: Option<mpsc::SyncSender<()>>,
     traced_popup: bool,
 }
 
 impl Regions {
     fn request(&mut self, region: AppWindowCapture) {
         self.requested += 1;
+        let refresh_filter = self
+            .pending
+            .as_ref()
+            .is_some_and(|update| update.refresh_filter);
         self.pending = Some(Update {
-            region: Arc::new(region),
+            region: Arc::new(Region::Window(region)),
             observed: Instant::now(),
             generation: self.requested,
+            refresh_filter,
         });
     }
 
-    fn begin_crop(&mut self, region: &AppWindowCapture) {
+    fn refresh_filter(&mut self, update: &Update) {
+        if self.pending.is_none() {
+            self.requested += 1;
+            self.pending = Some(Update {
+                generation: self.requested,
+                ..update.clone()
+            });
+        }
+        let pending = self.pending.as_mut().expect("pending app view filter");
+        pending.refresh_filter = true;
+        if let Some(wake) = &self.wake {
+            let _ = wake.try_send(());
+        }
+    }
+
+    fn begin_crop(&mut self, region: &Region) {
         // A moved crop of the same size is indistinguishable until its callback.
         self.ambiguous_crop = self
             .applied
             .as_ref()
-            .is_some_and(|applied| applied.update.region.pixels == region.pixels);
+            .is_some_and(|applied| applied.update.region.pixels() == region.pixels());
     }
 
-    fn confirm(&mut self, update: &Update, after: Option<u64>) {
+    fn confirm(&mut self, update: &Update, after: Option<u64>, covered: Arc<BTreeSet<(u64, u32)>>) {
         let previous = self.applied.as_ref().map_or(0, |applied| applied.after);
         self.applied = Some(Applied {
             update: update.clone(),
             after: after.unwrap_or(previous),
+            covered,
         });
     }
 
-    fn for_sample(&self, display_time: u64) -> Option<&Update> {
+    fn for_sample(&self, display_time: u64) -> Option<&Applied> {
         let applied = self.applied.as_ref()?;
         // ScreenCaptureKit can deliver queued samples after the configuration callback.
-        (!self.ambiguous_crop && display_time > applied.after).then_some(&applied.update)
+        (!self.ambiguous_crop && !self.changing_filter && display_time > applied.after)
+            .then_some(applied)
     }
 }
 
@@ -81,14 +165,17 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn start(
-        region: AppWindowCapture,
+        region: Region,
         options: CaptureOptions,
         observed: Instant,
     ) -> Result<(Self, FrameReceiver, Instant)> {
         let (sender, frames) = frame_channel();
         let (wake, updates) = mpsc::sync_channel(1);
         let (ready, started) = mpsc::sync_channel(1);
-        let regions = Arc::new(Mutex::new(Regions::default()));
+        let regions = Arc::new(Mutex::new(Regions {
+            wake: Some(wake.clone()),
+            ..Regions::default()
+        }));
         let shared = regions.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = stopping.clone();
@@ -100,6 +187,7 @@ impl Worker {
                     region: Arc::new(region),
                     observed,
                     generation: 0,
+                    refresh_filter: false,
                 };
                 let started = with_platform_context(|| {
                     capturer.start_window_region(&initial, options, sender, shared.clone())
@@ -110,7 +198,7 @@ impl Worker {
                     return Ok(());
                 }
                 let mut update = None;
-                loop {
+                while !stopped.load(Ordering::Acquire) {
                     let signal = if update.is_some() {
                         updates.recv_timeout(RETRY_WAIT)
                     } else {
@@ -118,15 +206,20 @@ impl Worker {
                             .recv()
                             .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                     };
-                    if signal == Err(mpsc::RecvTimeoutError::Disconnected) {
+                    if signal == Err(mpsc::RecvTimeoutError::Disconnected)
+                        || stopped.load(Ordering::Acquire)
+                    {
                         break;
                     }
-                    if let Some(next) = shared
+                    if let Some(mut next) = shared
                         .lock()
                         .expect("window capture regions")
                         .pending
                         .take()
                     {
+                        next.refresh_filter |= update
+                            .as_ref()
+                            .is_some_and(|prior: &Update| prior.refresh_filter);
                         update = Some(next);
                     }
                     if let Some(next) = update.take()
@@ -142,7 +235,7 @@ impl Worker {
                         {
                             break;
                         }
-                        let window_id = next.region.windows.first().map(|window| window.id);
+                        let window_id = next.region.window_id();
                         tracing::trace!(%error, ?window_id,
                             "retrying app view window capture update");
                         update = Some(next);
@@ -176,7 +269,9 @@ impl Worker {
 
     fn finish(&mut self) -> Result<()> {
         self.stopping.store(true, Ordering::Release);
-        self.wake.take();
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.try_send(());
+        }
         self.thread.take().map_or(Ok(()), |thread| {
             thread
                 .join()
@@ -198,8 +293,10 @@ impl Drop for Worker {
 }
 
 pub(super) struct Capture {
-    region: AppWindowCapture,
+    region: Arc<Region>,
     options: CaptureOptions,
+    stage: Arc<shareable_content::Stage>,
+    covered: Arc<BTreeSet<(u64, u32)>>,
 }
 
 fn same_crop(a: &AppWindowCapture, b: &AppWindowCapture) -> bool {
@@ -214,63 +311,79 @@ fn aligned(
     pixels == region.pixels && live(region).is_some_and(|live| same_crop(region, &live))
 }
 
-fn live_crop(region: &AppWindowCapture) -> Option<AppWindowCapture> {
-    let stage = CGDisplayBounds(region.display);
-    let mode = virtual_display::owned_mode(region.display, stage)?.ok()?;
-    let mut ids: Vec<_> = region
+struct StageScene {
+    bounds: CGRect,
+    windows: Vec<(WindowTarget, CGRect)>,
+}
+
+impl StageScene {
+    fn read(display: u32) -> Result<Self> {
+        let bounds = CGDisplayBounds(display);
+        // Keep desktop elements in the inventory. They can sit on either side of an app window.
+        let windows =
+            CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID)
+                .ok_or_else(|| {
+                    CaptureError::Platform("Core Graphics window server unavailable".into())
+                })?;
+        // SAFETY: Quartz returns a dictionary for each on-screen window.
+        let windows: &CFArray<CFDictionary<CFString, CFType>> = unsafe { windows.cast_unchecked() };
+        let windows = windows
+            .iter()
+            .filter_map(|window| {
+                let number = |key| window.get(key)?.downcast::<CFNumber>().ok();
+                // SAFETY: The dictionary keys are static Core Graphics strings.
+                unsafe {
+                    let dictionary = window
+                        .get(kCGWindowBounds)?
+                        .downcast::<CFDictionary>()
+                        .ok()?;
+                    let mut window_bounds = CGRect::default();
+                    if !CGRectMakeWithDictionaryRepresentation(
+                        Some(&dictionary),
+                        &mut window_bounds,
+                    ) || !CGRectIntersectsRect(bounds, window_bounds)
+                        || number(kCGWindowAlpha).and_then(|alpha| alpha.as_f64()) == Some(0.0)
+                    {
+                        return None;
+                    }
+                    let target = WindowTarget {
+                        id: u64::try_from(number(kCGWindowNumber)?.as_i64()?).ok()?,
+                        owner_pid: u32::try_from(number(kCGWindowOwnerPID)?.as_i64()?).ok()?,
+                    };
+                    Some((target, window_bounds))
+                }
+            })
+            .collect();
+        Ok(Self { bounds, windows })
+    }
+}
+
+pub(super) fn visible_window_keys(display: u32) -> Result<BTreeSet<(u64, u32)>> {
+    Ok(StageScene::read(display)?
+        .windows
+        .into_iter()
+        .map(|(window, _)| (window.id, window.owner_pid))
+        .collect())
+}
+
+fn live_crop(region: &AppWindowCapture, scene: &StageScene) -> Option<AppWindowCapture> {
+    let mode = virtual_display::owned_mode(region.display, scene.bounds)?.ok()?;
+    // Quartz lists front to back. The crop must keep the root first.
+    let windows = region
         .windows
         .iter()
-        .map(|window| window.id as usize as *const std::ffi::c_void)
-        .collect();
-    // SAFETY: Quartz takes CGWindowIDs stored as pointer-sized values, with no CF callbacks.
-    // The returned array contains dictionaries for the requested windows.
-    let descriptions: CFRetained<CFArray<CFDictionary<CFString, CFType>>> = unsafe {
-        let ids = CFArray::new(None, ids.as_mut_ptr(), ids.len() as isize, std::ptr::null())?;
-        CGWindowListCreateDescriptionFromArray(Some(&ids))?
-            .cast_unchecked()
-            .into()
-    };
-    let windows: Vec<_> = descriptions
-        .iter()
-        .filter_map(|window| {
-            let number = |key| window.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
-            // SAFETY: These dictionary keys are process-lifetime Quartz constants.
-            let (target, bounds) = unsafe {
-                if !window
-                    .get(kCGWindowIsOnscreen)?
-                    .downcast::<CFBoolean>()
-                    .ok()?
-                    .value()
-                {
-                    return None;
-                }
-                let target = WindowTarget {
-                    id: u64::try_from(number(kCGWindowNumber)?).ok()?,
-                    owner_pid: u32::try_from(number(kCGWindowOwnerPID)?).ok()?,
-                };
-                let dictionary = window
-                    .get(kCGWindowBounds)?
-                    .downcast::<CFDictionary>()
-                    .ok()?;
-                let mut bounds = CGRect::default();
-                if !CGRectMakeWithDictionaryRepresentation(Some(&dictionary), &mut bounds) {
-                    return None;
-                }
-                (target, bounds)
-            };
-            region.windows.contains(&target).then_some((
+        .map(|&target| {
+            let (_, bounds) = scene.windows.iter().find(|(window, _)| *window == target)?;
+            Some((
                 target,
                 LogicalPoint {
-                    x: bounds.origin.x - stage.origin.x,
-                    y: bounds.origin.y - stage.origin.y,
+                    x: bounds.origin.x - scene.bounds.origin.x,
+                    y: bounds.origin.y - scene.bounds.origin.y,
                 },
                 (bounds.size.width, bounds.size.height),
             ))
         })
-        .collect();
-    if windows.len() != region.windows.len() {
-        return None;
-    }
+        .collect::<Option<Vec<_>>>()?;
     AppWindowCapture::crop(
         region.display,
         mode.pixels,
@@ -291,36 +404,71 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     let Some(display_time) = display_time(sample) else {
         return;
     };
-    tracing::trace!(display_time, status = ?attachments(sample).as_deref().and_then(frame_status),
-        "received app view window sample");
-    let (update, trace_popup) = {
+    if attachments(sample).as_deref().and_then(frame_status) != Some(SCFrameStatus::Complete.0) {
+        return;
+    }
+    let (update, covered, trace_popup) = {
         let regions = regions.lock().expect("window capture regions");
-        let Some(update) = regions.for_sample(display_time).cloned() else {
+        let Some(applied) = regions.for_sample(display_time) else {
             return;
         };
-        (update, !regions.traced_popup && popup_trace::enabled())
+        (
+            applied.update.clone(),
+            applied.covered.clone(),
+            !regions.traced_popup && popup_trace::enabled(),
+        )
     };
+    let Ok(scene) = StageScene::read(update.region.display()) else {
+        return;
+    };
+    if scene.windows.iter().any(|(window, _)| {
+        update.region.excludes(window.id, Some(window.owner_pid))
+            && !covered.contains(&(window.id, window.owner_pid))
+    }) {
+        let mut regions = regions.lock().expect("window capture regions");
+        if regions
+            .for_sample(display_time)
+            .is_some_and(|current| current.update.generation == update.generation)
+        {
+            regions.refresh_filter(&update);
+        }
+        return;
+    }
     let mut frame = match copy_frame(sample, output.ivars().format) {
         Ok(Some(frame)) => frame,
         Ok(None) => return,
         Err(error) => {
             tracing::error!(%error, "screen frame processing failed");
-            output.close(None);
+            output.close(Some(error));
             return;
         }
     };
-    if trace_popup && popup_trace::in_capture(&frame) {
+    if trace_popup
+        && let Some(window_id) = update.region.window_id()
+        && popup_trace::in_capture(&frame)
+    {
         regions.lock().expect("window capture regions").traced_popup = true;
         tracing::info!(
-            window_id = update.region.windows[0].id,
+            window_id,
             sample_us = popup_trace::uptime_us(frame.timestamp),
             "app view popup capture sample"
         );
     }
     // Geometry can change before the AX notification or the next inventory poll.
-    if !aligned(&update.region, (frame.width, frame.height), live_crop) {
+    let pixels = (frame.width, frame.height);
+    let ready = match &*update.region {
+        Region::Window(region) => aligned(region, pixels, |region| live_crop(region, &scene)),
+        Region::Application { pid, .. } => {
+            pixels == update.region.pixels()
+                && scene
+                    .windows
+                    .iter()
+                    .any(|(window, _)| window.owner_pid == *pid)
+        }
+    };
+    if !ready {
         tracing::trace!(
-            window_id = update.region.windows[0].id,
+            window_id = ?update.region.window_id(),
             generation = update.generation,
             "dropped misaligned app view frame"
         );
@@ -329,12 +477,12 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     let regions = regions.lock().expect("window capture regions");
     if regions
         .for_sample(display_time)
-        .is_some_and(|current| current.generation == update.generation)
+        .is_some_and(|current| current.update.generation == update.generation)
     {
         // An intervening sample may have been discarded. Its damage can't be used as our baseline.
         frame.dirty_rects = None;
         tracing::trace!(
-            window_id = update.region.windows[0].id,
+            window_id = ?update.region.window_id(),
             display_time,
             "published app view window sample"
         );
@@ -342,55 +490,65 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     }
 }
 
+struct StageFilter {
+    native: Retained<SCContentFilter>,
+    covered: Arc<BTreeSet<(u64, u32)>>,
+}
+
 fn filter_from_content(
-    content: &SCShareableContent,
-    region: &AppWindowCapture,
-) -> Result<Retained<SCContentFilter>> {
+    snapshot: &shareable_content::StageSnapshot,
+    region: &Region,
+) -> Result<StageFilter> {
     // SAFETY: The display and windows are retained ScreenCaptureKit objects.
     unsafe {
-        let display = content
+        let display = snapshot
+            .content()
             .displays()
             .into_iter()
-            .find(|d| d.displayID() == region.display)
-            .ok_or_else(|| CaptureError::DisplayNotFound(region.display.to_string()))?;
-        let root = region.windows[0];
-        let windows = content.windows();
-        if annotation_filter::is_excluded(root.id)
-            || !windows.iter().any(|window| matches_window(&window, root))
-            || region.excluded_windows.iter().any(|&id| {
-                !windows
-                    .iter()
-                    .any(|window| matches_window(&window, WindowTarget { id, ..root }))
+            .find(|d| d.displayID() == region.display())
+            .ok_or_else(|| CaptureError::DisplayNotFound(region.display().to_string()))?;
+        let windows = snapshot.content().windows();
+        let mut covered = snapshot.observed_windows.as_ref().clone();
+        let excluded: Vec<_> = windows
+            .iter()
+            .filter(|window| {
+                let id = u64::from(window.windowID());
+                let pid = window.owningApplication().as_deref().map(application_pid);
+                let excluded = region.excludes(id, pid);
+                if excluded {
+                    covered.insert((id, pid.unwrap_or(0)));
+                }
+                excluded
             })
-        {
-            return Err(CaptureError::WindowNotFound);
-        }
-        let app = content
-            .applications()
-            .into_iter()
-            .find(|app| application_pid(app) == root.owner_pid)
-            .ok_or(CaptureError::WindowNotFound)?;
-        Ok(annotation_filter::registry().application_filter(
+            .collect();
+        // Display inclusion filters can return complete, empty surfaces on a secondary
+        // virtual screen. Capture the composited stage with the other windows removed.
+        let native = SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::alloc(),
             &display,
-            app,
-            root.owner_pid,
-            &windows,
-            &region.excluded_windows,
-        ))
+            &NSArray::from_retained_slice(&excluded),
+        );
+        if objc2::available!(macos = 14.2) {
+            native.setIncludeMenuBar(false);
+        }
+        Ok(StageFilter {
+            native,
+            covered: Arc::new(covered),
+        })
     }
 }
 
-fn configuration(
-    region: &AppWindowCapture,
-    options: CaptureOptions,
-) -> Retained<SCStreamConfiguration> {
-    let config = stream_configuration(region.pixels.0 as usize, region.pixels.1 as usize, options);
-    // SAFETY: The source rectangle is bounded by the virtual display in logical points.
+fn configuration(region: &Region, options: CaptureOptions) -> Retained<SCStreamConfiguration> {
+    let pixels = region.pixels();
+    let config = stream_configuration(pixels.0 as usize, pixels.1 as usize, options);
+    // SAFETY: Any source rectangle is bounded by the virtual display in logical points.
     unsafe {
-        config.setSourceRect(CGRect::new(
-            CGPoint::new(region.origin.x, region.origin.y),
-            CGSize::new(region.size.0, region.size.1),
-        ));
+        if let Region::Window(region) = region {
+            config.setSourceRect(CGRect::new(
+                CGPoint::new(region.origin.x, region.origin.y),
+                CGSize::new(region.size.0, region.size.1),
+            ));
+        }
         if objc2::available!(macos = 14.0) {
             config.setIgnoreShadowsDisplay(true);
             config.setCaptureResolution(SCCaptureResolutionType::Best);
@@ -428,7 +586,7 @@ fn await_update(
 }
 
 fn update(
-    window_id: u64,
+    window_id: Option<u64>,
     operation: &'static str,
     is_open: impl Fn() -> bool,
     submit: impl FnOnce(&block2::Block<dyn Fn(*mut NSError)>),
@@ -445,7 +603,7 @@ fn update(
     // serialize updates while the stream keeps delivering samples.
     await_update(receiver, UPDATE_WAIT, is_open, || {
         tracing::warn!(
-            window_id,
+            ?window_id,
             operation,
             "app view window capture update still pending"
         );
@@ -465,28 +623,27 @@ impl MacCapturer {
         if permission_status() != PermissionStatus::Granted {
             return Err(CaptureError::PermissionDenied);
         }
-        if region.windows.is_empty() || !virtual_display::is_app_view_display(region.display) {
-            return Err(CaptureError::WindowNotFound);
-        }
-        let filter =
-            shareable_content::app_view(START_CONTENT_WAIT, initial.observed, |content| {
-                filter_from_content(content, region)
-            })?;
+        let stage = virtual_display::app_capture(region.display())?;
+        let (snapshot, _) = stage.read(START_CONTENT_WAIT, None)?;
+        let filter = filter_from_content(&snapshot, region)?;
         let content_ready = Instant::now();
         let config = configuration(region, options);
         // No frames can use an older configuration on this new stream.
-        regions
-            .lock()
-            .expect("window capture regions")
-            .confirm(initial, Some(display_clock()));
+        regions.lock().expect("window capture regions").confirm(
+            initial,
+            Some(display_clock()),
+            filter.covered.clone(),
+        );
         self.start_stream(
-            &filter,
+            &filter.native,
             &config,
             Output::new(sender, options.preferred_format, None, Some(regions), None),
         )?;
         self.session.as_mut().expect("started capture").app_window = Some(Capture {
-            region: region.as_ref().clone(),
+            region: region.clone(),
             options,
+            stage,
+            covered: filter.covered,
         });
         Ok(content_ready)
     }
@@ -504,14 +661,42 @@ impl MacCapturer {
             .app_window
             .as_mut()
             .ok_or(CaptureError::WindowNotFound)?;
-        if capture.region.display != region.display
-            || capture.region.windows.first() != region.windows.first()
+        if capture.region.display() != region.display()
+            || capture.region.window_id() != region.window_id()
+            || capture.region.pid() != region.pid()
         {
             return Err(CaptureError::WindowNotFound);
         }
-        let window_id = region.windows[0].id;
+        let window_id = region.window_id();
         let is_open = || !stopping.load(Ordering::Acquire) && session.output.is_open();
-        if !same_crop(&capture.region, region) {
+        let mut applied_at = None;
+        if capture.region.excluded_windows() != region.excluded_windows() || next.refresh_filter {
+            let (snapshot, requested) = capture.stage.read(UPDATE_CONTENT_WAIT, None)?;
+            let mut filter = filter_from_content(&snapshot, region)?;
+            if next.refresh_filter
+                && visible_window_keys(region.display())?
+                    .iter()
+                    .any(|&(id, pid)| {
+                        region.excludes(id, Some(pid)) && !filter.covered.contains(&(id, pid))
+                    })
+            {
+                // Every stream missing windows in this snapshot can use the same refresh.
+                let (snapshot, _) = capture.stage.read(UPDATE_CONTENT_WAIT, Some(requested))?;
+                filter = filter_from_content(&snapshot, region)?;
+            }
+            regions
+                .lock()
+                .expect("window capture regions")
+                .changing_filter = true;
+            // SAFETY: ScreenCaptureKit copies the completion block and retains the filter.
+            applied_at = Some(update(window_id, "filter", is_open, |callback| unsafe {
+                session
+                    .stream
+                    .updateContentFilter_completionHandler(&filter.native, Some(callback))
+            })?);
+            capture.covered = filter.covered;
+        }
+        if !capture.region.same_crop(region) {
             let config = configuration(region, capture.options);
             regions
                 .lock()
@@ -523,54 +708,22 @@ impl MacCapturer {
                     .stream
                     .updateConfiguration_completionHandler(&config, Some(callback))
             });
-            let mut regions = regions.lock().expect("window capture regions");
-            regions.ambiguous_crop = false;
-            let completed = completed?;
-            regions.confirm(next, Some(completed));
-            drop(regions);
-            capture.region.origin = region.origin;
-            capture.region.size = region.size;
-            capture.region.pixels = region.pixels;
+            applied_at = Some(completed?);
             tracing::debug!(
-                window_id,
+                ?window_id,
                 generation = next.generation,
-                origin = ?region.origin,
-                size = ?region.size,
+                pixels = ?region.pixels(),
                 elapsed_ms = observed.elapsed().as_secs_f64() * 1000.0,
                 "app view window capture crop applied"
             );
-        } else {
-            regions
-                .lock()
-                .expect("window capture regions")
-                .confirm(next, None);
         }
-        capture.region.windows.clone_from(&region.windows);
-        if !filter_changed(&capture.region, region) {
-            return Ok(());
-        }
-
-        // Popup windows are already included by the process filter. Only a
-        // change to the other top-level windows requires a new exception list.
-        let filter = shareable_content::app_view(UPDATE_CONTENT_WAIT, observed, |content| {
-            filter_from_content(content, region)
-        })?;
-        // SAFETY: ScreenCaptureKit copies the completion block and retains the filter.
-        update(window_id, "filter", is_open, |callback| unsafe {
-            session
-                .stream
-                .updateContentFilter_completionHandler(&filter, Some(callback))
-        })?;
-        capture
-            .region
-            .excluded_windows
-            .clone_from(&region.excluded_windows);
+        let mut regions = regions.lock().expect("window capture regions");
+        regions.ambiguous_crop = false;
+        regions.changing_filter = false;
+        regions.confirm(next, applied_at, capture.covered.clone());
+        capture.region = region.clone();
         Ok(())
     }
-}
-
-fn filter_changed(before: &AppWindowCapture, after: &AppWindowCapture) -> bool {
-    before.excluded_windows != after.excluded_windows
 }
 
 #[cfg(test)]
@@ -600,7 +753,7 @@ mod tests {
         let original = region_at(0.0, 30.0);
         regions.request(original.clone());
         let first = regions.pending.take().unwrap();
-        regions.confirm(&first, Some(10));
+        regions.confirm(&first, Some(10), Arc::default());
         assert!(regions.for_sample(11).is_some());
 
         regions.request(region_at(70.0, 92.0));
@@ -611,19 +764,23 @@ mod tests {
         regions.request(original);
         let restored = regions.pending.take().unwrap();
         regions.ambiguous_crop = false;
-        regions.confirm(&moved, Some(20));
+        regions.confirm(&moved, Some(20), Arc::default());
         assert!(regions.for_sample(20).is_none());
-        assert!(!aligned(
-            &regions.for_sample(21).unwrap().region,
-            moved.region.pixels,
-            |_| Some(restored.region.as_ref().clone())
-        ));
+        let Region::Window(moved) = &*regions.for_sample(21).unwrap().update.region else {
+            unreachable!()
+        };
+        let Region::Window(restored_window) = &*restored.region else {
+            unreachable!()
+        };
+        assert!(!aligned(moved, moved.pixels, |_| Some(
+            restored_window.clone()
+        )));
 
-        regions.confirm(&restored, Some(30));
+        regions.confirm(&restored, Some(30), Arc::default());
         assert!(regions.for_sample(29).is_none());
         assert!(regions.for_sample(30).is_none());
         assert_eq!(
-            regions.for_sample(31).unwrap().generation,
+            regions.for_sample(31).unwrap().update.generation,
             restored.generation
         );
     }
@@ -634,7 +791,7 @@ mod tests {
         let original = region_at(10.0, 30.0);
         regions.request(original.clone());
         let first = regions.pending.take().unwrap();
-        regions.confirm(&first, Some(10));
+        regions.confirm(&first, Some(10), Arc::default());
         let mut resized = original;
         resized.size.0 += 20.0;
         resized.pixels.0 += 20;
@@ -648,14 +805,20 @@ mod tests {
             Duration::ZERO,
             || true,
             || {
-                assert_eq!(regions.for_sample(20).unwrap().generation, first.generation);
+                assert_eq!(
+                    regions.for_sample(20).unwrap().update.generation,
+                    first.generation
+                );
                 completion.send(Ok(25)).unwrap();
             },
         )
         .unwrap();
-        regions.confirm(&next, Some(confirmed));
+        regions.confirm(&next, Some(confirmed), Arc::default());
         assert!(regions.for_sample(25).is_none());
-        assert_eq!(regions.for_sample(26).unwrap().generation, next.generation);
+        assert_eq!(
+            regions.for_sample(26).unwrap().update.generation,
+            next.generation
+        );
     }
 
     #[test]
@@ -668,15 +831,18 @@ mod tests {
             owner_pid: 85,
         });
         assert!(same_crop(&root, &popup));
-        assert!(!filter_changed(&root, &popup));
+        assert_eq!(root.excluded_windows, popup.excluded_windows);
 
         popup.size.1 += 20.0;
         popup.pixels.1 += 20;
         assert!(!same_crop(&root, &popup));
-        assert!(!filter_changed(&root, &popup));
+        assert_eq!(root.excluded_windows, popup.excluded_windows);
 
-        popup.excluded_windows.push(44);
-        assert!(filter_changed(&root, &popup));
+        let root = Region::Window(root);
+        assert!(root.excludes(42, Some(85)));
+        assert!(!root.excludes(43, Some(85)));
+        assert!(root.excludes(44, Some(86)));
+        assert!(root.excludes(45, None));
     }
 
     #[test]

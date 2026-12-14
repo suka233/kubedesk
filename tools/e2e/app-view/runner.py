@@ -5,6 +5,7 @@ import argparse
 import calendar
 import collections
 from contextlib import ExitStack
+from datetime import datetime
 import fcntl
 import ipaddress
 import json
@@ -32,6 +33,8 @@ LATENCY_SIZE = "1600x1000/1600x1000"
 LATENCY_MODES = ("still", "cadence", "scroll", "drag")
 MAIN_WINDOW = "TestWindows"
 CUSTOM_WINDOW = "Custom title bar"
+CHROMIUM_BINARY = "Google Chrome for Testing"
+CHROMIUM_ID = "com.google.chrome.for.testing"
 HOST_LISTEN = re.compile(r"^Hosting ID=\S+ fingerprint=\S+ listen=(\S+)$", re.MULTILINE)
 HOST_PERMISSIONS = re.compile(
     r"host permissions pid=\d+ accessibility=(true|false) screen_recording=(true|false)"
@@ -83,6 +86,7 @@ def fail_if_host_busy(paths):
         active = set()
         cli_active = collections.defaultdict(set)
         saw_startup = False
+        last_transport = 0
         rotated = path.with_name(path.name + ".1")
         for source in ([rotated] if rotated.exists() else []) + [path]:
             try:
@@ -90,6 +94,10 @@ def fail_if_host_busy(paths):
                     for line in file:
                         if line.startswith("WARN diagnostic log queue full, dropped "):
                             raise RuntimeError(f"Cannot confirm the production host is idle. Log records were lost in {source}.")
+                        if "host session transport" in line and STAMP.match(line):
+                            last_transport = max(
+                                last_transport, datetime.fromisoformat(line.split(maxsplit=1)[0]).timestamp()
+                            )
                         if match := TRACE.match(line):
                             message = match[1]
                             if message.startswith("local host prepared"):
@@ -121,6 +129,8 @@ def fail_if_host_busy(paths):
         count = len(active) + sum(map(len, cli_active.values()))
         if count:
             raise RuntimeError(f"Production host has {count} remote session(s) without an end record in {path}.")
+        if time.time() - last_transport < 30:
+            raise RuntimeError(f"Production host recorded a remote transport heartbeat in the last 30 seconds in {path}.")
         if not saw_startup:
             raise RuntimeError(f"No host startup record in {path}. Supply the active production host's complete INFO log.")
 
@@ -160,6 +170,8 @@ def application_details(app, name):
     identifier = info["CFBundleIdentifier"]
     if name == "TestWindows" and not identifier.endswith((".e2e.testwindows", ".e2e.testwindows.second")):
         raise RuntimeError("Use the fixture bundle created by make-test-windows.sh.")
+    if name == CHROMIUM_BINARY and identifier != CHROMIUM_ID:
+        raise RuntimeError("Use a Chrome for Testing bundle.")
     return path.resolve(), identifier
 
 
@@ -290,8 +302,9 @@ STABLE_HOST_DATA = Path.home() / "Library" / "Caches" / "kubedesk-e2e" / "host-d
 
 
 class Host:
-    def __init__(self, app, output, *, resume=False):
+    def __init__(self, app, output, *, resume=False, data_root=None):
         self.output = output
+        self.data_root = data_root
         self.data = output / "data"
         self.password = self.data / "password"
         self.log = output / "host.log"
@@ -300,9 +313,10 @@ class Host:
 
     def prepare(self):
         self.output.mkdir(mode=0o700, parents=True)
-        shutil.rmtree(STABLE_HOST_DATA, ignore_errors=True)
-        STABLE_HOST_DATA.mkdir(mode=0o700, parents=True)
-        self.data.symlink_to(STABLE_HOST_DATA, target_is_directory=True)
+        data_root = STABLE_HOST_DATA if self.data_root is None else self.data_root
+        shutil.rmtree(data_root, ignore_errors=True)
+        data_root.mkdir(mode=0o700, parents=True)
+        self.data.symlink_to(data_root, target_is_directory=True)
         test_id = f"app-view-{secrets.token_hex(8)}"
         with os.fdopen(os.open(self.password, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
             file.write(secrets.token_urlsafe(24) + "\n")
@@ -310,6 +324,7 @@ class Host:
         return test_id
 
     def start(self, listen, guard, *, environment=None):
+        guard.check()
         test_id = self.prepare()
         host_environment = {
             "KD_DATA_DIR": self.data, "RUST_LOG": os.environ.get("KD_E2E_HOST_LOG") or "info",
@@ -409,13 +424,17 @@ def controller_command(host, status, fixture, output, scenario, events, second=N
 def run_controller(host, status, fixture, output, guard, scenario, events, second=None):
     command, limit = controller_command(host, status, fixture, output, scenario, events, second)
     fixtures = [fixture, second] if second else [fixture]
-    guard.check()
     environment = dict(
         process_environment(), KD_DATA_DIR=str(output / "controller-data"),
         RUST_LOG=os.environ.get("KD_E2E_CONTROLLER_LOG") or "info",
     )
     if scenario == "seamless":
         environment["KD_APP_VIEW_POPUP_TRACE"] = "1"
+    launch_controller(command, limit, fixtures, output, guard, environment)
+
+
+def launch_controller(command, limit, fixtures, output, guard, environment):
+    guard.check()
     with (output / "controller.log").open("xb") as log, subprocess.Popen(
         command, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
     ) as controller:
@@ -437,6 +456,124 @@ def run_controller(host, status, fixture, output, guard, scenario, events, secon
                     controller.wait(timeout=4)
                 except subprocess.TimeoutExpired:
                     controller.kill()
+                    controller.wait()
+
+
+def startup_numbers(records, runs):
+    if [record["attempt"] for record in records] != list(range(1, runs + 1)):
+        raise ValueError(f"Expected {runs} ordered startup samples, received {len(records)}.")
+    samples = sorted(record["first_ms"] for record in records)
+    if any(not math.isfinite(value) or value <= 0 for value in samples):
+        raise ValueError("An invalid startup duration was reported.")
+    return {
+        "count": len(samples),
+        "p50_ms": samples[math.ceil(len(samples) * 0.50) - 1],
+        "p95_ms": samples[math.ceil(len(samples) * 0.95) - 1],
+        "minimum_marker_percent": min(record["marker_percent"] for record in records),
+    }
+
+
+def browser_scenario(args):
+    measuring = args.scenario == "matched-startup"
+    if args.chrome_app is None or args.controller is None:
+        raise ValueError("Pass --chrome-app and --controller for the Chromium scenario.")
+    if measuring and args.runs <= 0:
+        raise ValueError("Pass a positive --runs for matched-startup.")
+    if not measuring and (args.test_app is None or args.idle_seconds <= 0):
+        raise ValueError("Pass --test-app and a positive --idle-seconds for idle-isolation.")
+    guard = ProductionGuard(args.production_log)
+    output = args.output.resolve()
+    output.mkdir(mode=0o700, parents=True)
+    errors, cleanup = [], []
+    data_root = STABLE_HOST_DATA.with_name("matched-startup-host-data")
+    stats = {}
+    try:
+        guard.check()
+        fixture_output = output / "chromium"
+        fixture_output.mkdir()
+        browser = AppProcess(args.chrome_app.resolve(), CHROMIUM_BINARY, fixture_output)
+        host = Host(args.host_app.resolve(), output / "host", data_root=data_root)
+        data_root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with data_root.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # The host selects the running application by bundle ID. Keep a single instance.
+            existing = subprocess.run(
+                ["/usr/bin/pgrep", "-f",
+                 r"/Google Chrome for Testing\.app/Contents/MacOS/Google Chrome for Testing( |$)"],
+                stdout=subprocess.DEVNULL,
+                check=False,
+            )
+            if existing.returncode != 1:
+                raise RuntimeError("Close other Chrome for Testing instances before this scenario.")
+            try:
+                cleanup.append(host.stop)
+                status = host.start(LOOPBACK, guard, environment={"KD_APP_VIEW_PIXEL_TRACE": "1"})
+                if not (status["accessibility"] and status["screen_recording"]):
+                    raise RuntimeError("Test host lacks accessibility or screen recording permission.")
+                guard.check()
+                page = fixture_output / "color.html"
+                page.write_text('<!doctype html><title>Capture Fixture</title><body style="background:#10b8cb">')
+                cleanup.append(browser.stop)
+                browser.start([
+                    f"--user-data-dir={fixture_output / 'profile'}",
+                    "--use-mock-keychain", "--password-store=basic", "--no-first-run",
+                    "--no-default-browser-check", "--disable-background-networking",
+                    "--disable-component-update", "--window-size=900,600", page.as_uri(),
+                ])
+                pid = wait_for(browser.running_pid, 15, "Chrome for Testing did not start.", guard)
+                if measuring:
+                    target, count, fixtures, limit = pid, args.runs, [browser], 90 + args.runs * 65
+                else:
+                    fixture_output = output / "test-windows"
+                    fixture_output.mkdir()
+                    editor = AppProcess(args.test_app.resolve(), "TestWindows", fixture_output)
+                    cleanup.append(editor.stop)
+                    guard.check()
+                    events = fixture_output / "events.jsonl"
+                    editor.start(["--events", events])
+                    wait_for(
+                        lambda: any(entry["event"] == "ready" for entry in event_records(events)),
+                        15, "The editor fixture did not start.", guard,
+                    )
+                    target, count, fixtures, limit = editor.identifier, args.idle_seconds, [editor], 180 + args.idle_seconds
+                launch_controller(
+                    [args.controller.resolve(), status["listen"], host.password,
+                     output / "controller-data", args.scenario, str(target), str(count)],
+                    limit, fixtures, output, guard, process_environment(),
+                )
+            finally:
+                clean_up(cleanup, errors)
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        errors.append(str(error))
+    records = []
+    controller_log = output / "controller.log"
+    if controller_log.is_file() or not errors:
+        try:
+            log = read_if_present(controller_log)
+            if measuring:
+                records.extend(controller_records(log, "App view startup "))
+                stats = startup_numbers(records, args.runs)
+                if stats["minimum_marker_percent"] < 30:
+                    errors.append("A first decoded frame did not contain the Chromium fixture color.")
+                if stats["p50_ms"] > 1500 or stats["p95_ms"] > 3000:
+                    errors.append("Startup exceeded P50 1500 ms or P95 3000 ms.")
+            else:
+                records.extend(controller_records(log, "App view isolation "))
+                if len(records) != 1:
+                    errors.append("Missing the idle and application-exit result.")
+                else:
+                    stats = records[0]
+        except (ValueError, KeyError, TypeError) as error:
+            errors.append(str(error))
+    result = {
+        "scenario": args.scenario, "passed": not errors, "checks": stats,
+        "samples": records, "errors": errors,
+    }
+    (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    for error in errors:
+        print(f"FAIL {error}")
+    print(f"{'PASS' if not errors else 'FAIL'} {args.scenario}. Results in {output}.")
+    return int(bool(errors))
 
 
 def event_records(path):
@@ -892,13 +1029,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
-    run.add_argument("scenario", choices=["single-window", "seamless", "multi-app", "latency"])
+    run.add_argument("scenario", choices=["single-window", "seamless", "multi-app", "latency", "matched-startup", "idle-isolation"])
     run.add_argument("--host-app", type=Path, required=True)
-    run.add_argument("--test-app", type=Path, required=True)
+    run.add_argument("--test-app", type=Path)
     run.add_argument("--second-test-app", type=Path)
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--production-log", type=Path, action="append", required=True)
     run.add_argument("--latency-policy", choices=["baseline", "optimized"], default="optimized")
+    run.add_argument("--chrome-app", type=Path)
+    run.add_argument("--controller", type=Path)
+    run.add_argument("--runs", type=int, default=20)
+    run.add_argument("--idle-seconds", type=int, default=400)
     host = commands.add_parser("host")
     actions = host.add_subparsers(dest="action", required=True)
     for action in ("start", "stop", "status"):
@@ -910,6 +1051,10 @@ def main():
             step.add_argument("--production-log", type=Path, action="append", required=True)
     args = parser.parse_args()
     try:
+        if args.command == "run" and args.scenario in ("matched-startup", "idle-isolation"):
+            return browser_scenario(args)
+        if args.command == "run" and args.test_app is None:
+            parser.error("--test-app is required for this scenario")
         if args.command == "run" and args.scenario == "latency":
             return latency_scenario(args)
         return scenario(args) if args.command == "run" else host_command(args)

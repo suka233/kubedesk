@@ -315,7 +315,9 @@ impl Worker {
                 }
                 frame = incoming.recv() => {
                     let Some(frame) = frame else {
-                        return Err(incoming.terminal_error().unwrap_or(CaptureError::Timeout("receiving app view frames")));
+                        return Err(incoming.terminal_error().unwrap_or_else(|| {
+                            CaptureError::Platform("app view capture stream closed".into())
+                        }));
                     };
                     if !self.send.send(frame) {
                         return Ok(());

@@ -326,6 +326,7 @@ struct OwnedDisplay {
     hi_dpi: bool,
     log_match_capture: bool,
     releasing: bool,
+    app_capture: Option<Arc<super::shareable_content::Stage>>,
 }
 
 struct DisplayRegistration(u32);
@@ -338,6 +339,8 @@ impl DisplayRegistration {
                 hi_dpi,
                 log_match_capture: matches!(kind, Kind::Matched),
                 releasing: false,
+                app_capture: matches!(kind, Kind::AppView)
+                    .then(|| Arc::new(super::shareable_content::Stage::new(id))),
             },
         );
         Self(id)
@@ -363,6 +366,14 @@ pub(super) fn owned_mode(id: u32, bounds: CGRect) -> Option<Result<Mode>> {
         Mode::from_bounds(bounds, hi_dpi)
             .ok_or_else(|| CaptureError::DisplayNotFound(id.to_string())),
     )
+}
+
+pub(super) fn app_capture(id: u32) -> Result<Arc<super::shareable_content::Stage>> {
+    owned_displays()
+        .get(&id)
+        .filter(|display| !display.releasing)
+        .and_then(|display| display.app_capture.clone())
+        .ok_or_else(|| CaptureError::DisplayNotFound(id.to_string()))
 }
 
 pub(super) fn take_match_capture_diagnostics(id: u32) -> bool {
@@ -512,6 +523,13 @@ impl VirtualDisplay {
     /// As with matched displays, macOS can limit the usable mode range at creation.
     pub fn new_app_view(size: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
         VirtualDisplayScope::default().app_view(size, limit, hi_dpi)
+    }
+
+    /// Starts resolving capture metadata while the application windows are being placed.
+    pub fn prepare_app_view_capture(&self) {
+        if let Ok(stage) = app_capture(self.id) {
+            stage.prefetch();
+        }
     }
 
     fn create(

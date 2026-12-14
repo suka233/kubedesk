@@ -167,6 +167,30 @@ impl DecodeDevice {
             .release_completed(|(query, _)| self.graphics.query_complete(query))
     }
 
+    #[cfg(test)]
+    pub(super) fn read_shared_bgra(&self, frame: &D3dDecodedSurface) -> Result<Vec<u8>> {
+        use windows::Win32::Foundation::HANDLE;
+
+        let shared = frame
+            .shared_bgra()
+            .map_err(|reason| error("share decoded texture", reason))?;
+        let mut texture: Option<ID3D11Texture2D> = None;
+        // SAFETY: the frame owns the legacy handle while this device imports it.
+        unsafe {
+            mf(
+                "import shared decoder texture",
+                self.graphics
+                    .device
+                    .OpenSharedResource(HANDLE(shared.handle() as *mut c_void), &mut texture),
+            )?;
+        }
+        self.graphics.read_bgra(
+            &output(texture, "import shared decoder texture")?,
+            frame.width,
+            frame.height,
+        )
+    }
+
     pub(super) fn frame(
         &mut self,
         sample: IMFSample,
@@ -318,10 +342,16 @@ impl D3dDecodedSurface {
     }
 
     pub(crate) fn read_bgra(&self) -> Result<Vec<u8>> {
-        let graphics = &self.graphics;
-        let staging = graphics.texture(&D3D11_TEXTURE2D_DESC {
-            Width: self.width,
-            Height: self.height,
+        self.graphics
+            .read_bgra(&self.texture, self.width, self.height)
+    }
+}
+
+impl Graphics {
+    fn read_bgra(&self, texture: &ID3D11Texture2D, width: u32, height: u32) -> Result<Vec<u8>> {
+        let staging = self.texture(&D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -333,11 +363,11 @@ impl D3dDecodedSurface {
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             ..Default::default()
         })?;
-        let query = graphics.completion_query()?;
+        let query = self.completion_query()?;
         // SAFETY: both BGRA textures have the same size and format and are on
         // the same device. D3D11 synchronizes this immediate context.
-        unsafe { graphics.context.CopyResource(&staging, &self.texture) };
-        if !graphics.wait_for_gpu(&query)? {
+        unsafe { self.context.CopyResource(&staging, texture) };
+        if !self.wait_for_gpu(&query)? {
             return Err(Error::WorkerTimedOut {
                 operation: WAIT_OPERATION,
             });
@@ -347,8 +377,7 @@ impl D3dDecodedSurface {
         unsafe {
             mf(
                 "map decoder readback",
-                graphics
-                    .context
+                self.context
                     .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)),
             )?
         };
@@ -359,10 +388,10 @@ impl D3dDecodedSurface {
                 unsafe { self.0.Unmap(self.1, 0) };
             }
         }
-        let _mapped = Mapping(&graphics.context, &staging);
+        let _mapped = Mapping(&self.context, &staging);
         let stride = mapped.RowPitch as usize;
-        let row_bytes = self.width as usize * 4;
-        let rows = self.height as usize;
+        let row_bytes = width as usize * 4;
+        let rows = height as usize;
         if mapped.pData.is_null() || stride < row_bytes {
             return Err(Error::InvalidFrame("invalid decoder staging stride"));
         }

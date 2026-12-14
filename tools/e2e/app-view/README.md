@@ -71,6 +71,39 @@ different text to their editors, and closes the first view. It checks that the
 second window retains its stream and still accepts text. Exact editor receipts
 are recorded separately in `events.jsonl` and `events-second.jsonl`.
 
+### Chromium startup and idle isolation
+
+Set `CHROME_FOR_TESTING_APP` to the Chrome for Testing bundle. The runner opens a
+local color fixture in a disposable profile. For matching, the controller
+chooses a physical source display with no other application's visible
+top-level windows. Keep a source display available for the test.
+
+```sh
+cargo build --locked --release -p kd-core --example app_view_startup
+controller="$CARGO_TARGET_DIR/release/examples/app_view_startup"
+
+tools/e2e/app-view/run.sh matched-startup \
+  --host-app "$work/TestHost.app" --chrome-app "$CHROME_FOR_TESTING_APP" \
+  --controller "$controller" --runs 20 \
+  --output "$work/matched-startup" --production-log "$PRODUCTION_HOST_LOG"
+
+tools/e2e/app-view/run.sh idle-isolation \
+  --host-app "$work/TestHost.app" --chrome-app "$CHROME_FOR_TESTING_APP" \
+  --test-app "$work/TestWindows.app" --controller "$controller" \
+  --output "$work/idle-isolation" --production-log "$PRODUCTION_HOST_LOG"
+```
+
+`matched-startup` opens and closes Chromium on the same connection with
+matching active. It verifies the fixture color in each window's first decoded
+frame and records the elapsed time from each open request to the first decoded
+frame of the application. `result.json` contains every sample and the
+nearest-rank P50 and P95. The limits are 1500 ms and 3000 ms, respectively.
+
+`idle-isolation` leaves Chromium and the editor open for a continuous
+400 seconds without a decoded Chromium frame. It then requests Chromium quit
+and checks that the editor decodes another frame with its view still open.
+Both scenarios record numbers and keep no frame images.
+
 The first Rust build may take several minutes. Set `KD_E2E_HOST_LOG` to a Rust
 log filter for the test host. It defaults to `info`. Include INFO output for
 host startup and popup timings when adding more detailed filters.

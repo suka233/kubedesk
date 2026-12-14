@@ -28,6 +28,12 @@ mod platform;
 mod platform;
 #[cfg(kd_vpx)]
 mod vpx;
+#[cfg(all(
+    test,
+    feature = "platform",
+    any(target_os = "macos", target_os = "windows")
+))]
+mod window_decode_pattern;
 #[cfg(all(test, feature = "platform", target_os = "macos"))]
 #[path = "windows/decoder.rs"]
 mod windows_decoder;

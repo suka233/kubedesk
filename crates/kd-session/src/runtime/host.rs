@@ -1642,6 +1642,14 @@ impl HostSession {
             active.set_rate(target);
         }
         let force = active.need_keyframe;
+        #[cfg(target_os = "macos")]
+        if active.last_pts < 0
+            && active.window_video.is_some()
+            && super::window_pixel_trace::enabled()
+            && let Some(frame) = frame.local()
+        {
+            super::window_pixel_trace::encoder_input(active.id, active.codec, pts, frame);
+        }
         if let Some(references) = &mut active.latency_references
             && let Some(frame) = frame.local()
         {
@@ -3017,6 +3025,8 @@ impl HostSession {
                         if active.need_keyframe && !packet.keyframe { active.record_drop(&mut congestion); continue; }
                         let keyframe = packet.keyframe;
                         let pts = packet.pts;
+                        #[cfg(target_os = "macos")]
+                        let packet_bytes = packet.data.len();
                         let timing = output.measurement.as_mut()
                             .and_then(|measurement| measurement.finish_packet(pts, encoded.completed));
                         let video = wire::VideoFrame { display_id: active.id,
@@ -3028,6 +3038,11 @@ impl HostSession {
                         let popup = encoded.popup.filter(|_| pts == encoded.pts);
                         match output.sender.try_send_with_popup_trace(message(Payload::VideoFrame(video)), popup) {
                             Ok(()) => {
+                                #[cfg(target_os = "macos")]
+                                if output.last_pts < 0 && active.window_video.is_some() && super::window_pixel_trace::enabled() {
+                                    tracing::info!(display_id, codec = ?active.codec, pts_us = pts, width, height, keyframe, packet_bytes,
+                                        "queued first app view video packet");
+                                }
                                 output.last_pts = pts;
                                 if keyframe { active.need_keyframe = false; }
                                 if popup.is_some() && let Some(window) = &mut active.window_video {
@@ -3201,18 +3216,10 @@ impl HostSession {
                         && next_status != wire::VirtualDisplayStatus::Success {
                         removed = self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs);
                     }
-                    if let Some(target) = self.unavailable_app_display() {
-                        self.begin_app_view_end(0, target, AppViewEnd::failed(wire::AppViewStatus::CreationFailed), &mut match_video!());
-                        continue;
-                    }
                     let changed = match self.refresh_display_inventory() {
                         Ok(changed) => changed,
                         Err(error) if recovering_lock || self.read_macos_screen_lock() == Some(true) => {
                             tracing::debug!(%error, "waiting for the macOS desktop layout");
-                            continue;
-                        }
-                        Err(Error::AppView(status)) => {
-                            self.end_app_view(AppViewEnd::failed(status), match_video!());
                             continue;
                         }
                         Err(error) if self.matched_display.is_some() => {

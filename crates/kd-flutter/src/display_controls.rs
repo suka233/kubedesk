@@ -888,7 +888,8 @@ impl Output {
                     || new_match
                 {
                     tracing::info!(target: "kd_codec", event = "first_frame", %session_id,
-                        display_id, texture_id, generation, elapsed_ms = started.elapsed().as_millis(),
+                        display_id, texture_id, generation, pts_us = next.frame.pts_us,
+                        elapsed_ms = started.elapsed().as_millis(),
                         "submitted first video frame to texture");
                     emit(NativeEvent {
                         kind: "first_frame".into(),
