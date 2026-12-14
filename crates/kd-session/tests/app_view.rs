@@ -2993,6 +2993,86 @@ async fn local_recovery_completes_the_application_session() {
     .await;
 }
 
+#[tokio::test]
+async fn still_windows_survive_missing_stage_geometry_and_recovery_is_per_app() {
+    app_lab(async {
+        let lab = Lab::new();
+        let mut second_window = window_at(42, 50.0, 30.0, 200.0, 120.0);
+        second_window.owner = application(SECOND_PID);
+        lab.state.lock().unwrap().windows =
+            vec![window_at(41, 40.0, 25.0, 200.0, 120.0), second_window];
+        let peer = multi_app_peer(&lab, "Owner", (true, true)).await;
+        let viewer = &peer.viewer;
+        viewer.list_app_view_apps().await.unwrap();
+        let first = viewer.start_app_view_windows(APP_ID, MODE).await.unwrap();
+        let second = viewer
+            .start_app_view_windows(SECOND_APP, MODE)
+            .await
+            .unwrap();
+        let mut lists = viewer.app_view_window_lists();
+        let (first_stream, second_stream) = {
+            let lists = lists
+                .wait_for(|lists| {
+                    [first.app_view_id, second.app_view_id].iter().all(|id| {
+                        lists.get(id).is_some_and(|layout| {
+                            layout
+                                .windows
+                                .iter()
+                                .any(|window| window.stream_id.is_some())
+                        })
+                    })
+                })
+                .await
+                .unwrap();
+            let stream = |id| lists[&id].windows[0].stream_id.unwrap();
+            (stream(first.app_view_id), stream(second.app_view_id))
+        };
+        let mut first_frames = viewer.frames_for_display(first_stream);
+        let mut second_frames = viewer.frames_for_display(second_stream);
+        first_frames.recv().await.unwrap();
+        let before = second_frames.recv().await.unwrap();
+        // Both fake capturers leave their channels open after their one static frame.
+        // The host layout tick also sees a transient gap in the first stage's properties.
+        lab.state.lock().unwrap().primary_app().info = None;
+        tokio::time::sleep(Duration::from_millis(1250)).await;
+
+        let mut state = viewer.app_view_changes();
+        assert_eq!(
+            state.borrow().views[&first.app_view_id].display.as_ref(),
+            Some(&first)
+        );
+        assert_eq!(
+            state.borrow().views[&second.app_view_id].display.as_ref(),
+            Some(&second)
+        );
+        lab.state
+            .lock()
+            .unwrap()
+            .primary_app()
+            .restored
+            .send_replace(true);
+        state
+            .wait_for(|state| state.views[&first.app_view_id].end_reason == End::HostEnded)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.borrow().views[&second.app_view_id].display.as_ref(),
+            Some(&second)
+        );
+        viewer
+            .report_app_view_window_visibility(42, second_stream, false)
+            .await
+            .unwrap();
+        viewer
+            .report_app_view_window_visibility(42, second_stream, true)
+            .await
+            .unwrap();
+        assert!(second_frames.recv().await.unwrap().pixels.pts > before.pixels.pts);
+        peer.close().await;
+    })
+    .await;
+}
+
 async fn seamless_peer(lab: &Lab) -> Peer {
     lab.join_with_seamless("owner", true, true, true, Platform::Windows, (true, true))
         .await

@@ -188,6 +188,103 @@ fn trace_decoder(
 }
 
 #[test]
+#[ignore = "checks window-stream pixels on a Windows D3D11 video adapter"]
+fn window_stream_d3d11_pixels() -> anyhow::Result<()> {
+    use crate::window_decode_pattern::{SIZE, packets};
+
+    let _runtime = Runtime::new()?;
+    let adapter = default_d3d11_adapter()?;
+    let consumer = DecodeDevice::new(adapter)?;
+    let available = crate::available_decoders();
+    let mut failed = 0;
+    println!("DXGI adapter LUID={adapter:#018x}, window size={SIZE:?}");
+    for (kind, fixture) in [
+        (
+            CodecKind::H264,
+            include_bytes!("../../tests/fixtures/window-h264.bin").as_slice(),
+        ),
+        (
+            CodecKind::H265,
+            include_bytes!("../../tests/fixtures/window-hevc.bin").as_slice(),
+        ),
+    ] {
+        let Some(info) = available
+            .iter()
+            .copied()
+            .filter(|info| info.kind == kind)
+            .max_by_key(|info| info.hardware)
+        else {
+            println!("{kind:?}: no decoder exposed by the platform");
+            failed += 1;
+            continue;
+        };
+        let packets = packets(fixture)?;
+        for target in [DecodeTarget::Cpu, DecodeTarget::D3d11(adapter)] {
+            println!("{info:?}, requested output: {target:?}");
+            if let Err(error) = verify_window_outputs(info, &packets, target, &consumer) {
+                println!("  failed: {error:#}");
+                failed += 1;
+            }
+        }
+    }
+    ensure!(failed == 0, "{failed} decoder checks failed");
+    Ok(())
+}
+
+fn verify_window_outputs(
+    info: CodecInfo,
+    packets: &[EncodedPacket],
+    target: DecodeTarget,
+    consumer: &DecodeDevice,
+) -> anyhow::Result<()> {
+    use crate::window_decode_pattern::{SIZE, verify_pixels};
+
+    let mut decoder = crate::create_presentation_decoder(info, target)?;
+    if let Some(reason) = decoder.native_output_fallback() {
+        anyhow::bail!("native output unavailable: {reason}");
+    }
+    for (index, packet) in packets.iter().enumerate() {
+        let frame = decoder
+            .decode_for_presentation(packet)
+            .and_then(|frame| {
+                decoder::wait_for_probe_output(frame, || decoder.poll_for_presentation())
+            })
+            .with_context(|| format!("decode frame {index} at {} µs", packet.pts))?
+            .with_context(|| format!("no output for frame {index} before the next packet"))?;
+        ensure!(
+            frame.geometry() == (SIZE.0, SIZE.1, packet.pts),
+            "frame {index}: unexpected geometry or PTS {:?}",
+            frame.geometry()
+        );
+        let (tile, background) = match (target, frame) {
+            (DecodeTarget::Cpu, DecoderOutput::Cpu(frame)) => {
+                verify_pixels(&crate::i420_to_bgra(&frame.as_raw())?, index)?
+            }
+            (DecodeTarget::D3d11(_), DecoderOutput::Native(frame)) => {
+                let crate::DecodedSurface::D3d11(surface) = &frame.surface;
+                // Import before readback can flush more work on the decoder's device.
+                let imported = consumer.read_shared_bgra(surface);
+                let local = frame.read_bgra().context("read decoder BGRA texture")?;
+                let samples = verify_pixels(&local, index).context("decoder BGRA texture")?;
+                let imported = imported.context("read BGRA texture through its share handle")?;
+                verify_pixels(&imported, index).context("imported BGRA texture")?;
+                ensure!(imported == local, "frame {index}: BGRA changed on import");
+                samples
+            }
+            _ => anyhow::bail!("frame {index}: unexpected decoder output for {target:?}"),
+        };
+        if index == 0 || index + 1 == packets.len() {
+            println!(
+                "  frame {index} pts_us={}: tile={tile:?} background={background:?}",
+                packet.pts
+            );
+        }
+    }
+    println!("  verified pixels and PTS for {} pictures", packets.len());
+    Ok(())
+}
+
+#[test]
 #[ignore = "compares AV1 encoder and system decoder at 1080 and 1088 lines on Windows"]
 fn av1_1080p_codec_diagnostics() -> anyhow::Result<()> {
     let _runtime = Runtime::new()?;

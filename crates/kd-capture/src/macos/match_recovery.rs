@@ -221,16 +221,37 @@ fn refresh() {
     reposition(panel_id);
 }
 
-fn invoke(id: u32) -> bool {
-    let registered = CONTROLS
-        .with_borrow(|controls| controls.as_ref().is_some_and(|state| state.panel_id == id));
-    if !registered {
+#[derive(Clone, Copy, Debug)]
+enum Trigger {
+    Shortcut,
+    Button,
+    ControlsUnavailable,
+}
+
+fn invoke(id: u32, trigger: Trigger) -> bool {
+    let registration = CONTROLS.with_borrow(|controls| {
+        controls
+            .as_ref()
+            .filter(|state| state.panel_id == id && state.active.load(Ordering::Acquire))
+            .map(|state| state.id)
+    });
+    let Some(registration) = registration else {
         return false;
-    }
+    };
     if RECOVERING.swap(true, Ordering::AcqRel) {
         return true;
     }
-    let actions = REGISTRATIONS.with_borrow(|entries| recovery_actions(entries));
+    let target = match trigger {
+        Trigger::Shortcut => None,
+        Trigger::Button | Trigger::ControlsUnavailable => Some(registration),
+    };
+    let actions = REGISTRATIONS.with_borrow(|entries| recovery_actions(entries, target));
+    tracing::info!(
+        ?trigger,
+        ?target,
+        registrations = actions.len(),
+        "desktop recovery invoked"
+    );
     let restore = move || {
         for action in actions {
             action();
@@ -247,7 +268,7 @@ fn invoke(id: u32) -> bool {
     true
 }
 
-fn recovery_actions(entries: &[Registration]) -> Vec<Action> {
+fn recovery_actions(entries: &[Registration], target: Option<u32>) -> Vec<Action> {
     // Restore app windows before removing any matched display they were borrowed from.
     [true, false]
         .into_iter()
@@ -255,7 +276,9 @@ fn recovery_actions(entries: &[Registration]) -> Vec<Action> {
             entries
                 .iter()
                 .filter(move |entry| {
-                    entry.app_name.is_some() == app_view && entry.active.load(Ordering::Acquire)
+                    entry.app_name.is_some() == app_view
+                        && target.is_none_or(|id| entry.id == id)
+                        && entry.active.load(Ordering::Acquire)
                 })
                 .map(|entry| entry.recover.clone())
         })
@@ -301,7 +324,7 @@ fn reposition(id: u32) {
         state.hot_key.is_none() && state.panel.is_none()
     });
     if recover && macos_screen_locked() != Some(true) {
-        invoke(id);
+        invoke(id, Trigger::ControlsUnavailable);
     }
 }
 
@@ -401,7 +424,7 @@ impl Panel {
             button_frame(frame.size.width),
             copy,
             Arc::new(move || {
-                invoke(id);
+                invoke(id, Trigger::Button);
             }),
         );
         card.addSubview(&button);
@@ -466,7 +489,7 @@ fn finish_exclusion(id: u32, result: Result<()>) {
         false
     });
     if recover && macos_screen_locked() != Some(true) {
-        invoke(id);
+        invoke(id, Trigger::ControlsUnavailable);
     }
 }
 
@@ -535,14 +558,21 @@ mod tests {
                 entry(1, None, true),
                 entry(2, Some("Browser".into()), true),
                 entry(3, None, false),
+                entry(4, Some("Editor".into()), true),
             ];
             if app_opened_first {
                 entries.swap(0, 1);
             }
-            for action in recovery_actions(&entries) {
+            for action in recovery_actions(&entries, None) {
                 action();
             }
-            assert_eq!(*calls.lock().unwrap(), [2, 1]);
+            assert_eq!(*calls.lock().unwrap(), [2, 4, 1]);
+            calls.lock().unwrap().clear();
+            for action in recovery_actions(&entries, Some(2)) {
+                action();
+            }
+            assert_eq!(*calls.lock().unwrap(), [2]);
+            assert!(recovery_actions(&entries, Some(3)).is_empty());
         }
     }
 

@@ -2223,6 +2223,13 @@ impl ViewerSession {
                                 let display_id = frame.display_id;
                                 if is_window_display(self.displays.borrow().as_ref(), display_id) {
                                     *display_counts.entry(display_id).or_default() += totals.frames;
+                                    #[cfg(target_os = "windows")]
+                                    if super::window_pixel_trace::enabled()
+                                        && !self.display_frames.borrow().contains_key(&display_id)
+                                    {
+                                        let frame = frame.clone();
+                                        tokio::task::spawn_blocking(move || super::window_pixel_trace::decoder_output(&frame, codec));
+                                    }
                                 }
                                 if self.decoded_frames.receiver_count() > 0 && let Some(cpu) = frame.clone().cpu_async().await {
                                     let _ = self.decoded_frames.send(cpu);

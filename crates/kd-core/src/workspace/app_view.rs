@@ -800,6 +800,7 @@ impl DesktopApp {
             PlacementArea::read(self.display.as_ref().expect("app display created"), false)?
         };
         let display = self.display.as_ref().expect("app display created");
+        display.prepare_app_view_capture();
         let retry_until = seamless.then(|| Instant::now() + AX_RETRY_WAIT);
         for saved in self.windows.values_mut() {
             saved.move_to(&registry, area, retry_until)?;

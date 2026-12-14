@@ -153,7 +153,7 @@ extern "C" fn pressed(_: *mut c_void, event: Event, _: *mut c_void) -> OSStatus 
             (&mut id as *mut HotKeyId).cast(),
         )
     };
-    if status == 0 && id.signature == SIGNATURE && super::invoke(id.id) {
+    if status == 0 && id.signature == SIGNATURE && super::invoke(id.id, super::Trigger::Shortcut) {
         0
     } else {
         EVENT_NOT_HANDLED

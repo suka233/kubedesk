@@ -1,13 +1,11 @@
-use std::sync::Condvar;
+use std::{collections::BTreeSet, sync::Condvar};
 
 use super::*;
 
-const APP_VIEW_SNAPSHOT_AGE: Duration = Duration::from_millis(250);
 const ERROR_RETRY_DELAY: Duration = Duration::from_millis(100);
 const APP_VIEW_REQUEST_LIFETIME: Duration = Duration::from_secs(30);
 
 static CACHE: Cache<Snapshot> = Cache::new(CALLBACK_TIMEOUT);
-static APP_VIEW_CACHE: Cache<Snapshot> = Cache::new(APP_VIEW_REQUEST_LIFETIME);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Request {
@@ -110,6 +108,19 @@ impl<T: Clone> Cache<T> {
         }
     }
 
+    fn prefetch(&self, submit: impl FnOnce(Request)) {
+        let mut inventory = self.inventory.lock().expect("shareable content cache");
+        if inventory.pending.is_none() && inventory.snapshot.is_none() {
+            let request = Request {
+                generation: 0,
+                started: Instant::now(),
+            };
+            inventory.pending = Some(request);
+            drop(inventory);
+            submit(request);
+        }
+    }
+
     fn complete(&self, request: Request, result: Result<T>) {
         let mut inventory = self.inventory.lock().expect("shareable content cache");
         if inventory.pending != Some(request) {
@@ -141,50 +152,114 @@ struct Snapshot(Retained<SCShareableContent>);
 // Their NSArray properties are immutable, and retain/release is thread-safe.
 unsafe impl Send for Snapshot {}
 
-pub(super) fn app_view<T>(
-    timeout: Duration,
-    observed: Instant,
-    filter: impl Fn(&SCShareableContent) -> Result<T>,
-) -> Result<T> {
-    let start = Instant::now();
-    let (content, requested) = read(
-        &APP_VIEW_CACHE,
-        timeout,
-        APP_VIEW_SNAPSHOT_AGE.max(observed.elapsed()),
-        None,
-    )?;
-    let result = filter(&content);
-    if requested < observed
-        && matches!(
-            result,
-            Err(CaptureError::WindowNotFound | CaptureError::DisplayNotFound(_))
-        )
-    {
-        let (content, _) = read(
-            &APP_VIEW_CACHE,
-            timeout.saturating_sub(start.elapsed()),
-            observed.elapsed(),
-            Some(observed),
-        )?;
-        return filter(&content);
+#[derive(Clone)]
+pub(super) struct StageSnapshot {
+    content: Snapshot,
+    pub(super) observed_windows: Arc<BTreeSet<(u64, u32)>>,
+}
+
+impl StageSnapshot {
+    pub(super) fn content(&self) -> &SCShareableContent {
+        &self.content.0
     }
-    result
+}
+
+pub(super) struct Stage {
+    cache: Cache<StageSnapshot>,
+    native_display: u32,
+}
+
+impl Stage {
+    pub(super) fn new(native_display: u32) -> Self {
+        Self {
+            cache: Cache::new(APP_VIEW_REQUEST_LIFETIME),
+            native_display,
+        }
+    }
+
+    pub(super) fn prefetch(self: &Arc<Self>) {
+        self.cache.prefetch(|request| self.submit(request));
+    }
+
+    pub(super) fn read(
+        self: &Arc<Self>,
+        timeout: Duration,
+        after: Option<Instant>,
+    ) -> Result<(StageSnapshot, Instant)> {
+        self.cache.get(
+            timeout,
+            Duration::MAX,
+            after,
+            || 0,
+            |request| self.submit(request),
+        )
+    }
+
+    fn submit(self: &Arc<Self>, request: Request) {
+        let stage = Arc::downgrade(self);
+        let observed_windows = match app_window::visible_window_keys(self.native_display) {
+            Ok(windows) => Arc::new(windows),
+            Err(error) => return self.cache.complete(request, Err(error)),
+        };
+        tracing::debug!(
+            native_display = self.native_display,
+            "enumerating app view shareable content"
+        );
+        let callback = RcBlock::new(
+            move |content: *mut SCShareableContent, error: *mut NSError| {
+                let Some(stage) = stage.upgrade() else {
+                    return;
+                };
+                let result = retain_content(content, error).and_then(|content| {
+                    // SAFETY: The completed snapshot retains its immutable display inventory.
+                    if !unsafe {
+                        content
+                            .0
+                            .displays()
+                            .iter()
+                            .any(|d| d.displayID() == stage.native_display)
+                    } {
+                        return Err(CaptureError::Timeout(
+                            "waiting for the app view display in shareable content",
+                        ));
+                    }
+                    Ok(StageSnapshot {
+                        content,
+                        observed_windows: observed_windows.clone(),
+                    })
+                });
+                stage.cache.complete(request, result);
+            },
+        );
+        // SAFETY: ScreenCaptureKit copies the callback before returning.
+        unsafe {
+            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
+                false,
+                true,
+                &callback,
+            )
+        };
+    }
+}
+
+fn retain_content(content: *mut SCShareableContent, error: *mut NSError) -> Result<Snapshot> {
+    // SAFETY: Called synchronously from the framework's completion callback.
+    unsafe {
+        if let Some(error) = error.as_ref() {
+            Err(CaptureError::Platform(error.to_string()))
+        } else {
+            Retained::retain(content)
+                .map(Snapshot)
+                .ok_or_else(|| CaptureError::Platform("empty display snapshot".into()))
+        }
+    }
 }
 
 pub(super) fn fresh(timeout: Duration) -> Result<Retained<SCShareableContent>> {
-    read(&CACHE, timeout, Duration::ZERO, None).map(|(content, _)| content)
-}
-
-fn read(
-    cache: &'static Cache<Snapshot>,
-    timeout: Duration,
-    max_age: Duration,
-    after: Option<Instant>,
-) -> Result<(Retained<SCShareableContent>, Instant)> {
-    let (snapshot, requested) = cache.get(
+    let (snapshot, _) = CACHE.get(
         timeout,
-        max_age,
-        after,
+        Duration::ZERO,
+        None,
         || DISPLAY_GENERATION.load(Ordering::Acquire),
         |request| {
             tracing::debug!(
@@ -193,25 +268,14 @@ fn read(
             );
             let callback = RcBlock::new(
                 move |content: *mut SCShareableContent, error: *mut NSError| {
-                    // SAFETY: The arguments are live during the callback. Retain the
-                    // snapshot before making it available to callers.
-                    let result = unsafe {
-                        if let Some(error) = error.as_ref() {
-                            Err(CaptureError::Platform(error.to_string()))
-                        } else {
-                            Retained::retain(content).map(Snapshot).ok_or_else(|| {
-                                CaptureError::Platform("empty display snapshot".into())
-                            })
-                        }
-                    };
-                    cache.complete(request, result);
+                    CACHE.complete(request, retain_content(content, error));
                 },
             );
             // SAFETY: ScreenCaptureKit copies the callback before returning.
             unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&callback) };
         },
     )?;
-    Ok((snapshot.0, requested))
+    Ok(snapshot.0)
 }
 
 #[cfg(test)]
@@ -219,7 +283,49 @@ mod tests {
     use super::*;
     use std::thread;
 
-    const SNAPSHOT_AGE: Duration = APP_VIEW_SNAPSHOT_AGE;
+    const SNAPSHOT_AGE: Duration = Duration::from_millis(250);
+
+    #[test]
+    fn stage_readers_share_the_prefetch_and_refresh_only_for_new_exclusions() {
+        let cache = Cache::new(APP_VIEW_REQUEST_LIFETIME);
+        cache.prefetch(|request| cache.complete(request, Ok(1)));
+        let before = Instant::now() - Duration::from_secs(5);
+        cache.inventory.lock().unwrap().snapshot.as_mut().unwrap().1 = before;
+        let wait = Duration::from_secs(1);
+        let (value, requested) = cache
+            .get(
+                wait,
+                Duration::MAX,
+                None,
+                || 0,
+                |_| panic!("duplicate stage enumeration"),
+            )
+            .unwrap();
+        assert_eq!(value, 1);
+        let (value, _) = cache
+            .get(
+                wait,
+                Duration::MAX,
+                Some(requested),
+                || 0,
+                |request| {
+                    cache.complete(request, Ok(2));
+                },
+            )
+            .unwrap();
+        assert_eq!(value, 2);
+        cache.prefetch(|_| panic!("stage already has an inventory"));
+        let (value, _) = cache
+            .get(
+                wait,
+                Duration::MAX,
+                Some(requested),
+                || 0,
+                |_| panic!("duplicate exclusion update"),
+            )
+            .unwrap();
+        assert_eq!(value, 2);
+    }
 
     #[test]
     fn short_timeout_and_parallel_readers_share_the_same_request() {
