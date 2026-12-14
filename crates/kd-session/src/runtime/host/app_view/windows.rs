@@ -399,6 +399,57 @@ impl SeamlessHost {
 }
 
 impl PublishedAppView {
+    pub(super) fn prepare_first_window_capture(
+        &self,
+        capturer: &dyn Capturer,
+    ) -> Option<Rc<AppViewStream>> {
+        let seamless = self.seamless.as_ref()?;
+        let id = seamless.layout.borrow().streams().next()?;
+        self.start_window_capture(id, capturer).ok()
+    }
+
+    fn start_window_capture(
+        &self,
+        id: u64,
+        capturer: &dyn Capturer,
+    ) -> kd_capture::Result<Rc<AppViewStream>> {
+        let seamless = self.seamless.as_ref().expect("window mode");
+        let mut streams = seamless.streams.borrow_mut();
+        if let Some(stream) = streams.get(&id).and_then(|entry| entry.slot.active()) {
+            return Ok(stream);
+        }
+        let region = seamless
+            .region(id, &self.target)
+            .ok_or(CaptureError::WindowNotFound)?;
+        let factory = capturer
+            .app_view_capture_factory()
+            .ok_or(CaptureError::Unsupported)?;
+        let stream = AppViewStream::start(
+            factory,
+            region.clone(),
+            CaptureOptions {
+                target_fps: 60,
+                preferred_format: if LatencyReferences::baseline_requested() {
+                    kd_capture::PixelFormat::Bgra
+                } else {
+                    kd_capture::PixelFormat::Nv12
+                },
+                ..Default::default()
+            },
+            self.timing,
+            streams.get(&id).and_then(|entry| entry.slot.stop()),
+        );
+        let mut slot = StreamSlot::default();
+        slot.set(&stream);
+        streams.insert(id, WindowStream { slot, region });
+        tracing::debug!(
+            window_id = id,
+            native_display = self.target.display,
+            "starting app view window capture"
+        );
+        Ok(stream)
+    }
+
     fn window_native_id(&self, id: u64) -> String {
         format!("app-window-{}-{}-{id}", self.owner, self.id)
     }
@@ -717,43 +768,7 @@ impl HostSession {
         let (app, id) = self
             .window_for_stream(stream_id)
             .ok_or_else(|| CaptureError::DisplayNotFound(stream_id.to_string()))?;
-        let seamless = app.seamless.as_ref().expect("window mode");
-        let mut streams = seamless.streams.borrow_mut();
-        if let Some(stream) = streams.get(&id).and_then(|entry| entry.slot.active()) {
-            return Ok(stream);
-        }
-        let region = seamless
-            .region(id, &app.target)
-            .ok_or(CaptureError::WindowNotFound)?;
-        let factory = self
-            .resources
-            .capturer
-            .app_view_capture_factory()
-            .ok_or(CaptureError::Unsupported)?;
-        let stream = AppViewStream::start(
-            factory,
-            region.clone(),
-            CaptureOptions {
-                target_fps: 60,
-                preferred_format: if LatencyReferences::baseline_requested() {
-                    kd_capture::PixelFormat::Bgra
-                } else {
-                    kd_capture::PixelFormat::Nv12
-                },
-                ..Default::default()
-            },
-            app.timing,
-            streams.get(&id).and_then(|entry| entry.slot.stop()),
-        );
-        let mut slot = StreamSlot::default();
-        slot.set(&stream);
-        streams.insert(id, WindowStream { slot, region });
-        tracing::debug!(
-            window_id = id,
-            stream_id,
-            "starting app view window capture"
-        );
-        Ok(stream)
+        app.start_window_capture(id, &*self.resources.capturer)
     }
 
     fn window_metadata(&self, app: &PublishedAppView, layout: &Layout, window: &Window) -> Window {

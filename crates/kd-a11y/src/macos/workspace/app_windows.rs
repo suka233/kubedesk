@@ -409,40 +409,54 @@ pub fn activate_application(
         }
         element.set_messaging_timeout(remaining.as_secs_f32())
     };
-    let accessibility = (|| {
-        let app = Element::application(owner.pid)?;
-        limit_ax(&app)?;
+    let mut accessibility = (|| {
+        let ax_app = Element::application(owner.pid)?;
         let value = CFBoolean::true_value();
-        let frontmost = app.set("AXFrontmost", &value);
-        limit_ax(&app)?;
+        let attribute = |name| {
+            limit_ax(&ax_app)?;
+            element_attribute(&ax_app, name)
+        };
         let window = match window_id {
             Some(wanted) => {
-                let count = app.count("AXWindows")?.min(256);
-                limit_ax(&app)?;
-                let mut selected = None;
-                for window in app.elements("AXWindows", count)? {
-                    limit_ax(&window)?;
-                    if id(&window) == Some(wanted.0) {
-                        selected = Some(window);
-                        break;
+                let matches = |window: &Element| id(window) == Some(wanted.0);
+                if let Some(focused) = attribute("AXFocusedWindow").ok().flatten().filter(matches) {
+                    if app.isActive() {
+                        return Ok(());
                     }
+                    focused
+                } else if let Some(main) = attribute("AXMainWindow").ok().flatten().filter(matches)
+                {
+                    main
+                } else {
+                    limit_ax(&ax_app)?;
+                    let count = ax_app.count("AXWindows")?.min(256);
+                    limit_ax(&ax_app)?;
+                    let mut selected = None;
+                    for window in ax_app.elements("AXWindows", count)? {
+                        limit_ax(&window)?;
+                        if matches(&window) {
+                            selected = Some(window);
+                            break;
+                        }
+                    }
+                    selected.ok_or(Error::WindowNotFound)?
                 }
-                selected.ok_or(Error::WindowNotFound)?
             }
-            None => app
-                .attribute("AXMainWindow")
+            None => attribute("AXMainWindow")
                 .ok()
                 .flatten()
+                .or_else(|| attribute("AXFocusedWindow").ok().flatten())
                 .or_else(|| {
-                    limit_ax(&app).ok()?;
-                    app.attribute("AXFocusedWindow").ok().flatten()
-                })
-                .and_then(Element::from_value)
-                .or_else(|| {
-                    limit_ax(&app).ok()?;
-                    app.elements("AXWindows", 1).ok()?.into_iter().next()
+                    limit_ax(&ax_app).ok()?;
+                    ax_app.elements("AXWindows", 1).ok()?.into_iter().next()
                 })
                 .ok_or(Error::WindowNotFound)?,
+        };
+        let frontmost = if app.isActive() {
+            Ok(())
+        } else {
+            limit_ax(&ax_app)?;
+            ax_app.set("AXFrontmost", &value)
         };
         limit_ax(&window)?;
         if window.boolean("AXMinimized") == Some(true) {
@@ -454,6 +468,14 @@ pub fn activate_application(
         limit_ax(&window)?;
         window.perform("AXRaise").and(main).and(frontmost)
     })();
+    let missing = matches!(accessibility, Err(Error::WindowNotFound));
+    if missing
+        && let Some(id) = window_id
+        && live(Window { id, owner }).is_ok()
+    {
+        // AXWindows can omit a live window while its application handles input.
+        accessibility = Err(Error::CannotComplete);
+    }
     if let Err(error) = &accessibility {
         tracing::debug!(pid = owner.pid, ?window_id, %error, "accessibility activation incomplete");
     }
@@ -475,7 +497,7 @@ pub fn activate_application(
         }
         thread::sleep(remaining.min(Duration::from_millis(4)));
     }
-    if window_id.is_some() && matches!(accessibility, Err(Error::WindowNotFound)) {
+    if window_id.is_some() && missing {
         return accessibility;
     }
     Ok(())

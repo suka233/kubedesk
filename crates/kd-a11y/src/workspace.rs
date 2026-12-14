@@ -9,7 +9,7 @@ pub use crate::platform::workspace::{
     WindowGeometry, activate_application, app_caret, app_window_identity_supported, app_windows,
     application_at_position, can_open_app_window, keyboard_focus_application, move_and_resize,
     move_window, native_titlebar, press_app_new_window, read_app_activity, resize_window,
-    restore_on_display, set_window_minimized, window_minimized,
+    restore_on_display, running_app_at, set_window_minimized, window_minimized,
 };
 pub use crate::platform::workspace::{
     activate, close, exit_special, installed_apps, launch, new_window, placement, process, quit,

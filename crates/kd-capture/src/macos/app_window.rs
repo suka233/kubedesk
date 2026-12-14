@@ -932,7 +932,7 @@ impl MacCapturer {
             return Err(CaptureError::PermissionDenied);
         }
         let stage = virtual_display::app_capture(region.display())?;
-        let (snapshot, requested_at) = stage.read(START_CONTENT_WAIT, None)?;
+        let (mut snapshot, mut requested_at) = stage.read(START_CONTENT_WAIT, None)?;
         let roots = stage.selected_roots();
         let content_ready = Instant::now();
         let output = Output::new(
@@ -945,6 +945,17 @@ impl MacCapturer {
         // An isolated sample can use the selected window while the cropped display stream starts.
         let mut early =
             request_window_sample(&snapshot, initial, options, &output, regions.clone());
+        if !early
+            && matches!(&**region, Region::Window(window) if window.windows.len() == 1)
+            && let Ok((fresh, requested)) =
+                stage.read(Duration::from_millis(200), Some(requested_at))
+        {
+            // A window opened after the stage was prefetched may need a fresh
+            // native window object for its isolated first frame.
+            snapshot = fresh;
+            requested_at = requested;
+            early = request_window_sample(&snapshot, initial, options, &output, regions.clone());
+        }
         if early {
             let _ = ready.send(Ok(content_ready));
         }

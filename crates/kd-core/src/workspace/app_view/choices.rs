@@ -88,18 +88,21 @@ impl WindowChoices {
         }
     }
 
-    pub(super) fn publish(
-        &mut self,
-        owner: Process,
-        windows: &[native::AppWindow],
-        excluded: impl Fn(Window) -> bool,
-    ) {
+    pub(super) fn refresh_menu(&mut self, owner: Process) {
         if Instant::now() >= self.menu_check {
             self.menu_check = Instant::now() + MENU_POLL;
             if let Ok(available) = native::can_open_app_window(owner) {
                 self.can_open_new_window = available;
             }
         }
+    }
+
+    pub(super) fn publish(
+        &self,
+        owner: Process,
+        windows: &[native::AppWindow],
+        excluded: impl Fn(Window) -> bool,
+    ) {
         let catalog = catalog(owner, windows, self.can_open_new_window, excluded);
         self.catalog.send_if_modified(|previous| {
             if *previous == catalog {

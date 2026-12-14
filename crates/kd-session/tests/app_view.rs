@@ -4862,7 +4862,14 @@ async fn window_press_activates_before_injection_and_reports_activation_failure(
         let activations = lab.state.lock().unwrap().window_activations.clone();
         assert!(activations.is_empty());
         let actions = peer.input.lock().unwrap().clone();
-        assert!(actions.contains(&Action::Button(Left, true)));
+        assert_eq!(
+            actions,
+            [
+                Action::MoveGlobal(52.0, 34.0),
+                Action::Button(Left, true),
+                Action::Button(Left, false),
+            ]
+        );
 
         peer.input.lock().unwrap().clear();
         lab.state.lock().unwrap().foreground = Some(application(EDITOR));

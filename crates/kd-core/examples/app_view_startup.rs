@@ -266,27 +266,14 @@ mod macos {
             )
             .await?
             .ok_or("resize lost its window")?;
-        let resized_generation = resized
-            .stage_crop
-            .as_ref()
-            .ok_or("resized window left the stage")?
-            .layout_generation;
-        if resized_generation <= generation {
-            return Err("resizing did not produce a new layout".into());
-        }
-        let list = lists
-            .wait_for(|lists| {
-                lists[&view.app_view_id].windows.iter().any(|window| {
-                    window.window_id == resized.window_id
-                        && window
-                            .stage_crop
-                            .as_ref()
-                            .is_some_and(|crop| crop.layout_generation == resized_generation)
-                })
-            })
-            .await?[&view.app_view_id]
-            .clone();
-        let resized_frame = stage_frame(session, stream, resized_generation).await?;
+        let (list, resized_frame) = stage_snapshot(session, view.app_view_id, stream, |list| {
+            let resized = list.windows.iter().any(|window| {
+                window.window_id == resized.window_id
+                    && (window.width_px, window.height_px) == (440, 300)
+            });
+            six_window_generation(list, stream).filter(|&next| resized && next > generation)
+        })
+        .await?;
         let resized_colors = stage_colors(&list, &resized_frame)?;
 
         progress(format_args!(
@@ -300,24 +287,29 @@ mod macos {
             MouseButtonKind::Right,
         )
         .await?;
-        let popup = lists
-            .wait_for(|lists| {
-                lists[&view.app_view_id].windows.iter().any(|window| {
-                    window.parent_window_id == Some(second_window.window_id)
-                        && window.stage_crop.is_some()
-                })
+        let menu_crop = |list: &AppViewWindows| {
+            list.windows.iter().find_map(|window| {
+                (window.parent_window_id == Some(second_window.window_id)
+                    && window.stream_id == Some(stream))
+                .then_some(window.stage_crop)
+                .flatten()
             })
-            .await?[&view.app_view_id]
-            .windows
-            .iter()
-            .find(|window| {
-                window.parent_window_id == Some(second_window.window_id)
-                    && window.stage_crop.is_some()
-            })
-            .cloned()
-            .ok_or("menu crop missing")?;
-        let menu = popup.stage_crop.ok_or("menu crop missing")?;
-        let frame = stage_frame(session, stream, menu.layout_generation).await?;
+        };
+        let (menu_layout, frame) = stage_snapshot(session, view.app_view_id, stream, |list| {
+            menu_crop(list).map(|crop| crop.layout_generation)
+        })
+        .await?;
+        let menu = menu_crop(&menu_layout).ok_or("menu crop missing")?;
+        for before in &list.windows {
+            let during = menu_layout
+                .windows
+                .iter()
+                .find(|window| window.window_id == before.window_id)
+                .ok_or("a stage window disappeared while the menu was open")?;
+            if (during.x_points, during.y_points) != (before.x_points, before.y_points) {
+                return Err("opening the menu moved a stage window".into());
+            }
+        }
         let marker = crop_coverage(&frame, &frame_bgra(&frame)?, &menu, [255, 0, 255])?;
         if marker < 3.0 {
             return Err("the menu crop missed the fixture marker".into());
@@ -333,17 +325,10 @@ mod macos {
         progress(format_args!(
             "waiting for the menu to close and the stage to go idle"
         ));
-        let settled_generation = lists
-            .wait_for(|lists| {
-                let windows = &lists[&view.app_view_id].windows;
-                windows.len() == 6 && windows.iter().all(|window| window.stage_crop.is_some())
-            })
-            .await?[&view.app_view_id]
-            .windows[0]
-            .stage_crop
-            .ok_or("stage crop missing after the menu closed")?
-            .layout_generation;
-        stage_frame(session, stream, settled_generation).await?;
+        stage_snapshot(session, view.app_view_id, stream, |list| {
+            six_window_generation(list, stream).filter(|&next| next > menu.layout_generation)
+        })
+        .await?;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let idle = measure_stage_rate(session, stream).await?;
         if idle.0 != 0.0 {
@@ -434,6 +419,52 @@ mod macos {
             })
         );
         Ok(())
+    }
+
+    fn six_window_generation(snapshot: &AppViewWindows, stream: u64) -> Option<u64> {
+        let first = snapshot
+            .windows
+            .first()?
+            .stage_crop
+            .as_ref()?
+            .layout_generation;
+        (snapshot.windows.len() == 6
+            && snapshot.windows.iter().all(|window| {
+                window.parent_window_id.is_none()
+                    && window.stream_id == Some(stream)
+                    && window
+                        .stage_crop
+                        .as_ref()
+                        .is_some_and(|crop| crop.layout_generation == first)
+            }))
+        .then_some(first)
+    }
+
+    async fn stage_snapshot(
+        session: &RemoteSession,
+        view: u64,
+        stream: u64,
+        generation: impl Fn(&AppViewWindows) -> Option<u64>,
+    ) -> Result<(AppViewWindows, Arc<VideoFrame>)> {
+        let mut lists = session.app_view_window_lists();
+        let mut frames = session.frames_for_display(stream);
+        let mut frame = frames.latest();
+        loop {
+            // Layout metadata and video can advance independently while AppKit updates
+            // the menu or resized window. Only verify crops against their own generation.
+            let snapshot = lists.borrow_and_update().get(&view).cloned();
+            if let (Some(snapshot), Some(frame)) = (snapshot, frame.as_ref())
+                && generation(&snapshot) == Some(frame.layout_generation)
+            {
+                return Ok((snapshot, frame.clone()));
+            }
+            tokio::select! {
+                update = lists.changed() => update?,
+                next = frames.recv() => {
+                    frame = Some(next.ok_or("stage stream closed")?);
+                }
+            }
+        }
     }
 
     async fn stage_frame(
@@ -823,8 +854,12 @@ mod macos {
             .recv()
             .await
             .ok_or("missing Chromium frame")?;
-        if color_coverage(&first)? < 30.0 {
-            return Err("the first decoded frame did not contain the Chromium fixture".into());
+        let coverage = color_coverage(&first)?;
+        if coverage < 30.0 {
+            return Err(format!(
+                "the first decoded Chromium frame had only {coverage:.2}% fixture color"
+            )
+            .into());
         }
         progress(format_args!(
             "waiting for the first editor frame on {}",
@@ -972,6 +1007,35 @@ mod macos {
             .iter()
             .find(|app| app.running && app.identifier.as_deref() == Some(identifier))
             .ok_or("a running test application is missing from the catalog")?;
+        if identifier == CHROMIUM {
+            progress(format_args!(
+                "waiting for the Chromium fixture to paint before opening it"
+            ));
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let choices = session.list_app_view_choices(app.id).await?;
+                    if let Some(window) = choices.windows.iter().find(|window| window.frontmost)
+                        && let Ok(preview) = image::load_from_memory_with_format(
+                            &window.thumbnail_png,
+                            image::ImageFormat::Png,
+                        )
+                    {
+                        let rgba = preview.into_rgba8();
+                        let matching = rgba
+                            .pixels()
+                            .filter(|pixel| fixture_color(pixel[0], pixel[1], pixel[2]))
+                            .count();
+                        if 100.0 * matching as f64 / f64::from(rgba.width() * rgba.height()) >= 30.0
+                        {
+                            return Ok::<_, Box<dyn std::error::Error>>(());
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .map_err(|_| "the local Chromium fixture did not paint before opening")??;
+        }
         progress(format_args!("opening the application {identifier}"));
         let view = session.start_app_view_windows(app.id, STAGE).await?;
         let mut lists = session.app_view_window_lists();
@@ -1198,8 +1262,12 @@ mod macos {
         let bgra = frame_bgra(frame)?;
         let colored = bgra
             .chunks_exact(4)
-            .filter(|pixel| pixel[0] >= 110 && pixel[1] >= 110 && pixel[2] <= 65)
+            .filter(|pixel| fixture_color(pixel[2], pixel[1], pixel[0]))
             .count();
         Ok(100.0 * colored as f64 / (bgra.len() / 4) as f64)
+    }
+
+    fn fixture_color(red: u8, green: u8, blue: u8) -> bool {
+        red <= 65 && green >= 110 && blue >= 110
     }
 }

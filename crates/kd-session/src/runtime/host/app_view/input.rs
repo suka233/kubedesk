@@ -586,6 +586,9 @@ impl HostSession {
             }
         } else if let Some(pid) = input.focus.display.and_then(|id| input.frontmost.get(&id)) {
             let foreground = backend.foreground();
+            if foreground.as_ref().is_some_and(|owner| owner.pid == *pid) {
+                return;
+            }
             let Ok(windows) = backend.desktop_windows() else {
                 return;
             };
@@ -842,7 +845,24 @@ impl HostSession {
                 return Ok(());
             }
         };
-        self.app_view_input.borrow_mut().pointer = Pointer::App(mouse, None, window);
+        {
+            let mut input = self.app_view_input.borrow_mut();
+            let positioned = match (&input.pointer, &payload) {
+                (Pointer::App(previous, point, id), Payload::MouseButton(edge))
+                    if *previous == mouse
+                        && *id == window
+                        && edge.state() == wire::KeyState::Up
+                        && input.buttons.get(&edge.button())
+                            == Some(&Button::App(app.target.pid)) =>
+                {
+                    *point
+                }
+                _ => None,
+            };
+            // Recheck the hit for every release. With no change of target or geometry,
+            // another native move here would post a synthetic drag between the click edges.
+            input.pointer = Pointer::App(mouse, positioned, window);
+        }
         if self.filter_app_view_input(&payload, injector, can_view, received_at)? {
             Ok(())
         } else {

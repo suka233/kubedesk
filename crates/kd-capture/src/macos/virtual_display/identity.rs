@@ -3,12 +3,30 @@ use std::{
     fs::{self, DirBuilder, File, OpenOptions, TryLockError},
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, OpenOptionsExt},
+        fs::{DirBuilderExt, FileExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
 };
 
 use super::*;
+
+impl ProductIdentity {
+    pub(super) fn for_app_view_slot(claim: &File) -> Self {
+        let mut preference = [0];
+        if claim.read_exact_at(&mut preference, 0).is_ok() && preference == [1] {
+            Self::Alternate
+        } else {
+            Self::Original
+        }
+    }
+
+    pub(super) fn save_app_view_slot(self, claim: &File) {
+        // The slot is still locked. A missing hint or an I/O failure leaves native mode recovery available.
+        if let Err(error) = claim.write_all_at(&[u8::from(self == Self::Alternate)], 0) {
+            tracing::debug!(%error, "could not save application display product preference");
+        }
+    }
+}
 
 /// Stable virtual display identities for a macOS login and host data directory.
 #[derive(Clone, Copy)]
@@ -223,6 +241,20 @@ mod tests {
             .claim_in(Kind::AppView, &directory, |_| Ok(false))
             .unwrap();
         assert_eq!(serial, first.0 | 6);
+        assert_eq!(
+            ProductIdentity::for_app_view_slot(&claim),
+            ProductIdentity::Original
+        );
+        ProductIdentity::Alternate.save_app_view_slot(&claim);
+        drop(claim);
+        let (same_slot, claim) = reopened
+            .claim_in(Kind::AppView, &directory, |_| Ok(false))
+            .unwrap();
+        assert_eq!(same_slot, serial);
+        assert_eq!(
+            ProductIdentity::for_app_view_slot(&claim),
+            ProductIdentity::Alternate
+        );
         drop(claim);
         let (next, claim) = first
             .claim_in(Kind::AppView, &directory, |candidate| {
@@ -230,6 +262,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(next, first.0 | 7);
+        assert_eq!(
+            ProductIdentity::for_app_view_slot(&claim),
+            ProductIdentity::Original
+        );
         drop(claim);
         fs::remove_dir_all(directory).unwrap();
     }

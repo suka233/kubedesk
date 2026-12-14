@@ -969,24 +969,32 @@ impl HostSession {
         }
         self.run_app_view_job(id, async move {
             let started = Instant::now();
-            let mut baseline = match backend.app_view_window_baseline().await {
+            let snapshot = async {
+                let windows = backend.app_view_window_baseline().await;
+                (windows, started.elapsed())
+            };
+            let stage = async {
+                let limit = if start.seamless
+                    && start.use_stage
+                    && let Some(codec) = codec
+                {
+                    encoders
+                        .app_stage_limit(codec)
+                        .await
+                        .map(|(width, height)| (width.min(4096) & !1, height.min(2304) & !1))
+                } else {
+                    None
+                };
+                (limit, started.elapsed())
+            };
+            let ((windows, baseline_elapsed), (stage_limit, stage_elapsed)) =
+                tokio::join!(snapshot, stage);
+            let mut baseline = match windows {
                 Ok(windows) => Some(input::system_window_ids(&windows)),
                 Err(error) => {
                     tracing::debug!(%error, "could not snapshot system windows at app view start");
                     None
                 }
-            };
-            let snapshot_ready = Instant::now();
-            let stage_limit = if start.seamless
-                && start.use_stage
-                && let Some(codec) = codec
-            {
-                encoders
-                    .app_stage_limit(codec)
-                    .await
-                    .map(|(width, height)| (width.min(4096) & !1, height.min(2304) & !1))
-            } else {
-                None
             };
             let backend_started = Instant::now();
             let lease = match backend
@@ -1004,7 +1012,9 @@ impl HostSession {
                 Err(status) => return AppViewEffect::Started(Err(status), takeover, None, Ok(())),
             };
             let display_ready = Instant::now();
-            if let Ok(windows) = backend.app_view_window_baseline().await {
+            if lease.window_changes().is_none()
+                && let Ok(windows) = backend.app_view_window_baseline().await
+            {
                 baseline
                     .get_or_insert_with(HashSet::new)
                     .extend(input::system_window_ids(&windows));
@@ -1012,8 +1022,8 @@ impl HostSession {
             tracing::debug!(
                 request_id = id,
                 native_display = lease.target().display,
-                baseline_ms = (snapshot_ready - started).as_millis(),
-                stage_limit_ms = (backend_started - snapshot_ready).as_millis(),
+                baseline_ms = baseline_elapsed.as_millis(),
+                stage_limit_ms = stage_elapsed.as_millis(),
                 desktop_ms = (display_ready - backend_started).as_millis(),
                 final_baseline_ms = display_ready.elapsed().as_millis(),
                 "prepared application view capture"
@@ -1666,14 +1676,13 @@ impl HostSession {
         });
         let key_mapping_default = state.lease.key_mapping_default();
         let enabled = state.key_mapping_override.unwrap_or(key_mapping_default);
-        let member = self.collaboration();
         let scoped_id = self.app_view_wire_id(target_id);
-        let owner = member.peer().id();
+        let owner = self.collaboration().peer().id();
         let mut stream = StreamSlot::default();
         if let Some(prepared) = prepared {
             stream.set(prepared);
         }
-        let published = Rc::new(PublishedAppView {
+        let mut published = PublishedAppView {
             owner,
             id: target_id,
             scoped_id,
@@ -1687,11 +1696,48 @@ impl HostSession {
             stream: RefCell::new(stream),
             timing: state.timing,
             seamless,
-        });
+        };
         if let Some(windows) = &published.seamless {
             windows.refresh(&published.snapshot);
         }
-        member
+        let single = !self.multi_display()
+            || self
+                .session
+                .ready()
+                .expect("authenticated")
+                .recording_required;
+        // Fetch the initial pixels while preparing the view for publication.
+        // Keep the worker alive through subscription.
+        let initial_window_capture = if old.is_none() && !single {
+            published.prepare_first_window_capture(&*self.resources.capturer)
+        } else {
+            None
+        };
+        if old.is_none() && published.seamless.is_some() {
+            let started = Instant::now();
+            let backend = self.app_view_backend.as_ref().expect("app view backend");
+            if let Ok(windows) = backend.app_view_window_baseline().await {
+                let mut baseline = published
+                    .initial_system_windows
+                    .get()
+                    .cloned()
+                    .unwrap_or_default();
+                baseline.extend(input::system_window_ids(&windows));
+                let baseline = Arc::new(OnceLock::from(baseline));
+                published.initial_system_windows = baseline.clone();
+                self.app_views
+                    .get_mut(&target_id)
+                    .expect("active app view")
+                    .initial_system_windows = baseline;
+            }
+            tracing::debug!(
+                native_display = published.target.display,
+                final_baseline_ms = started.elapsed().as_millis(),
+                "finished initial application system window snapshot"
+            );
+        }
+        let published = Rc::new(published);
+        self.collaboration()
             .app_view_slot()
             .current
             .borrow_mut()
@@ -1704,12 +1750,6 @@ impl HostSession {
             .ok_or(Error::AppView(Status::CreationFailed))?;
         let mut selection = video.selection();
         self.extend_app_window_selection(&previous, &mut selection);
-        let single = !self.multi_display()
-            || self
-                .session
-                .ready()
-                .expect("authenticated")
-                .recording_required;
         let state = self.app_views.get_mut(&target_id).expect("active app view");
         state.startup_stopped.take();
         if let Some(old) = old {
@@ -1746,6 +1786,7 @@ impl HostSession {
         self.prune_app_window_streams(video);
         self.app_view_ready(old, id, &published);
         self.select_app_view_video(&selection, video).await?;
+        drop(initial_window_capture);
         let subscribed = video.selection();
         if selection.contains(&id) && !subscribed.contains(&id) {
             return Err(Error::AppView(Status::CaptureFailed));

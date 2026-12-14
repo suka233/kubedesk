@@ -646,7 +646,9 @@ impl VirtualDisplay {
         let _worker = thread::Builder::new()
             .name("capture.virtual-display".into())
             .spawn(move || {
-                let preferred = if kind.can_retry_identity() {
+                let preferred = if kind == Kind::AppView {
+                    ProductIdentity::for_app_view_slot(&claim)
+                } else if kind.can_retry_identity() {
                     ProductIdentity::preferred(serial)
                 } else {
                     ProductIdentity::Original
@@ -677,7 +679,13 @@ impl VirtualDisplay {
                         if kind.can_retry_identity()
                             && read_mode(id, requested.hi_dpi) == Some(requested)
                         {
-                            display.product_identity.remember(serial);
+                            if kind == Kind::AppView {
+                                if preferred != display.product_identity {
+                                    display.product_identity.save_app_view_slot(&claim);
+                                }
+                            } else {
+                                display.product_identity.remember(serial);
+                            }
                         }
                         if ready
                             .send(Ok((id, limit, mode, display.product_identity)))
@@ -878,9 +886,26 @@ impl VirtualDisplay {
         self.limit
     }
 
+    /// Converts Quartz points to pixels for the active mode.
+    pub fn scale_factor(&self) -> f64 {
+        f64::from(self.requested.scale())
+    }
+
     /// Current display rectangle in Quartz desktop points.
     pub fn bounds(&self) -> Result<Rect> {
         active_bounds(self.id).ok_or_else(|| CaptureError::DisplayNotFound(self.id.to_string()))
+    }
+
+    /// Quartz bounds of the other application displays owned by this process.
+    pub fn other_app_view_bounds(&self) -> Vec<Rect> {
+        let displays: Vec<_> = owned_displays()
+            .iter()
+            .filter(|&(id, display)| {
+                *id != self.id && !display.releasing && display.app_capture.is_some()
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        displays.into_iter().filter_map(active_bounds).collect()
     }
 
     /// Usable Quartz bounds without the menu bar and Dock, if AppKit lists the display.

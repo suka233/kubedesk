@@ -33,6 +33,14 @@ impl Placement {
         windows: &[wire::AppViewWindow],
         growth: &mut StageGrowth,
     ) -> Outcome<bool> {
+        // AppKit tracks a menu at its current screen coordinates. Keep the native
+        // windows in place while it is open, even if a covered root needs its own stream.
+        if windows
+            .iter()
+            .any(|window| window.kind() == wire::AppViewWindowKind::Popup)
+        {
+            return Ok(false);
+        }
         let started = Instant::now();
         let area = PlacementArea::read(display, true)?;
         let usable = area.work_area();
@@ -69,8 +77,7 @@ impl Placement {
                 .map(rect)
                 .reduce(union);
             if let Some(group) = group {
-                // Native menus are anchored by the application. Keep the owner in place while
-                // its menu is up, and give the other windows shelves around that group.
+                // A sheet keeps its owner anchored while the other windows are tiled.
                 anchored.push(union(root_rect, group));
             } else {
                 sizes.push((root.window_id, root_rect.width, root_rect.height));
@@ -109,7 +116,12 @@ impl Placement {
             .collect();
         let mut moved = Vec::new();
         for &(id, tile) in &plan {
-            if !changed && self.plan.contains(&(id, tile)) {
+            if !changed
+                && (self.plan.contains(&(id, tile))
+                    || windows
+                        .iter()
+                        .any(|window| window.window_id == id && rect(window) == tile))
+            {
                 continue;
             }
             let window = Window {
@@ -158,6 +170,35 @@ impl Placement {
         }
         Ok(changed || !moved.is_empty())
     }
+}
+
+pub(super) fn initial_tiles(
+    usable: LogicalRect,
+    scale: f64,
+    windows: impl Iterator<Item = (u64, LogicalRect)>,
+) -> HashMap<u64, (f64, f64)> {
+    let pixels = |points: f64| (points * scale).round() as u32;
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width: pixels(usable.width),
+        height: pixels(usable.height),
+    };
+    let sizes = windows
+        .map(|(id, frame)| (id, pixels(frame.width), pixels(frame.height)))
+        .collect();
+    shelves(bounds, sizes, &[])
+        .into_iter()
+        .map(|(id, tile)| {
+            (
+                id,
+                (
+                    usable.x + f64::from(tile.x) / scale,
+                    usable.y + f64::from(tile.y) / scale,
+                ),
+            )
+        })
+        .collect()
 }
 
 fn end_x(rect: Rect) -> i32 {

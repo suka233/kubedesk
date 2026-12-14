@@ -338,23 +338,7 @@ pub fn activate(window: Window, _allow_input: bool) -> Result<()> {
 
 /// Reads geometry and fullscreen state before changing the window.
 pub fn placement(window: Window) -> Result<Placement> {
-    let element = element(window)?;
-    let bounds = element.read_logical_bounds()?;
-    let mode = if element
-        .attribute("AXFullScreen")?
-        .as_ref()
-        .and_then(cf_boolean)
-        == Some(true)
-    {
-        WindowMode::Fullscreen
-    } else {
-        WindowMode::Normal
-    };
-    Ok(Placement {
-        bounds,
-        normal_bounds: None,
-        mode,
-    })
+    WindowGeometry::resolve(window)?.placement()
 }
 
 /// Reads a window's minimized state through Accessibility.
@@ -399,6 +383,27 @@ impl WindowGeometry {
     /// Resolves the window and verifies its owning process.
     pub fn resolve(window: Window) -> Result<Self> {
         element(window).map(Self)
+    }
+
+    /// Reads the current frame and mode from this resolved window.
+    pub fn placement(&self) -> Result<Placement> {
+        let bounds = self.0.read_logical_bounds()?;
+        let mode = if self
+            .0
+            .attribute("AXFullScreen")?
+            .as_ref()
+            .and_then(cf_boolean)
+            == Some(true)
+        {
+            WindowMode::Fullscreen
+        } else {
+            WindowMode::Normal
+        };
+        Ok(Placement {
+            bounds,
+            normal_bounds: None,
+            mode,
+        })
     }
 
     /// Leaves fullscreen and reads the normal window bounds.
@@ -692,22 +697,40 @@ pub fn running_apps(_: &[WindowInfo], _: &[InstalledApp]) -> Vec<RunningApp> {
     NSWorkspace::sharedWorkspace()
         .runningApplications()
         .iter()
-        .filter(|app| {
-            app.activationPolicy() == NSApplicationActivationPolicy::Regular
-                && app.processIdentifier() as u32 != std::process::id()
-        })
-        .filter_map(|app| {
-            let url = app.bundleURL()?;
-            // SAFETY: NSURL is toll-free bridged to CFURL and retained for this scope.
-            let url = unsafe { CFURL::wrap_under_get_rule(std::ptr::from_ref(&*url).cast()) };
-            Some(RunningApp {
-                path: url.to_path()?,
-                name: app.localizedName()?.to_string(),
-                process: identity(&app)?,
-                identifier: app.bundleIdentifier().map(|value| value.to_string()),
-            })
-        })
+        .filter_map(|app| running_app(&app, |_| true))
         .collect()
+}
+
+/// Finds the first running regular application at the given bundle path.
+pub fn running_app_at(path: &Path) -> Option<RunningApp> {
+    NSWorkspace::sharedWorkspace()
+        .runningApplications()
+        .iter()
+        .find_map(|app| running_app(&app, |bundle| bundle == path))
+}
+
+fn running_app(
+    app: &NSRunningApplication,
+    matches_path: impl FnOnce(&Path) -> bool,
+) -> Option<RunningApp> {
+    if app.activationPolicy() != NSApplicationActivationPolicy::Regular
+        || app.processIdentifier() as u32 == std::process::id()
+    {
+        return None;
+    }
+    let url = app.bundleURL()?;
+    // SAFETY: NSURL is toll-free bridged to CFURL and retained for this scope.
+    let url = unsafe { CFURL::wrap_under_get_rule(std::ptr::from_ref(&*url).cast()) };
+    let path = url.to_path()?;
+    if !matches_path(&path) {
+        return None;
+    }
+    Some(RunningApp {
+        path,
+        name: app.localizedName()?.to_string(),
+        process: identity(app)?,
+        identifier: app.bundleIdentifier().map(|value| value.to_string()),
+    })
 }
 
 /// Lists application bundles under the system application library.

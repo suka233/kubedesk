@@ -208,9 +208,7 @@ impl AppViewBackend for Backend {
                         },
                     )
                 };
-                let running_app = native::running_apps(&[], &[])
-                    .into_iter()
-                    .find(|app| native::application_key(&app.path) == key);
+                let running_app = native::running_app_at(&key);
                 let mut process = running_app.as_ref().map(|app| app.process);
                 let name = running_app.map_or(fallback_name, |app| bounded(app.name));
                 let was_running = process.is_some();
@@ -430,10 +428,7 @@ fn wait_for_windows(
             return Err(status);
         }
         if process.is_none() {
-            *process = native::running_apps(&[], &[])
-                .into_iter()
-                .find(|app| native::application_key(&app.path) == key)
-                .map(|app| app.process);
+            *process = native::running_app_at(key).map(|app| app.process);
         }
         if let Some(owner) = *process {
             if !running(owner) {
@@ -556,7 +551,10 @@ impl Lease {
                         }
                     }
                 };
-                let mut next_ax = Instant::now();
+                // The initial inventory has just been published. Let native notifications
+                // drive changes until the first periodic recheck.
+                let initial_recheck = Instant::now() + POLL;
+                let mut next_ax = initial_recheck;
                 let mut next_offscreen = next_ax;
                 loop {
                     let notified = if let Some(watcher) = &observer {
@@ -589,6 +587,9 @@ impl Lease {
                         continue;
                     }
                     let now = Instant::now();
+                    if !notified && now < initial_recheck {
+                        continue;
+                    }
                     let refresh_ax = notified || now >= next_ax;
                     let recheck_offscreen = now >= next_offscreen;
                     if refresh_ax && !kd_capture::with_platform_context(|| running(process)) {
@@ -805,13 +806,13 @@ struct PlacementArea {
 
 impl PlacementArea {
     fn read(display: &VirtualDisplay, seamless: bool) -> Outcome<Self> {
-        Self::read_with_work_area(display, seamless, VirtualDisplay::work_area)
+        Self::read_with_work_area(display, seamless, |display, _| display.work_area())
     }
 
     fn read_with_work_area(
         display: &VirtualDisplay,
         seamless: bool,
-        work_area: impl FnOnce(&VirtualDisplay) -> kd_capture::Result<Option<Rect>>,
+        work_area: impl FnOnce(&VirtualDisplay, LogicalRect) -> kd_capture::Result<Option<Rect>>,
     ) -> Outcome<Self> {
         let bounds = as_logical(display.bounds().map_err(display_error)?);
         if !seamless {
@@ -821,7 +822,7 @@ impl PlacementArea {
             });
         }
         let display_id = display.id();
-        let usable = match work_area(display) {
+        let usable = match work_area(display, bounds) {
             Ok(area) => area.map(as_logical),
             Err(error) => {
                 tracing::debug!(display_id, %error, "app view could not read stage work area");
@@ -944,6 +945,7 @@ impl DesktopApp {
                 .collect()
         };
         let retry_until = seamless.then(|| Instant::now() + AX_RETRY_WAIT);
+        let mut initial_geometry = Vec::new();
         for item in &initial {
             let window = item.window;
             match SavedWindow::save(
@@ -953,7 +955,14 @@ impl DesktopApp {
                 false,
                 item.minimized,
                 |window| {
-                    retry_ax(retry_until, || native::placement(window)).inspect_err(|error| {
+                    retry_ax(retry_until, || {
+                        let geometry = native::WindowGeometry::resolve(window)?;
+                        let placement = geometry.placement()?;
+                        if seamless && !item.minimized && placement.mode == WindowMode::Normal {
+                            initial_geometry.push((window, geometry, placement.bounds));
+                        }
+                        Ok(placement)
+                    }).inspect_err(|error| {
                     if !matches!(error, kd_a11y::Error::WindowNotFound | kd_a11y::Error::StaleElement) {
                         tracing::warn!(window_id = window.id.0, pid = window.owner.pid, %error, "could not save app view window before placement");
                     }
@@ -997,25 +1006,36 @@ impl DesktopApp {
         self.display = Some(new_display(&registry, size)?);
         let created = Instant::now();
         let display = self.display.as_mut().expect("app display created");
-        let area = PlacementArea::read_with_work_area(display, seamless, |display| {
-            display.work_area_with_timeout(INITIAL_WORK_AREA_WAIT)
+        if self.choices.is_some() {
+            display.select_app_view_windows(self.windows.keys().map(|window| window.id.0));
+        }
+        display.prepare_app_view_capture();
+        let capture_prepared = Instant::now();
+        let tiled = self.stage.is_some();
+        let area = PlacementArea::read_with_work_area(display, seamless, |display, bounds| {
+            let safe = PlacementArea::seamless(bounds, None).work_area();
+            // A normal window with room on its own stage can be moved using the
+            // Quartz bounds immediately. Tiling and near-full-size windows need the
+            // measured work area to account for the menu bar and Dock.
+            if !tiled
+                && initial_geometry.len() == 1
+                && largest.0 <= safe.width
+                && largest.1 <= safe.height
+            {
+                Ok(None)
+            } else {
+                display.work_area_with_timeout(INITIAL_WORK_AREA_WAIT)
+            }
         })?;
         let area = if seamless {
             grow_stage_display(display, area, largest, &mut self.growth)?
         } else {
             area
         };
-        let work_area_ready = Instant::now();
-        if self.choices.is_some() {
-            display.select_app_view_windows(self.windows.keys().map(|window| window.id.0));
-        }
-        display.prepare_app_view_capture();
         let display_id = display.id();
+        let scale = display.scale_factor();
         let area_read = Instant::now();
-        let retry_until = Some(Instant::now() + AX_RETRY_WAIT);
-        for saved in self.windows.values_mut() {
-            saved.move_to(&registry, area, retry_until)?;
-        }
+        let placed = self.place_initial_windows(area, scale, initial_geometry)?;
         if create {
             let window = self.create_window()?;
             self.add_windows(vec![window], true)?;
@@ -1036,21 +1056,26 @@ impl DesktopApp {
             save_ms = (saved - started).as_millis(),
             create_ms = (created - saved).as_millis(),
             area_ms = (area_read - created).as_millis(),
-            work_area_ms = (work_area_ready - created).as_millis(),
-            prefetch_ms = (area_read - work_area_ready).as_millis(),
+            work_area_ms = (area_read - capture_prepared).as_millis(),
+            prefetch_ms = (capture_prepared - created).as_millis(),
             place_ms = area_read.elapsed().as_millis(),
             "app view display created"
         );
         self.ax_windows = initial;
         if seamless || self.choices.is_some() {
-            let started = Instant::now();
-            let mut quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+            let (mut quartz, started, mut observed) = if let Some(placed) = placed {
+                placed
+            } else {
+                let started = Instant::now();
+                let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+                (quartz, started, Instant::now())
+            };
             if !originals.is_empty()
                 && self.restore_unselected_after_creation(&originals, &quartz)?
             {
                 quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+                observed = Instant::now();
             }
-            let observed = Instant::now();
             if self.choices.is_some() {
                 self.window_classification.live_windows(
                     None,
@@ -1074,7 +1099,9 @@ impl DesktopApp {
                         Some(Instant::now() + AX_RETRY_WAIT),
                     )?
                 };
-                self.publish_choices();
+                // Publish the known windows before querying the application's menu.
+                // The observer refreshes the menu capability with the next catalog scan.
+                self.publish_choices(false);
             }
             if seamless {
                 self.publish_window_frames(&quartz, true, (started, observed))?;
@@ -1087,6 +1114,123 @@ impl DesktopApp {
             );
         }
         Ok(())
+    }
+
+    fn place_initial_windows(
+        &mut self,
+        area: PlacementArea,
+        scale: f64,
+        geometry: Vec<(Window, native::WindowGeometry, LogicalRect)>,
+    ) -> Outcome<Option<(Vec<DesktopWindow>, Instant, Instant)>> {
+        let deadline = Instant::now() + AX_RETRY_WAIT;
+        let tiled = self.stage.is_some();
+        let single = self.windows.len() == 1 && !tiled;
+        if let Some(usable) = area.usable {
+            let fitting = geometry
+                .into_iter()
+                .filter(|(_, _, frame)| {
+                    frame.width <= usable.width && frame.height <= usable.height
+                })
+                .collect::<Vec<_>>();
+            let tiles = self.stage.as_ref().map(|_| {
+                stage::initial_tiles(
+                    usable,
+                    scale,
+                    fitting
+                        .iter()
+                        .map(|(window, _, frame)| (window.id.0, *frame)),
+                )
+            });
+            let mut pending = fitting
+                .into_iter()
+                .map(|(window, geometry, frame)| {
+                    let (x, y) = tiles
+                        .as_ref()
+                        .and_then(|tiles| tiles.get(&window.id.0).copied())
+                        .unwrap_or((usable.x, usable.y));
+                    self.windows
+                        .get_mut(&window)
+                        .expect("saved app window")
+                        .moved = true;
+                    (window, geometry, LogicalRect { x, y, ..frame }, None)
+                })
+                .collect::<Vec<_>>();
+            // When WindowServer has not moved a normal window yet, try again with
+            // its resolved AX element before rereading fullscreen state and geometry.
+            for attempt in 1..=2 {
+                if pending.is_empty() || Instant::now() >= deadline {
+                    break;
+                }
+                let sending = Instant::now();
+                pending.retain_mut(|(window, geometry, wanted, previous)| {
+                    *previous = None;
+                    match geometry.request_frame(*wanted, true) {
+                        Ok(()) | Err(kd_a11y::Error::CannotComplete) => true,
+                        Err(error) => {
+                            tracing::debug!(window_id = window.id.0, %error, "initial app view move needs a fresh window element");
+                            false
+                        }
+                    }
+                });
+                tracing::debug!(
+                    attempt,
+                    requested = pending.len(),
+                    send_ms = sending.elapsed().as_millis(),
+                    "requested initial app view window positions"
+                );
+                let check_until = (Instant::now() + AX_RETRY_INTERVAL).min(deadline);
+                while !pending.is_empty() {
+                    if single && let Some((window, _, _, previous)) = pending.first_mut() {
+                        // Confirm the window by ID before reading the whole desktop for publication.
+                        // A target moving across displays can stay outside the stage for several polls.
+                        let target = WindowTarget {
+                            id: window.id.0,
+                            owner_pid: window.owner.pid,
+                        };
+                        if let Ok(actual) = kd_capture::macos_visible_window(target) {
+                            *previous = actual.as_ref().map(windows::frame);
+                            let fits = previous
+                                .is_some_and(|frame| windows::frame_fits(frame, area.bounds));
+                            let remaining = check_until.saturating_duration_since(Instant::now());
+                            if !fits && !remaining.is_zero() {
+                                thread::sleep(remaining.min(WINDOW_POLL));
+                                continue;
+                            }
+                        }
+                    }
+                    let observed_from = Instant::now();
+                    let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+                    let now = Instant::now();
+                    pending.retain_mut(|(window, _, wanted, previous)| {
+                        let actual = quartz
+                            .iter()
+                            .find(|surface| surface.id == window.id.0 && surface.owner.pid == window.owner.pid)
+                            .map(windows::frame);
+                        let fits = actual.is_some_and(|frame| windows::frame_fits(frame, area.bounds));
+                        let settled = actual == *previous
+                            && (!tiled || actual.is_some_and(|frame| same_rect(frame, *wanted)));
+                        if fits && (settled || now >= check_until) {
+                            self.windows.get_mut(window).expect("saved app window").placed = true;
+                            tracing::debug!(window_id = window.id.0, ?actual, ?wanted, stage = ?area.bounds, "app view window is ready for capture");
+                            return false;
+                        }
+                        *previous = actual;
+                        true
+                    });
+                    if pending.is_empty() && self.windows.values().all(|saved| saved.placed) {
+                        return Ok(Some((quartz, observed_from, now)));
+                    }
+                    if now >= check_until || pending.is_empty() {
+                        break;
+                    }
+                    thread::sleep((check_until - now).min(WINDOW_POLL));
+                }
+            }
+        }
+        for saved in self.windows.values_mut().filter(|saved| !saved.placed) {
+            saved.move_to(&self.registry, area, Some(deadline))?;
+        }
+        Ok(None)
     }
 
     fn restore_unselected_after_creation(
@@ -1210,7 +1354,7 @@ impl DesktopApp {
             _ => return Err(Code::InvalidRequest),
         }
         self.ax_windows = windows::selectable(self.process, &mut self.window_classification)?;
-        self.publish_choices();
+        self.publish_choices(true);
         self.publish_windows(true)
     }
 
@@ -1280,7 +1424,7 @@ impl DesktopApp {
         Ok(())
     }
 
-    fn publish_choices(&mut self) {
+    fn publish_choices(&mut self, refresh_menu: bool) {
         if let Some(choices) = &mut self.choices {
             if let Some(display) = &self.display {
                 let roots = self
@@ -1298,6 +1442,9 @@ impl DesktopApp {
                     })
                     .flat_map(|item| item.sheets.iter().copied());
                 display.select_app_view_windows(roots.chain(sheets));
+            }
+            if refresh_menu {
+                choices.refresh_menu(self.process);
             }
             choices.publish(self.process, &self.ax_windows, |window| {
                 self.windows.contains_key(&window)
@@ -1349,7 +1496,9 @@ impl DesktopApp {
             .lock()
             .expect("window placement changes");
         let scanned_at = Instant::now();
+        DisplayArrangement::position_app_views().map_err(display_error)?;
         let quartz = kd_capture::macos_desktop_windows().map_err(display_error)?;
+        self.recheck_displaced_windows(&quartz)?;
         self.ax_windows = if self.choices.is_some() {
             self.window_classification
                 .selectable(self.process, &quartz, None)?
@@ -1357,7 +1506,6 @@ impl DesktopApp {
             self.window_classification
                 .top_level(self.process, true, &quartz)?
         };
-        DisplayArrangement::position_app_views().map_err(display_error)?;
         if let Some(choices) = &self.choices {
             if let Some(monitor) = hardware_input.filter(|monitor| monitor.is_active()) {
                 let discovered = choices.discovery.discovered(
@@ -1373,7 +1521,7 @@ impl DesktopApp {
                 }
             }
             let result = self.move_windows(false);
-            self.publish_choices();
+            self.publish_choices(true);
             return result;
         }
         let largest = self
@@ -1388,6 +1536,42 @@ impl DesktopApp {
             self.grow_stage(largest)?;
         }
         self.move_windows(false)
+    }
+
+    fn recheck_displaced_windows(&mut self, quartz: &[DesktopWindow]) -> Outcome<()> {
+        let display = self.display.as_ref().ok_or(Code::NotActive)?;
+        let others = display.other_app_view_bounds();
+        if others.is_empty() {
+            return Ok(());
+        }
+        let stage = as_logical(display.bounds().map_err(display_error)?);
+        for surface in quartz
+            .iter()
+            .filter(|surface| surface.owner.pid == self.process.pid)
+        {
+            let window = Window {
+                id: WindowId(surface.id),
+                owner: self.process,
+            };
+            let Some(saved) = self.windows.get_mut(&window).filter(|saved| saved.placed) else {
+                continue;
+            };
+            let actual = windows::frame(surface);
+            if displaced_to_other_stage(actual, stage, &others) {
+                // WindowServer can relocate a window when another virtual display comes online.
+                tracing::debug!(
+                    window_id = window.id.0,
+                    ?actual,
+                    ?stage,
+                    "app view window displaced to another stage"
+                );
+                saved.placed = false;
+                if let Some(placement) = &mut self.stage {
+                    placement.invalidate();
+                }
+            }
+        }
+        Ok(())
     }
 
     fn publish_windows(&mut self, recheck_offscreen: bool) -> Outcome<()> {
@@ -1506,11 +1690,22 @@ impl DesktopApp {
                 Some((window.id, LogicalRect { x, y, ..frame }))
             }
             Action::Activate => {
-                native::activate_application(
-                    window.owner,
-                    Some(window.id),
-                    Instant::now() + Duration::from_millis(300),
-                )
+                let deadline = Instant::now() + Duration::from_secs(1);
+                retry_ax(Some(deadline), || {
+                    native::activate_application(
+                        window.owner,
+                        Some(window.id),
+                        deadline.min(Instant::now() + Duration::from_millis(300)),
+                    )
+                })
+                .inspect_err(|error| {
+                    let actual = kd_capture::macos_visible_window(WindowTarget {
+                        id: window.id.0,
+                        owner_pid: window.owner.pid,
+                    }).ok().flatten().as_ref().map(windows::frame);
+                    let stage = self.display.as_ref().and_then(|display| display.bounds().ok());
+                    tracing::warn!(window_id = window.id.0, ?actual, ?stage, %error, "could not activate app view window");
+                })
                 .map_err(window_error)?;
                 None
             }
@@ -1534,9 +1729,30 @@ impl DesktopApp {
             };
             window.size = (frame.width, frame.height);
         }
-        self.ax_windows = self
+        match self
             .window_classification
-            .top_level(self.process, true, &quartz)?;
+            .top_level(self.process, true, &quartz)
+        {
+            Ok(windows) => {
+                self.ax_windows = windows;
+                self.window_classification.placement_failed = false;
+            }
+            Err(status) => {
+                // The native command has already taken effect. Retain the last AX
+                // inventory until the observer can read the application's windows again.
+                let actual = quartz
+                    .iter()
+                    .find(|surface| {
+                        surface.id == window.id.0 && surface.owner.pid == window.owner.pid
+                    })
+                    .map(windows::frame);
+                let stage = self
+                    .display
+                    .as_ref()
+                    .and_then(|display| display.bounds().ok());
+                tracing::debug!(window_id = window.id.0, action = ?operation.action(), ?actual, ?stage, ?status, "app view window command completed before the accessibility inventory refreshed");
+            }
+        }
         self.publish_window_frames(&quartz, true, (started, observed))
     }
 
@@ -1687,7 +1903,7 @@ impl DesktopApp {
         let old = self.display.take().expect("old app display");
         let old_id = old.id();
         self.display = self.replacement.take();
-        self.publish_choices();
+        self.publish_choices(true);
         old.release_and_wait(RELEASE_WAIT).map_err(display_error)?;
         layout.restore_app_view_layout().map_err(display_error)?;
         let id = self.display.as_ref().expect("replacement app display").id();
@@ -2140,16 +2356,20 @@ fn grow_stage_display(
     growth: &mut StageGrowth,
 ) -> Outcome<PlacementArea> {
     let display_id = display.id();
-    let stage = display.info().map_err(display_error)?;
-    let (width, height) = area.pixels_for_content(content, stage.scale_factor);
+    let scale = display.scale_factor();
+    let current = (
+        (area.bounds.width * scale).round() as u32,
+        (area.bounds.height * scale).round() as u32,
+    );
+    let (width, height) = area.pixels_for_content(content, scale);
     let limit = display.maximum_size();
-    let width = stage.width.max(width.min(limit.0 & !1));
-    let height = stage.height.max(height.min(limit.1 & !1));
-    if (width, height) != (stage.width, stage.height) {
+    let width = current.0.max(width.min(limit.0 & !1));
+    let height = current.1.max(height.min(limit.1 & !1));
+    if (width, height) != current {
         let size = MatchWindowSize {
             width,
             height,
-            hi_dpi: stage.scale_factor == 2.0,
+            hi_dpi: scale == 2.0,
             max_width: limit.0,
             max_height: limit.1,
         };
@@ -2298,6 +2518,13 @@ fn placement_warning(
     tracing::warn!(window_id = window.id.0, pid = window.owner.pid, ?actual, ?stage, %reason, "could not move app view window");
 }
 
+fn displaced_to_other_stage(frame: LogicalRect, stage: LogicalRect, others: &[Rect]) -> bool {
+    !windows::frame_fits(frame, stage)
+        && others
+            .iter()
+            .any(|&other| windows::frame_fits(frame, as_logical(other)))
+}
+
 fn retry_ax<T>(
     deadline: Option<Instant>,
     mut operation: impl FnMut() -> kd_a11y::Result<T>,
@@ -2400,6 +2627,30 @@ mod tests {
             },
             STAGE
         ));
+    }
+
+    #[test]
+    fn recheck_returns_windows_from_another_app_stage() {
+        let other = Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+        };
+        let displaced = LogicalRect {
+            x: 0.0,
+            y: 32.0,
+            width: 680.0,
+            height: 512.0,
+        };
+        assert!(displaced_to_other_stage(displaced, STAGE, &[other]));
+        assert!(!displaced_to_other_stage(BELOW_MENU, STAGE, &[other]));
+        assert!(!displaced_to_other_stage(displaced, STAGE, &[]));
+        let on_desktop = LogicalRect {
+            x: 1400.0,
+            ..displaced
+        };
+        assert!(!displaced_to_other_stage(on_desktop, STAGE, &[other]));
     }
 
     #[test]
