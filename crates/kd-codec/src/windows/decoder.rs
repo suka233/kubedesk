@@ -215,6 +215,9 @@ impl Transform {
                 }
                 Err(error) => {
                     tracing::trace!(codec = ?info.kind, hardware = info.hardware, d3d11, ?mft, %error, "Media Foundation decoder probe rejected candidate");
+                    if matches!(error, Error::NativeDecode(_)) {
+                        return Err(error);
+                    }
                     last_error = error;
                 }
             }

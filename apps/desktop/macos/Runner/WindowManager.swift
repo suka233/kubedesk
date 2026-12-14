@@ -276,7 +276,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
       result(nil)
     case "closeWindow":
       if let id = viewId(), let e = entries[id], !e.closing {
-        if e.kind == .main && DesktopShell.shared.keepInTray { e.window.orderOut(nil) }
+        if e.kind == .main && DesktopShell.shared.keepInTray {
+          e.window.orderOut(nil)
+          sendVisibility(e.window)
+        }
         else { e.window.close() }
       }
       result(nil)
@@ -551,7 +554,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     setRemoteFrame(entry, size: spec.size, position: spec.position)
     result(["viewId": id])
     sendRemoteGeometry(id: id, entry: entry)
-    sendRemoteVisibility(window)
+    sendVisibility(window)
   }
 
   private func updateRemoteWindow(_ entry: Entry, args: [String: Any], result: FlutterResult) {
@@ -828,6 +831,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if let (id, entry) = entry(for: sender) {
       if entry.kind == .main && DesktopShell.shared.keepInTray {
         sender.orderOut(nil)
+        sendVisibility(sender)
       } else {
         send("windowCloseRequested", ["viewId": id, "remoteApp": entry.kind.isRemoteApp])
       }
@@ -851,7 +855,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     } else if entry.kind == .remoteAppPopup {
       if let owner = window.parent {
         owner.removeChildWindow(window)
-        sendRemoteVisibility(owner)
+        sendVisibility(owner)
       }
     }
     send("windowClosed", ["viewId": id, "remoteApp": entry.kind.isRemoteApp])
@@ -916,8 +920,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     pointerLock?.windowLostFocus(w)
     if let (id, e) = entry(for: w), e.kind.isRemoteApp {
       sendRemoteState(id: id, entry: e)
-      sendRemoteVisibility(w)
     }
+    sendVisibility(w)
   }
 
   func windowDidDeminiaturize(_ notification: Notification) {
@@ -926,17 +930,20 @@ final class WindowManager: NSObject, NSWindowDelegate {
   }
 
   func windowDidChangeOcclusionState(_ notification: Notification) {
-    if let window = notification.object as? NSWindow { sendRemoteVisibility(window) }
+    if let window = notification.object as? NSWindow { sendVisibility(window) }
   }
 
-  private func sendRemoteVisibility(_ window: NSWindow) {
+  private func sendVisibility(_ window: NSWindow) {
     let root = window.parent ?? window
-    guard let (id, entry) = entry(for: root), entry.kind == .remoteApp, !entry.closing else {
+    guard let (id, entry) = entry(for: root), !entry.closing,
+      entry.kind == .remoteApp || entry.kind.hasTabChrome else {
       return
     }
-    let visible = !root.isMiniaturized && ([root] + (root.childWindows ?? [])).contains {
-      $0.isVisible && $0.occlusionState.contains(.visible)
-    }
+    let visible = !root.isMiniaturized && (entry.kind.hasTabChrome
+      ? root.isVisible && !NSApp.isHidden
+      : ([root] + (root.childWindows ?? [])).contains {
+        $0.isVisible && $0.occlusionState.contains(.visible)
+      })
     guard entry.reportedVisibility != visible else { return }
     entry.reportedVisibility = visible
     send("windowVisibilityChanged", ["viewId": id, "visible": visible])

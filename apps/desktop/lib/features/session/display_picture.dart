@@ -18,10 +18,14 @@ class DisplayPicture extends StatefulWidget {
     required this.session,
     required this.displayId,
     this.showFailure = true,
+    this.fallbackTextureId,
   });
 
   final RemoteSession session;
   final int displayId;
+
+  /// The desktop texture can keep showing its last frame during a texture handoff.
+  final int? fallbackTextureId;
 
   /// Whether a failure of the display is told over the picture. A second copy of the
   /// picture that only lends its pixels (to paint over what is black in a corner) does
@@ -42,6 +46,7 @@ class _DisplayPictureState extends State<DisplayPicture> {
   StreamSubscription<ui.Image>? _frames;
   StreamSubscription<Map<int, int>>? _textures;
   StreamSubscription<List<int>>? _subscriptions;
+  StreamSubscription<void>? _presentation;
 
   @override
   void initState() {
@@ -52,7 +57,9 @@ class _DisplayPictureState extends State<DisplayPicture> {
   @override
   void didUpdateWidget(DisplayPicture old) {
     super.didUpdateWidget(old);
-    if (old.session != widget.session || old.displayId != widget.displayId) {
+    if (old.session != widget.session ||
+        old.displayId != widget.displayId ||
+        old.fallbackTextureId != widget.fallbackTextureId) {
       _unbind();
       _bind();
     }
@@ -67,6 +74,10 @@ class _DisplayPictureState extends State<DisplayPicture> {
       _bindFrames();
       _rebuild();
     });
+    if (widget.session case final SessionFramePresentation live
+        when widget.fallbackTextureId != null) {
+      _presentation = live.framePresentationChanges.listen((_) => _rebuild());
+    }
   }
 
   void _bindFrames() {
@@ -78,6 +89,7 @@ class _DisplayPictureState extends State<DisplayPicture> {
     unawaited(_frames?.cancel());
     unawaited(_textures?.cancel());
     unawaited(_subscriptions?.cancel());
+    unawaited(_presentation?.cancel());
   }
 
   void _rebuild() {
@@ -93,7 +105,15 @@ class _DisplayPictureState extends State<DisplayPicture> {
 
   @override
   Widget build(BuildContext context) {
-    final texture = _access.textureIdForDisplay(widget.displayId);
+    final fallback = widget.fallbackTextureId;
+    final hasPicture = switch (widget.session) {
+      final SessionFramePresentation live when fallback != null =>
+        live.hasPresentedFrame(displayId: widget.displayId) != false,
+      _ => true,
+    };
+    final texture = fallback != null && !hasPicture
+        ? fallback
+        : _access.textureIdForDisplay(widget.displayId) ?? fallback;
     return Stack(
       fit: StackFit.expand,
       children: [

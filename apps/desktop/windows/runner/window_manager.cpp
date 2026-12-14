@@ -762,6 +762,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       // Dart decides (it may ask first) and then calls closeWindow or quit.
       if (entry->kind == WindowKind::kMain && desktop_.keep_in_tray()) {
         ShowWindow(hwnd, SW_HIDE);
+        SendVisibility(*entry);
       } else {
         Send("windowCloseRequested", {{Value("viewId"), Value(entry->view_id)},
                                       {Value("remoteApp"), Value(remote)}});
@@ -775,11 +776,12 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
            {{Value("viewId"), Value(entry->view_id)},
             {Value("focused"), Value(focused)},
             {Value("remoteApp"), Value(remote)}});
-      SendRemoteVisibility(*entry);
+      SendVisibility(*entry);
       return false;  // the base class moves keyboard focus to the view
     }
     case WM_WINDOWPOSCHANGED:
     case WM_DISPLAYCHANGE:
+      if (!remote) SendVisibility(*entry);
       if (entry->fullscreen && !entry->positioning_fullscreen &&
           !IsIconic(hwnd)) {
         SetFullscreenBounds(*entry,
@@ -790,8 +792,8 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       if (remote) {
         SendRemoteState(*entry);
         ApplyRemoteCorners(*entry);
-        SendRemoteVisibility(*entry);
       }
+      SendVisibility(*entry);
       [[fallthrough]];
     case WM_MOVE:
     case WM_DPICHANGED:
@@ -802,7 +804,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       return false;
     case WM_TIMER:
       if (entry->kind == WindowKind::kRemoteApp && wparam == kRemoteVisibilityTimer) {
-        SendRemoteVisibility(*entry);
+        SendVisibility(*entry);
         *result = 0;
         return true;
       }
@@ -856,10 +858,11 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
   return false;
 }
 
-void WindowManager::SendRemoteVisibility(Entry& entry) {
-  if (entry.kind != WindowKind::kRemoteApp) return;
-  bool visible = WindowHasVisiblePixels(entry.hwnd);
-  if (!visible && HasWindowSurface(entry.hwnd)) {
+void WindowManager::SendVisibility(Entry& entry) {
+  const bool remote = entry.kind == WindowKind::kRemoteApp;
+  if (!remote && entry.kind != WindowKind::kMain && entry.kind != WindowKind::kSession) return;
+  bool visible = remote ? WindowHasVisiblePixels(entry.hwnd) : HasWindowSurface(entry.hwnd);
+  if (remote && !visible && HasWindowSurface(entry.hwnd)) {
     for (const auto& item : entries_) {
       const auto& popup = item.second;
       if (popup.kind == WindowKind::kRemoteAppPopup &&
@@ -870,8 +873,8 @@ void WindowManager::SendRemoteVisibility(Entry& entry) {
       }
     }
   }
-  if (entry.remote.visible == visible) return;
-  entry.remote.visible = visible;
+  if (entry.visible == visible) return;
+  entry.visible = visible;
   Send("windowVisibilityChanged",
        {{Value("viewId"), Value(entry.view_id)}, {Value("visible"), Value(visible)}});
 }
@@ -1058,8 +1061,12 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
       SetImeSuppression(*entry, std::nullopt);
       entry->window->Destroy();
     } else if (entry && entry->kind == WindowKind::kMain) {
-      if (desktop_.keep_in_tray()) ShowWindow(entry->hwnd, SW_HIDE);
-      else RequestQuit();
+      if (desktop_.keep_in_tray()) {
+        ShowWindow(entry->hwnd, SW_HIDE);
+        SendVisibility(*entry);
+      } else {
+        RequestQuit();
+      }
     }
     result->Success();
   } else if (method == "focusWindow") {
@@ -1372,7 +1379,7 @@ void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
   result.Success(Value(Map{{Value("viewId"), Value(id)}}));
   SendRemoteGeometry(created);
   if (!popup) {
-    SendRemoteVisibility(created);
+    SendVisibility(created);
     SetTimer(hwnd, kRemoteVisibilityTimer, kVisibilityIntervalMs, nullptr);
   }
 }

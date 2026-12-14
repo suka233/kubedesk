@@ -136,6 +136,8 @@ class WindowState extends ChangeNotifier {
   final WindowHost host;
   final List<TabState> tabs = [];
   String? activeTabId;
+  bool _visible = true;
+  TabState? _visibleDesktop;
 
   /// Whether the window has keyboard focus.
   final ValueNotifier<bool> focused = ValueNotifier(false);
@@ -163,7 +165,35 @@ class WindowState extends ChangeNotifier {
   /// again, so that tab can be reached.)
   bool get immersive => !isMain && tabs.length == 1 && tabs.first.appView;
 
-  void touch() => notifyListeners();
+  void _setVisible(bool visible) {
+    if (_visible == visible) return;
+    _visible = visible;
+    touch();
+  }
+
+  void _reportDesktop(TabState? tab, bool visible) {
+    final session = tab?.session;
+    if (session == null) return;
+    final views = SessionDisplayViews.of(session);
+    if (tab!.displayId case final id?) {
+      views?.setDisplayVisible(id, visible);
+    } else if (visible) {
+      views?.attachMain();
+    } else {
+      views?.detachMain();
+    }
+  }
+
+  void touch() {
+    final tab = _visible ? activeTab : null;
+    final desktop = tab?.kind == TabKind.session || tab?.displayId != null ? tab : null;
+    if (!identical(desktop, _visibleDesktop)) {
+      _reportDesktop(_visibleDesktop, false);
+      _visibleDesktop = desktop;
+      _reportDesktop(desktop, true);
+    }
+    notifyListeners();
+  }
 }
 
 class _WindowControlsImpl implements WindowControls {
@@ -323,6 +353,9 @@ class Workspace extends ChangeNotifier {
   void dispose() {
     SessionClipboard.activate(null);
     unawaited(_events?.cancel());
+    for (final window in windows) {
+      window._setVisible(false);
+    }
     super.dispose();
   }
 
@@ -433,7 +466,7 @@ class Workspace extends ChangeNotifier {
         ..defaultTitle = defaultTitle;
     }
     final views = SessionDisplayViews.of(session);
-    views?.attachMain();
+    views?.trackDesktop();
     if (pin) tab._pin(true);
     window.tabs.insert(tab.pinned ? _pinnedEnd(window) : index, tab);
     if (wasActive) window.activeTabId = tab.id;
@@ -675,6 +708,7 @@ class Workspace extends ChangeNotifier {
     window.tabs.add(tab);
     window.activeTabId = tab.id;
     windows.add(window);
+    window.touch();
     notifyListeners();
     return true;
   }
@@ -999,7 +1033,6 @@ class Workspace extends ChangeNotifier {
     if (tab.kind == TabKind.session) {
       tab._stopInitialDisplays?.call();
       tab._stopDisplayTitle?.call();
-      SessionDisplayViews.of(tab.session!)?.detachMain();
     }
     final onClose = tab.onClose;
     if (onClose != null) {
@@ -1029,6 +1062,7 @@ class Workspace extends ChangeNotifier {
   }
 
   Future<void> _destroyWindow(WindowState w) async {
+    w._setVisible(false);
     windows.remove(w);
     notifyListeners();
     await host.closeWindow(w.viewId);
@@ -1207,6 +1241,7 @@ class Workspace extends ChangeNotifier {
           final gone = [...w.tabs.where((t) => !t.isHome)];
           final ended = _endTabs(gone);
           w.tabs.clear();
+          w._setVisible(false);
           windows.remove(w);
           notifyListeners();
           for (final session in ended) {
@@ -1220,11 +1255,10 @@ class Workspace extends ChangeNotifier {
         }
       case WindowFullscreenChanged(:final viewId, :final value):
         windowByView(viewId)?.fullscreen.value = value;
+      case WindowVisibilityChanged(:final viewId, :final visible):
+        windowByView(viewId)?._setVisible(visible);
       case WindowFocusChanged() || WindowCloseRequested() || WindowClosed():
-      case WindowGeometryChanged() ||
-          WindowDragEnded() ||
-          WindowStateChanged() ||
-          WindowVisibilityChanged():
+      case WindowGeometryChanged() || WindowDragEnded() || WindowStateChanged():
         break;
       case QuitRequested():
         unawaited(requestCloseWindow(mainWindow.viewId));

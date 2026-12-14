@@ -145,6 +145,33 @@ class _MatchedDisplays extends _FakeDisplays implements MatchWindowAccess {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _PresentingDisplay extends _FakeDisplays implements SessionFramePresentation {
+  _PresentingDisplay() : super(1);
+
+  final _presentations = StreamController<void>.broadcast();
+  bool _presented = false;
+
+  @override
+  int? textureIdForDisplay(int displayId) => 9;
+
+  @override
+  bool hasPresentedFrame({int? displayId}) => _presented;
+
+  @override
+  Stream<void> get framePresentationChanges => _presentations.stream;
+
+  void present() {
+    _presented = true;
+    _presentations.add(null);
+  }
+
+  @override
+  Future<void> close() async {
+    await _presentations.close();
+    await super.close();
+  }
+}
+
 Future<(_MacSession, FakeWindowControls)> _pumpMac(
   WidgetTester tester, {
   _MacSession? session,
@@ -1005,6 +1032,20 @@ void main() {
   });
 
   group('a window for one display', () {
+    testWidgets('keeps the desktop texture until the replacement presents a frame', (tester) async {
+      final session = _PresentingDisplay();
+      addTearDown(session.close);
+      await pumpSession(
+        tester,
+        DisplayPicture(session: session, displayId: 1, fallbackTextureId: 7),
+      );
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 7);
+      session.present();
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 9);
+    });
+
     Future<(_MacSession, FakeWindowControls)> window(WidgetTester tester, {int id = 2}) async {
       final s = _MacSession();
       await s.subscribeDisplays([1, id]);

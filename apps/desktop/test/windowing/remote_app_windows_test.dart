@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart' show Material, TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -290,6 +291,48 @@ void main() {
     registry.unregister(id);
     await tester.pump();
     expect(find.text('Remote window content'), findsNothing);
+    await tester.pumpWidget(const ViewCollection(views: []), wrapWithView: false);
+  });
+
+  testWidgets('clears the active text input before closing the native app view', (tester) async {
+    final workspace = Workspace(
+      host: FakeWindowHost(
+        caps: const WindowCapabilities(platform: 'windows', multiView: true, mainViewId: -1),
+      ),
+    );
+    final settings = SettingsController.instance = SettingsController(
+      MockKubeDeskClient(options: const MockOptions.test()),
+    );
+    final previous = RemoteAppViewRegistry.instance;
+    final registry = RemoteAppViewRegistry.instance = RemoteAppViewRegistry();
+    addTearDown(() => RemoteAppViewRegistry.instance = previous);
+    addTearDown(workspace.dispose);
+    addTearDown(settings.dispose);
+    await workspace.init();
+
+    final calls = <String>[];
+    for (final channel in [SystemChannels.textInput, _channel]) {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+    final id = tester.view.viewId;
+    registry.register(id, (_) => const Material(child: TextField(autofocus: true)));
+    await tester.pumpWidget(MultiViewApp(workspace: workspace), wrapWithView: false);
+    await tester.pumpAndSettle();
+    expect(calls, contains('TextInput.setClient'));
+
+    calls.clear();
+    registry.unregister(id);
+    final closing = RemoteAppWindows(NativeWindowHost()).close(id);
+    await tester.pump();
+    await closing;
+    expect(
+      calls.where((name) => name == 'TextInput.clearClient' || name == 'closeWindow'),
+      ['TextInput.clearClient', 'closeWindow'],
+    );
     await tester.pumpWidget(const ViewCollection(views: []), wrapWithView: false);
   });
 }

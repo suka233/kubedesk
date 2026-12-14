@@ -249,7 +249,7 @@ class WindowStateChanged extends WindowEvent {
   final RemoteAppWindowState state;
 }
 
-/// Whether any of a remote app window can be seen on the controller.
+/// Whether the native window is presented on the controller.
 class WindowVisibilityChanged extends WindowEvent {
   const WindowVisibilityChanged(this.viewId, this.visible);
   final int viewId;
@@ -454,7 +454,16 @@ class NativeWindowHost implements WindowHost {
   }
 
   @override
-  Future<void> closeWindow(int viewId) => _call('closeWindow', {'viewId': viewId});
+  Future<void> closeWindow(int viewId) async {
+    final binding = WidgetsBinding.instance;
+    if (binding.framesEnabled && binding.platformDispatcher.views.any((v) => v.viewId == viewId)) {
+      // The caller removed the view's content. Let it dispose its text input
+      // connection while the platform can still address the Flutter view.
+      await binding.endOfFrame;
+    }
+    await _call('closeWindow', {'viewId': viewId});
+  }
+
   @override
   Future<void> quitIfNoWindows() => _call('quitIfNoWindows', {});
   @override

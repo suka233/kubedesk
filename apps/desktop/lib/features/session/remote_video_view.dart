@@ -271,7 +271,10 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
       return _displayById(_data.cursor.value.displayId) ?? _data.displays.value.firstOrNull;
     }
     final id = widget.displayId;
-    return id == null ? _data.currentDisplay : _displayById(id);
+    return id == null
+        ? _displayById(SessionDisplayViews.of(widget.session)?.mainDisplayId) ??
+              _data.currentDisplay
+        : _displayById(id);
   }
 
   /// Everything that decides whether input is live and so which pointer and
@@ -1479,11 +1482,18 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
     final texture = widget.session.textureId;
     // A session that can carry several displays says which one a cursor is on.
     final shown = access == null ? null : _shownDisplay?.id;
+    final useDisplayTexture = SessionDisplayViews.of(widget.session)?.usesDesktopDisplayTexture;
+    final displayTexture = own ?? (useDisplayTexture == true ? shown : null);
     return [
-      if (own != null && access != null)
+      if (displayTexture != null && access != null)
         Positioned.fromRect(
           rect: layout.picture,
-          child: DisplayPicture(session: widget.session, displayId: own),
+          child: DisplayPicture(
+            session: widget.session,
+            displayId: displayTexture,
+            showFailure: own != null,
+            fallbackTextureId: own == null ? texture : null,
+          ),
         )
       else if (texture != null)
         Positioned.fromRect(

@@ -815,19 +815,20 @@ void main() {
       expect(find.byKey(const ValueKey('app-view-end-entry')), findsOneWidget);
     });
 
-    appTest('only the app is subscribed until the app view ends', (tester) async {
+    appTest('opening an app keeps the visible desktop subscribed', (tester) async {
       final s = _AppMac();
       addTearDown(s.close);
       final (appView, _, _) = await _openBoth(tester, s);
       final id = appView.display!.id;
       final views = SessionDisplayViews.of(s)!;
-      expect(find.byKey(const ValueKey('app-view-resume-desktop')), findsOneWidget);
+      expect(s.subscribedDisplayIds, [1, id]);
+      expect(find.byKey(const ValueKey('app-view-resume-desktop')), findsNothing);
       await views.followMain(2);
       await _settle(tester);
-      expect(s.subscribedDisplayIds, [id]);
+      expect(s.subscribedDisplayIds, [2, id]);
       await appView.endNow();
       await _settle(tester);
-      expect(s.subscribedDisplayIds, [1]);
+      expect(s.subscribedDisplayIds, [2]);
     });
 
     appTest('a matched display stays subscribed beside an app', (tester) async {
@@ -839,7 +840,7 @@ void main() {
       expect(s.subscribedDisplayIds, unorderedEquals([matched.id, appView.display!.id]));
       await s.endMatchWindow();
       await _settle(tester);
-      expect(s.subscribedDisplayIds, [appView.display!.id]);
+      expect(s.subscribedDisplayIds, [1, appView.display!.id]);
     });
   });
 
