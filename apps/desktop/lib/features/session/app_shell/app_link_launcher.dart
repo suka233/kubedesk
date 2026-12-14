@@ -13,6 +13,8 @@ import '../../../windowing/workspace.dart';
 import '../../connect/connect_errors.dart';
 import '../../connect/connect_flow.dart';
 import '../app_view_text.dart';
+import '../app_windows/app_window_choice.dart' show RemoteAppOpenChoice;
+import '../app_windows/app_window_open.dart';
 import '../session_app_view.dart';
 import 'app_opening.dart';
 import 'app_target.dart';
@@ -284,12 +286,22 @@ class AppLinkLauncher extends ChangeNotifier {
       }
       progress.setApp(app.name, app.iconPng);
       final appView = root.forApp(app);
+      var declined = false;
       await appView.open(
         app,
         controls: workspace.mainWindow.controls,
         title: l.appViewWindowTitle,
         view: _view?.call(),
+        chooseWindows: (plan) async {
+          final choice = await _askWindows(app, plan, progress);
+          declined = choice == null;
+          return choice;
+        },
       );
+      if (declined || progress.cancelled) {
+        await _abandon(session, owned, progress);
+        return AppLinkResult.cancelled;
+      }
       if (appView.phase == AppViewPhase.failed) {
         return await _fail(link, progress, session, owned, appView.failureCode);
       }
@@ -472,6 +484,30 @@ class AppLinkLauncher extends ChangeNotifier {
 
     _ownedChecks[session] = check;
     root.addListener(check);
+  }
+
+  /// Asks which windows of [app] to open, where it has more than one and nothing was chosen
+  /// before. It is a question for a person, so it is asked in the main window like those of
+  /// a connection; the card stands aside until it is answered. Null where the person gave
+  /// up. Where there is no main window to ask in, the window that is in front is opened.
+  Future<RemoteAppOpenChoice?> _askWindows(
+    WorkspaceApp app,
+    RemoteAppOpenPlan plan,
+    AppOpeningProgress progress,
+  ) async {
+    await presenter.showMain().then<void>((_) {}, onError: (Object _) {});
+    var context = mainContext?.call();
+    if (context == null) {
+      await WidgetsBinding.instance.endOfFrame;
+      context = mainContext?.call();
+    }
+    if (context == null || !context.mounted) return frontWindowChoice(plan);
+    await presenter.hide();
+    if (progress.cancelled) return null;
+    if (!context.mounted) return frontWindowChoice(plan);
+    final choice = await askWhichWindows(context, app, plan);
+    if (choice != null && !progress.cancelled) unawaited(presenter.show(progress));
+    return choice;
   }
 
   /// Puts away what an opening that stopped left: the card, and a connection that this

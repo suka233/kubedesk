@@ -22,6 +22,16 @@
     "desc": "Status in the capsule while the window is minimized or covered all over, so that hardly any picture comes in",
     "placeholders": {"fps": "int"}
   },
+  "appIslandStatusWaiting": {
+    "en": "Waiting for picture",
+    "zh": "等待画面",
+    "desc": "Status in the capsule of a remote app's window that has not had its first picture yet: it says so instead of the rate the pictures come in at"
+  },
+  "appIslandStatusNoPicture": {
+    "en": "No picture",
+    "zh": "没有画面",
+    "desc": "Status in the capsule of a remote app's window whose picture failed on the way and has not come back"
+  },
   "appIslandMore": {
     "en": "More",
     "zh": "更多",

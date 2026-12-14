@@ -419,7 +419,7 @@
   "@appFilesDropFailed": {
     "description": "Error after attempting to paste a file selection"
   },
-  "appWindowFrontmost": "Current",
+  "appWindowFrontmost": "In front",
   "@appWindowFrontmost": {
     "description": "Small label next to the title of the window of a remote app that is in front on the other computer, in the list of windows to open and in the menu of the capsule"
   },
@@ -448,13 +448,9 @@
   "@windowPickerNewWindowHint": {
     "description": "Second line of the entry that opens a new window: it says that the windows the app already has on the other computer are not moved"
   },
-  "windowPickerExistingAfterNew": "Or choose existing windows (any number)",
-  "@windowPickerExistingAfterNew": {
-    "description": "Heading above the windows the app already has, in the dialog where the first entry opens a new window instead. Choosing one of them takes the choice off the new window"
-  },
   "windowPickerExisting": "Windows on the other computer (any number)",
   "@windowPickerExisting": {
-    "description": "Heading above the windows the app already has, in the dialog where the app cannot open a new window"
+    "description": "Heading above the windows the app already has, in the dialog that asks which windows of a remote app to open. Choosing a new window instead takes the choice off all of them"
   },
   "windowPickerRemember": "Remember my choice",
   "@windowPickerRemember": {
@@ -506,6 +502,43 @@
       }
     }
   },
+  "appWindowOpenFailed": "Could not open the window: {reason}",
+  "@appWindowOpenFailed": {
+    "description": "Short note at the bottom of a remote app's window when asking for one more window of the app (from the menu of the capsule) did not work. {reason} says why",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appWindowOpeningMore": "Opening the window…",
+  "@appWindowOpeningMore": {
+    "description": "Short note at the bottom of a remote app's window while the other computer is asked for one more window of the app and has not answered yet"
+  },
+  "appWindowFailNotFound": "This window could not be found",
+  "@appWindowFailNotFound": {
+    "description": "Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer no longer has the window's stream"
+  },
+  "appWindowFailCapture": "The other computer cannot capture this window",
+  "@appWindowFailCapture": {
+    "description": "Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer could not capture the window"
+  },
+  "appWindowFailEncode": "The other computer cannot encode this window",
+  "@appWindowFailEncode": {
+    "description": "Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer could not encode the window's picture"
+  },
+  "appWindowFailDecode": "The picture of this window cannot be decoded here",
+  "@appWindowFailDecode": {
+    "description": "Reason shown in the place of the picture of a remote app's window whose picture failed: this computer could not decode it"
+  },
+  "appWindowFailTexture": "The picture of this window cannot be shown",
+  "@appWindowFailTexture": {
+    "description": "Reason shown in the place of the picture of a remote app's window whose picture failed: this computer has no texture to draw it on"
+  },
+  "appWindowFailUnavailable": "The picture of this window is not available right now",
+  "@appWindowFailUnavailable": {
+    "description": "Reason shown in the place of the picture of a remote app's window whose picture failed, for a failure that has no words of its own"
+  },
   "appIslandLabel": "Window controls",
   "@appIslandLabel": {
     "description": "Accessible name of the small black capsule at the top of a remote app's window: it says how the picture is coming in, and holds the buttons to minimize, maximize, close the window and open its menu"
@@ -536,6 +569,14 @@
         "type": "int"
       }
     }
+  },
+  "appIslandStatusWaiting": "Waiting for picture",
+  "@appIslandStatusWaiting": {
+    "description": "Status in the capsule of a remote app's window that has not had its first picture yet: it says so instead of the rate the pictures come in at"
+  },
+  "appIslandStatusNoPicture": "No picture",
+  "@appIslandStatusNoPicture": {
+    "description": "Status in the capsule of a remote app's window whose picture failed on the way and has not come back"
   },
   "appIslandMore": "More",
   "@appIslandMore": {
@@ -4085,7 +4126,7 @@
       }
     }
   },
-  "appViewOpeningHint": "The other computer moves the app's windows onto a screen of its own. This can take a few seconds.",
+  "appViewOpeningHint": "The other computer is getting the app's windows ready. This can take a few seconds.",
   "appViewOpeningToolbarHint": "Once it is open, rest the pointer at the top middle of its window, or press Ctrl+Alt+Shift+T, for its controls.",
   "@appViewOpeningToolbarHint": {
     "description": "Second line of the card shown while a remote app opens: where the controls of its windows are (the small island at the top of a window, or the toolbar where the app is in the session's window), as they are tucked away by default"
@@ -4252,7 +4293,7 @@
       }
     }
   },
-  "appViewEndedBody": "The app's windows were put back on the other computer's screen.",
+  "appViewEndedBody": "The windows that were brought over are back where they were on the other computer.",
   "appViewEndedDisconnected": "The connection ended, and so did the remote app",
   "appPickerClearSearch": "Clear",
   "appViewFullDesktopAction": "Switch to full desktop",

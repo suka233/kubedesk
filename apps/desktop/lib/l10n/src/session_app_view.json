@@ -230,8 +230,8 @@
     }
   },
   "appViewOpeningHint": {
-    "en": "The other computer moves the app's windows onto a screen of its own. This can take a few seconds.",
-    "zh": "对方电脑正在把应用的窗口搬到单独的屏幕上，可能要几秒。"
+    "en": "The other computer is getting the app's windows ready. This can take a few seconds.",
+    "zh": "对方电脑正在准备应用的窗口，可能要几秒。"
   },
   "appViewOpeningToolbarHint": {
     "en": "Once it is open, rest the pointer at the top middle of its window, or press Ctrl+Alt+Shift+T, for its controls.",
@@ -426,8 +426,8 @@
     }
   },
   "appViewEndedBody": {
-    "en": "The app's windows were put back on the other computer's screen.",
-    "zh": "应用的窗口已经回到对方电脑的屏幕上。"
+    "en": "The windows that were brought over are back where they were on the other computer.",
+    "zh": "带过来的窗口已经回到对方电脑上原来的位置。"
   },
   "appViewEndedDisconnected": {
     "en": "The connection ended, and so did the remote app",

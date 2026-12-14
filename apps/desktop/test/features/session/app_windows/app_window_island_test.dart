@@ -25,6 +25,7 @@ class _Host extends StatefulWidget {
     this.fps,
     this.sizing = false,
     this.paused = false,
+    this.picture = AppIslandPicture.ready,
     this.canQuit = true,
     this.initialDock = AppIslandDock.center,
     this.clearLeft = kAppIslandClearLeft,
@@ -40,6 +41,7 @@ class _Host extends StatefulWidget {
   final double? fps;
   final bool sizing;
   final bool paused;
+  final AppIslandPicture picture;
   final bool canQuit;
   final AppIslandDock initialDock;
   final double clearLeft;
@@ -77,6 +79,7 @@ class _HostState extends State<_Host> {
               framesPerSecond: widget.fps,
               sizing: widget.sizing,
               paused: widget.paused,
+              picture: widget.picture,
               maximized: widget.maximized,
               dock: dock,
               clearLeft: widget.clearLeft,
@@ -779,11 +782,19 @@ void main() {
       double? fps,
       bool sizing = false,
       bool paused = false,
+      AppIslandPicture picture = AppIslandPicture.ready,
       Locale locale = const Locale('en'),
     }) async {
       await _pump(
         tester,
-        _Host(note: (_) {}, presence: presence, fps: fps, sizing: sizing, paused: paused),
+        _Host(
+          note: (_) {},
+          presence: presence,
+          fps: fps,
+          sizing: sizing,
+          paused: paused,
+          picture: picture,
+        ),
         locale: locale,
       );
       return tester.widget<Text>(find.byKey(_status)).data!;
@@ -819,8 +830,51 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
+    testWidgets('a window that has had no picture yet says it waits, not the rate', (tester) async {
+      for (final presence in AppWindowPresence.values) {
+        expect(
+          await says(tester, presence: presence, picture: AppIslandPicture.waiting),
+          'Waiting for picture',
+          reason: presence.name,
+        );
+      }
+      // The rest of what it knows does not come before it.
+      expect(
+        await says(tester, sizing: true, picture: AppIslandPicture.waiting),
+        'Waiting for picture',
+      );
+      // A window that is paused has no picture to wait for.
+      expect(await says(tester, paused: true, picture: AppIslandPicture.waiting), 'Paused');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('a window whose picture failed says there is none', (tester) async {
+      expect(await says(tester, picture: AppIslandPicture.failed), 'No picture');
+      expect(
+        await says(
+          tester,
+          presence: AppWindowPresence.background,
+          picture: AppIslandPicture.failed,
+        ),
+        'No picture',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('waiting and failing have a mark of their own, not the dot of a picture', (
+      tester,
+    ) async {
+      await _pump(tester, _Host(note: (_) {}, picture: AppIslandPicture.waiting));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await _pump(tester, _Host(note: (_) {}, picture: AppIslandPicture.failed));
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('speaks Chinese', (tester) async {
       const zh = Locale('zh');
+      expect(await says(tester, picture: AppIslandPicture.waiting, locale: zh), '等待画面');
+      expect(await says(tester, picture: AppIslandPicture.failed, locale: zh), '没有画面');
       expect(await says(tester, locale: zh), '60 帧 · 清晰');
       expect(await says(tester, presence: AppWindowPresence.background, locale: zh), '15 帧 · 后台');
       expect(await says(tester, sizing: true, locale: zh), '正在调整大小…');

@@ -835,7 +835,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appFilesDropFailed => 'Could not paste the dropped files.';
 
   @override
-  String get appWindowFrontmost => 'Current';
+  String get appWindowFrontmost => 'In front';
 
   @override
   String get appWindowUntitled => 'Untitled window';
@@ -854,9 +854,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get windowPickerNewWindowHint =>
       'Created on the other computer. The windows it already has stay where they are.';
-
-  @override
-  String get windowPickerExistingAfterNew => 'Or choose existing windows (any number)';
 
   @override
   String get windowPickerExisting => 'Windows on the other computer (any number)';
@@ -898,6 +895,32 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String appWindowOpenFailed(String reason) {
+    return 'Could not open the window: $reason';
+  }
+
+  @override
+  String get appWindowOpeningMore => 'Opening the window…';
+
+  @override
+  String get appWindowFailNotFound => 'This window could not be found';
+
+  @override
+  String get appWindowFailCapture => 'The other computer cannot capture this window';
+
+  @override
+  String get appWindowFailEncode => 'The other computer cannot encode this window';
+
+  @override
+  String get appWindowFailDecode => 'The picture of this window cannot be decoded here';
+
+  @override
+  String get appWindowFailTexture => 'The picture of this window cannot be shown';
+
+  @override
+  String get appWindowFailUnavailable => 'The picture of this window is not available right now';
+
+  @override
   String get appIslandLabel => 'Window controls';
 
   @override
@@ -914,6 +937,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String appIslandStatusHidden(int fps) {
     return '$fps fps · Hidden';
   }
+
+  @override
+  String get appIslandStatusWaiting => 'Waiting for picture';
+
+  @override
+  String get appIslandStatusNoPicture => 'No picture';
 
   @override
   String get appIslandMore => 'More';
@@ -5733,7 +5762,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appViewOpeningHint =>
-      'The other computer moves the app\'s windows onto a screen of its own. This can take a few seconds.';
+      'The other computer is getting the app\'s windows ready. This can take a few seconds.';
 
   @override
   String get appViewOpeningToolbarHint =>
@@ -5875,7 +5904,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appViewEndedBody =>
-      'The app\'s windows were put back on the other computer\'s screen.';
+      'The windows that were brought over are back where they were on the other computer.';
 
   @override
   String get appViewEndedDisconnected => 'The connection ended, and so did the remote app';

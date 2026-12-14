@@ -20,6 +20,8 @@ import 'package:kubedesk_desktop/windowing/workspace.dart';
 
 import '../../../windowing/fake_window_host.dart';
 import '../../install/_fake_installer_offers.dart';
+import '../_harness.dart' show SessionHarness;
+import '../app_windows/_late_pictures.dart';
 import '../app_windows/_seamless_harness.dart';
 import '_shell_harness.dart';
 
@@ -968,5 +970,108 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('app-link-failed')), findsNothing);
     expect(launcher.mainContext, isNull);
+  });
+
+  group('an app with several windows', () {
+    const catalog = AppViewWindowCatalog(
+      canOpenNewWindow: true,
+      windows: [
+        AppViewWindowChoice(windowId: 71, title: 'Meeting notes', frontmost: true),
+        AppViewWindowChoice(windowId: 72, title: 'Shopping list'),
+      ],
+    );
+    const open = ValueKey('window-picker-open');
+
+    /// The main window of the program, which the launcher asks its questions in.
+    Future<void> mainWindow(WidgetTester tester, LauncherRig r) => tester.pumpWidget(
+      SessionHarness(
+        child: Builder(
+          builder: (context) {
+            r.launcher.mainContext = () => context;
+            return const SizedBox.expand();
+          },
+        ),
+      ),
+    );
+
+    seamlessTest('asks which to open in the main window, and the card stands aside meanwhile', (
+      tester,
+    ) async {
+      final session = LateMac(pictures: true, catalog: catalog);
+      final r = await LauncherRig.create(session: session);
+      await mainWindow(tester, r);
+      AppLinkResult? result;
+      unawaited(r.launcher.open(_chrome).then((value) => result = value));
+      await settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.byKey(open), findsOneWidget);
+      expect(find.text('Choose windows to open'), findsOneWidget);
+      expect(r.presenter.mainShown, 1, reason: 'the main window comes up for the question');
+      expect(r.presenter.hidden, 1);
+      expect(r.presenter.shown, 1, reason: 'the card does not come back before it is answered');
+      expect(result, isNull);
+
+      // The window in front is chosen; one more is added, and the app opens with both.
+      await tester.tap(find.byKey(const ValueKey('window-picker-row-72')));
+      await tester.tap(find.byKey(open));
+      await tester.pumpAndSettle();
+      expect(r.presenter.shown, 2, reason: 'the card is back while the app opens');
+      await r.listWindows(tester);
+      expect(result, AppLinkResult.opened);
+      expect(session.selections.single.windowIds, [71, 72]);
+      expect(r.launcher.failure, isNull);
+    });
+
+    seamlessTest('giving up at the question opens nothing, and is not a failure', (tester) async {
+      final session = LateMac(pictures: true, catalog: catalog);
+      final r = await LauncherRig.create(session: session);
+      await mainWindow(tester, r);
+      AppLinkResult? result;
+      unawaited(r.launcher.open(_chrome).then((value) => result = value));
+      await settle(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('window-picker-cancel')));
+      await tester.pumpAndSettle();
+      await settle(tester);
+      expect(result, AppLinkResult.cancelled);
+      expect(r.launcher.failure, isNull);
+      expect(session.selections, isEmpty);
+      expect(session.started, isEmpty);
+      expect(r.presenter.shown, 1);
+      expect(session.currentState.isClosed, isTrue, reason: 'the connection this made is put away');
+    });
+
+    seamlessTest('opens the window in front where there is no main window to ask in', (
+      tester,
+    ) async {
+      final session = LateMac(pictures: true, catalog: catalog);
+      final r = await LauncherRig.create(session: session);
+      AppLinkResult? result;
+      unawaited(r.launcher.open(_chrome).then((value) => result = value));
+      await settle(tester);
+      await r.listWindows(tester);
+      expect(result, AppLinkResult.opened);
+      expect(find.byKey(open), findsNothing);
+      expect(session.selections.single.windowIds, [71]);
+    });
+
+    seamlessTest('does not ask for an app with one window', (tester) async {
+      final session = LateMac(
+        pictures: true,
+        catalog: const AppViewWindowCatalog(
+          canOpenNewWindow: true,
+          windows: [AppViewWindowChoice(windowId: 71, title: 'Only', frontmost: true)],
+        ),
+      );
+      final r = await LauncherRig.create(session: session);
+      await mainWindow(tester, r);
+      AppLinkResult? result;
+      unawaited(r.launcher.open(_chrome).then((value) => result = value));
+      await settle(tester);
+      await r.listWindows(tester);
+      expect(find.byKey(open), findsNothing);
+      expect(result, AppLinkResult.opened);
+      expect(r.presenter.mainShown, 0);
+    });
   });
 }
