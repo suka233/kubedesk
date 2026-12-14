@@ -20,11 +20,9 @@ String appWindowFailureText(AppLocalizations l, String code) => switch (code) {
 /// Whether the first picture of a window of a remote app has come, and whether the
 /// picture of its stream has failed, for what stands over the window until it has.
 ///
-/// A picture is there once any of what a session says of it says so: the texture of the
-/// stream presented a frame, the statistics have decoded frames of the stream, or (where
-/// there is no texture) a frame of it arrived as an image. Once it has come it stays: a
-/// window that had a picture does not go back to waiting for one when its stream is
-/// replaced, or paused and resumed.
+/// A shared stage window needs a presented frame with its crop. For an independent
+/// stream, its first texture, frame statistics or image is enough. Once a window
+/// has had a picture it stays ready across stream changes and pauses.
 ///
 /// A failure is the session's word for the stream ([DisplayStreamFailure]). It ends when
 /// the stream recovers, is no longer subscribed, shows a picture, or is tried again with
@@ -42,6 +40,9 @@ class AppWindowFirstPicture extends ChangeNotifier {
     if (session case final SessionFramePresentation presentation) {
       _subscriptions.add(presentation.framePresentationChanges.listen((_) => _look()));
     }
+    if (session case final AppViewStagePresentation stage) {
+      _subscriptions.add(stage.appStageFrameChanges.listen((_) => _look()));
+    }
   }
 
   final RemoteSession session;
@@ -50,6 +51,7 @@ class AppWindowFirstPicture extends ChangeNotifier {
   final List<StreamSubscription<Object?>> _subscriptions = [];
   StreamSubscription<ui.Image>? _frames;
   int? _stream;
+  int? _stageWindowId;
   bool _shown = false;
   String? _failure;
   bool _disposed = false;
@@ -60,11 +62,13 @@ class AppWindowFirstPicture extends ChangeNotifier {
   /// The code of the failure of the stream's picture, while it has one.
   String? get failure => _failure;
 
-  /// The stream whose picture the window shows has changed (or is not there yet).
-  void follow(int? stream) {
-    if (stream == _stream) return;
+  /// Selects the stream and, on a shared stage, the window whose crop it carries.
+  void follow(int? stream, {int? stageWindowId}) {
+    final streamChanged = stream != _stream;
+    if (!streamChanged && stageWindowId == _stageWindowId) return;
     _stream = stream;
-    if (_failure != null) {
+    _stageWindowId = stageWindowId;
+    if (streamChanged && _failure != null) {
       _failure = null;
       notifyListeners();
     }
@@ -83,7 +87,7 @@ class AppWindowFirstPicture extends ChangeNotifier {
     unawaited(_frames?.cancel());
     _frames = null;
     final stream = _stream;
-    if (stream == null) return;
+    if (stream == null || _stageWindowId != null) return;
     _frames = session.displayAccess?.framesForDisplay(stream)?.listen((_) => _arrived());
   }
 
@@ -99,6 +103,13 @@ class AppWindowFirstPicture extends ChangeNotifier {
   void _look() {
     final stream = _stream;
     if (_shown || _disposed || stream == null) return;
+    if (_stageWindowId case final windowId?) {
+      if (session case final AppViewStagePresentation stage
+          when stage.appStageFrame(stream)?.crops.containsKey(windowId) == true) {
+        _arrived();
+      }
+      return;
+    }
     final sizes = stats.value;
     final presented = switch (session) {
       final SessionFramePresentation presentation => presentation.hasPresentedFrame(

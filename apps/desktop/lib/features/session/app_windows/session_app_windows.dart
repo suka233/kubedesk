@@ -150,7 +150,7 @@ class AppLocalPopup extends ChangeNotifier {
 /// a native window of its size, one that is gone has its window closed, and a menu that
 /// reaches out of its window gets a window of its own where it belongs on the screen.
 /// Size and keyboard focus follow the user's local window. A window closed here
-/// stays out of the local window list until the application is opened again.
+/// stays out of the local window list until it or the application is opened again.
 ///
 /// Like [SessionAppView], which owns it, one is kept per session.
 class SessionAppWindows extends ChangeNotifier {
@@ -171,7 +171,8 @@ class SessionAppWindows extends ChangeNotifier {
   late final AppPointerSender _sender;
   AppViewWindows? _latest;
   final Map<int, AppLocalWindow> _windows = {};
-  final Set<int> _locallyClosed = {};
+  // A closed window keeps its entry while its subscription request is pending.
+  final Map<int, Future<void>?> _locallyClosed = {};
   final Map<int, AppLocalWindow> _byView = {};
   final Map<int, AppLocalPopup> _popups = {};
   final Map<int, AppLocalPopup> _popupsByView = {};
@@ -193,6 +194,16 @@ class SessionAppWindows extends ChangeNotifier {
 
   /// The windows, in no particular order.
   Iterable<AppLocalWindow> get windows => _windows.values;
+
+  /// Windows still on the stage that the user closed on this computer.
+  Iterable<AppViewWindow> get locallyClosedWindows {
+    if (!on) return const [];
+    return _latest?.topLevel.where((window) => _locallyClosed.containsKey(window.windowId)) ??
+        const [];
+  }
+
+  /// Whether this top-level window is already on the active stage.
+  bool hasStagedWindow(int windowId) => on && _latest?.byId(windowId)?.isTopLevel == true;
 
   /// The popups that have a window of their own.
   Iterable<AppLocalPopup> get popups => _popups.values;
@@ -310,7 +321,7 @@ class SessionAppWindows extends ChangeNotifier {
     }
     // The one in front is opened last, so that it is in front.
     for (final top in tops.reversed) {
-      if (_locallyClosed.contains(top.windowId)) continue;
+      if (_locallyClosed.containsKey(top.windowId)) continue;
       final children = snapshot.childrenOf(top.windowId);
       final known = _windows[top.windowId];
       if (known == null) {
@@ -337,18 +348,21 @@ class SessionAppWindows extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool get _hasUnclosedWindows =>
-      _latest?.topLevel.any((top) => !_locallyClosed.contains(top.windowId)) ?? false;
+  bool get _hasWindowsToShow =>
+      _latest?.topLevel.any(
+        (top) => !_locallyClosed.containsKey(top.windowId) || _locallyClosed[top.windowId] != null,
+      ) ??
+      false;
 
   void _watchEmpty() {
-    if (_hasUnclosedWindows || !_hadWindows) {
+    if (_hasWindowsToShow || !_hadWindows) {
       _emptyTimer?.cancel();
       _emptyTimer = null;
       return;
     }
     _emptyTimer ??= Timer(kAppWindowsEmptyEnd, () {
       _emptyTimer = null;
-      if (_disposed || !on || _windows.isNotEmpty || _hasUnclosedWindows) return;
+      if (_disposed || !on || _windows.isNotEmpty || _hasWindowsToShow) return;
       unawaited(appView.endNow());
     });
   }
@@ -790,7 +804,7 @@ class SessionAppWindows extends ChangeNotifier {
   Future<void> _closeLocal(AppLocalWindow window, {required bool nativeClosed}) async {
     final host = _host;
     if (host == null || window._closing) return;
-    _locallyClosed.add(window.id);
+    _locallyClosed[window.id] = null;
     final closing = _closeWindow(host, window, nativeClosed: nativeClosed);
     final unsubscribe = _safe(
       access.setAppViewWindowsSubscribed(
@@ -858,26 +872,55 @@ class SessionAppWindows extends ChangeNotifier {
     );
   }
 
+  /// Handles an open request for a window already on the stage.
+  Future<bool> openStagedWindow(int windowId) async {
+    if (_disposed || !hasStagedWindow(windowId)) return false;
+    if (_locallyClosed.containsKey(windowId)) {
+      await (_locallyClosed[windowId] ?? _reopenLocalWindows([windowId]));
+    }
+    return true;
+  }
+
+  Future<void> _reopenLocalWindows(List<int> ids) async {
+    final request = Future<void>.sync(
+      () => access.setAppViewWindowsSubscribed(ids, appViewId: appView.appViewId, subscribed: true),
+    );
+    for (final id in ids) {
+      _locallyClosed[id] = request;
+    }
+    _watchEmpty();
+    try {
+      await request;
+      _locallyClosed.removeWhere((_, pending) => identical(pending, request));
+      _requestSync();
+    } finally {
+      for (final id in ids) {
+        if (identical(_locallyClosed[id], request)) _locallyClosed[id] = null;
+      }
+      if (!_disposed) _watchEmpty();
+    }
+  }
+
   /// Reopens locally closed windows and brings the application to the front.
   void bringForward() {
-    if (_locallyClosed.isNotEmpty && on) {
-      final ids = _locallyClosed.toList();
-      _locallyClosed.clear();
-      _watchEmpty();
-      unawaited(
-        _safe(
-          access.setAppViewWindowsSubscribed(
-            ids,
-            appViewId: appView.appViewId,
-            subscribed: true,
-          ),
-        ),
-      );
-      _raiseAfterSync = true;
-      _requestSync();
+    if (_locallyClosed.isEmpty || !on) {
+      _raiseWindows();
       return;
     }
-    _raiseWindows();
+    final viewId = appView.appViewId;
+    final pending = _locallyClosed.values.nonNulls.toSet();
+    final ids = [
+      for (final entry in _locallyClosed.entries)
+        if (entry.value == null) entry.key,
+    ];
+    if (ids.isNotEmpty) pending.add(_reopenLocalWindows(ids));
+    unawaited(
+      _safe(Future.wait(pending)).then((_) {
+        if (_disposed || !on || appView.appViewId != viewId) return;
+        _raiseAfterSync = true;
+        _requestSync();
+      }),
+    );
   }
 
   void _raiseWindows() {

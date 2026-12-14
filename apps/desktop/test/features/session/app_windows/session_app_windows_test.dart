@@ -40,6 +40,28 @@ class _LegacySubscriptionMac extends SeamlessMac {
   }) async {}
 }
 
+class _GatedSubscriptionMac extends SeamlessMac {
+  final reopenRequests = <List<int>>[];
+  Completer<void>? reopenGate;
+
+  @override
+  Future<void> setAppViewWindowsSubscribed(
+    List<int> windowIds, {
+    int? appViewId,
+    required bool subscribed,
+  }) async {
+    if (subscribed) {
+      reopenRequests.add(windowIds);
+      await reopenGate?.future;
+    }
+    await super.setAppViewWindowsSubscribed(
+      windowIds,
+      appViewId: appViewId,
+      subscribed: subscribed,
+    );
+  }
+}
+
 void main() {
   group('opening the app as windows', () {
     seamlessTest('asks the other computer for windows, and makes none before it lists them', (
@@ -613,6 +635,37 @@ void main() {
       expect(rig.app.active, isFalse);
       expect(rig.host.emptyQuitChecks, 1);
       expect(rig.session.appViewWindowLog, isEmpty);
+    });
+
+    seamlessTest('a failed reopen stays in the menu and concurrent requests share a subscription', (
+      tester,
+    ) async {
+      final session = _GatedSubscriptionMac()..reopenGate = Completer<void>();
+      final rig = SeamlessRig.create(session: session);
+      await rig.open(tester);
+      await rig.list(tester, [window(1), window(2)]);
+      await rig.windows.closeLocal(rig.windows.windowById(2)!);
+
+      const error = KdError('app_view_window_busy', 'busy');
+      final first = expectLater(rig.app.openWindow(2), throwsA(same(error)));
+      final second = expectLater(rig.app.openWindow(2), throwsA(same(error)));
+      expect(session.reopenRequests, [
+        [2],
+      ]);
+      session.reopenGate!.completeError(error);
+      await Future.wait([first, second]);
+      expect(rig.windows.windowById(2), isNull);
+      expect(rig.app.otherWindows.single.windowId, 2);
+
+      session.reopenGate = null;
+      await rig.app.openWindow(2);
+      await settle(tester);
+      expect(session.reopenRequests, [
+        [2],
+        [2],
+      ]);
+      expect(rig.windows.windowById(2), isNotNull);
+      expect(rig.app.otherWindows, isEmpty);
     });
 
     seamlessTest('a native close stays closed when a legacy host keeps the stream', (tester) async {

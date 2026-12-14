@@ -18,6 +18,7 @@ class DisplayPicture extends StatefulWidget {
     required this.session,
     required this.displayId,
     this.showFailure = true,
+    this.failureText = displayFailureText,
     this.presentedTextureId,
     this.fallbackTextureId,
   });
@@ -32,6 +33,9 @@ class DisplayPicture extends StatefulWidget {
   /// picture that only lends its pixels (to paint over what is black in a corner) does
   /// not tell it again.
   final bool showFailure;
+
+  /// Formats a stream failure for the surface shown by this picture.
+  final String Function(AppLocalizations, String) failureText;
   final int? presentedTextureId;
 
   @override
@@ -134,6 +138,7 @@ class _DisplayPictureState extends State<DisplayPicture> {
             session: widget.session,
             displayId: widget.displayId,
             recovered: _frame,
+            failureText: widget.failureText,
           ),
       ],
     );
@@ -179,6 +184,7 @@ class DisplayFailureLayer extends StatefulWidget {
     required this.session,
     required this.displayId,
     this.recovered,
+    this.failureText = displayFailureText,
   });
 
   final RemoteSession session;
@@ -186,6 +192,9 @@ class DisplayFailureLayer extends StatefulWidget {
 
   /// Fires when a picture of the display arrived.
   final Listenable? recovered;
+
+  /// Formats a stream failure for the surface covered by this layer.
+  final String Function(AppLocalizations, String) failureText;
 
   @override
   State<DisplayFailureLayer> createState() => _DisplayFailureLayerState();
@@ -261,7 +270,7 @@ class _DisplayFailureLayerState extends State<DisplayFailureLayer> {
       key: ValueKey('display-failure-${widget.displayId}'),
       icon: Icons.error_outline_rounded,
       tone: KdTone.danger,
-      text: displayFailureText(context.l10n, code),
+      text: widget.failureText(context.l10n, code),
     );
   }
 }

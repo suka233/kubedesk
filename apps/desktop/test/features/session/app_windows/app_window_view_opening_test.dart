@@ -26,6 +26,47 @@ AppViewWindow _win(int id, {bool active = false, int? stream = 0, String title =
   height: (_content.height * 2).round(),
 );
 
+const _stageStream = 801;
+
+AppViewWindow _stageWindow(int id, int generation) => AppViewWindow(
+  windowId: id,
+  kind: AppViewWindowKind.normal,
+  widthPx: 800,
+  heightPx: 1040,
+  widthPoints: 400,
+  heightPoints: 520,
+  streamId: _stageStream,
+  stageCrop: Rect.fromLTWH(id == 1 ? 0 : 900, 0, 800, 1040),
+  layoutGeneration: generation,
+);
+
+class _StageMac extends LateMac implements AppViewStagePresentation {
+  final _changes = StreamController<void>.broadcast();
+  AppViewStageFrame? _frame;
+
+  @override
+  AppViewStageFrame? appStageFrame(int streamId) => streamId == _stageStream ? _frame : null;
+
+  @override
+  Stream<void> get appStageFrameChanges => _changes.stream;
+
+  void showStage(int generation, List<AppViewWindow> windows) {
+    _frame = AppViewStageFrame(
+      textureId: 29,
+      generation: generation,
+      size: const Size(1800, 1120),
+      crops: {for (final window in windows) window.windowId: window.stageCrop!},
+    );
+    _changes.add(null);
+  }
+
+  @override
+  Future<void> close() async {
+    unawaited(_changes.close());
+    await super.close();
+  }
+}
+
 const _cover = ValueKey('app-window-opening');
 const _island = ValueKey('app-window-island');
 const _more = ValueKey('app-island-more');
@@ -153,6 +194,29 @@ void main() {
       expect(_in(1, find.byKey(_cover)), findsNothing);
       expect(_in(1, find.text('Waiting for picture')), findsNothing);
       expect(_in(1, find.text('60 fps · Sharp')), findsOneWidget);
+    });
+
+    seamlessTest('a window added to a shared stage waits for its own crop', (tester) async {
+      _memory();
+      final session = _StageMac();
+      final first = _stageWindow(1, 1);
+      final added = _stageWindow(2, 2);
+      final rig = await _rig(tester, [first], session: session);
+      session.presentFrame(_stageStream);
+      session.showStage(1, [first]);
+      await _pump(tester, rig, [1]);
+      expect(_in(1, find.byKey(_cover)), findsNothing);
+
+      await rig.list(tester, [_stageWindow(1, 2), added]);
+      await _pump(tester, rig, [1, 2]);
+      expect(_in(1, find.byKey(_cover)), findsNothing);
+      expect(_in(2, find.byKey(_cover)), findsOneWidget);
+      expect(_in(2, find.text('Waiting for picture')), findsOneWidget);
+
+      session.showStage(2, [first, added]);
+      await _later(tester, const Duration(milliseconds: 400));
+      expect(_in(2, find.byKey(_cover)), findsNothing);
+      expect(_in(2, find.text('Waiting for picture')), findsNothing);
     });
 
     seamlessTest('the texture presenting a frame lifts it as well', (tester) async {
@@ -327,12 +391,42 @@ void main() {
         await settle(tester);
         expect(_in(1, find.byKey(_cover)), findsNothing, reason: 'the cover is for the opening');
         expect(_in(1, find.byKey(ValueKey('display-failure-$stream'))), findsOneWidget);
+        expect(
+          _in(1, find.text('The picture of this window cannot be decoded here')),
+          findsOneWidget,
+        );
         expect(_in(1, find.text('No picture')), findsOneWidget);
         session.simulateDisplayRecovery(stream);
         await settle(tester);
         expect(_in(1, find.text('No picture')), findsNothing);
       },
     );
+
+    seamlessTest('a shared picture failure is visible inside the window in Chinese', (
+      tester,
+    ) async {
+      _memory();
+      final session = _StageMac();
+      final shown = _stageWindow(2, 1);
+      final rig = await _rig(tester, [shown], session: session);
+      session.presentFrame(_stageStream);
+      session.showStage(1, [shown]);
+      await _pump(tester, rig, [2], locale: const Locale('zh'));
+      expect(_in(2, find.byKey(_cover)), findsNothing);
+
+      session.simulateDisplayFailure(_stageStream, 'capture_failed');
+      await settle(tester);
+      final message = _in(2, find.text('对方电脑无法采集这个窗口的画面'));
+      expect(message, findsOneWidget);
+      final viewBounds = tester.getRect(find.byKey(const ValueKey('view-2')));
+      final messageBounds = tester.getRect(message);
+      expect(viewBounds.intersect(messageBounds), messageBounds);
+      expect(_in(2, find.byKey(_cover)), findsNothing);
+
+      session.simulateDisplayRecovery(_stageStream);
+      await settle(tester);
+      expect(message, findsNothing);
+    });
 
     seamlessTest('the Refresh entry of the menu is the same ask', (tester) async {
       _memory();
@@ -351,6 +445,46 @@ void main() {
   });
 
   group('more windows from the island', () {
+    seamlessTest('Other windows reopens only the locally closed window chosen', (tester) async {
+      _memory();
+      final session = LateMac(
+        pictures: true,
+        catalog: AppViewWindowCatalog(
+          canOpenNewWindow: true,
+          windows: [
+            ..._catalog.windows,
+            const AppViewWindowChoice(windowId: 2, title: 'Old title'),
+          ],
+        ),
+      );
+      final rig = await _rig(tester, [_win(1, active: true), _win(2), _win(3)], session: session);
+      final oldView = rig.view(2);
+      final secondStream = _stream(rig, 2);
+      final thirdStream = _stream(rig, 3);
+      await _pump(tester, rig, [1]);
+
+      await rig.windows.closeLocal(rig.windows.windowById(2)!);
+      await rig.windows.closeLocal(rig.windows.windowById(3)!);
+      await rig.list(tester, [_win(1, active: true), _win(2, title: 'Renamed document'), _win(3)]);
+      expect(session.subscribedDisplayIds, isNot(contains(secondStream)));
+      await _openMenu(tester);
+      expect(find.text('Other windows (4)'), findsOneWidget);
+      await _choose(tester, _others);
+      expect(find.text('Renamed document'), findsOneWidget);
+      await _choose(tester, _entry(2));
+
+      expect(rig.view(2), isNot(oldView));
+      expect(rig.windows.windowById(3), isNull);
+      expect(session.subscribedDisplayIds, contains(secondStream));
+      expect(session.subscribedDisplayIds, isNot(contains(thirdStream)));
+      await rig.app.openWindow(2);
+      expect(session.additions, isEmpty);
+      expect(rig.app.otherWindows.map((choice) => choice.windowId), unorderedEquals([3, 71, 72]));
+
+      await rig.list(tester, [_win(1, active: true), _win(2)]);
+      expect(rig.app.otherWindows.map((choice) => choice.windowId), unorderedEquals([71, 72]));
+    });
+
     seamlessTest('the menu lists the other windows, and one is asked for from the other computer', (
       tester,
     ) async {

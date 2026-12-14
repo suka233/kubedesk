@@ -3906,7 +3906,12 @@ async fn six_stage_windows_use_one_capture_and_decoder_and_keep_window_local_inp
             .as_ref()
             .unwrap()
             .layout_generation;
-        let mut frames = viewer.frames_for_display(stream);
+        let mut frames = viewer
+            .take_diagnostics()
+            .unwrap()
+            .video_presentation
+            .unwrap()
+            .for_display(stream);
         let frame = frames.recv().await.unwrap();
         assert_eq!(frame.layout_generation, generation);
         let mut resources = viewer.video_decoder_resources();
@@ -4030,42 +4035,48 @@ async fn six_stage_windows_use_one_capture_and_decoder_and_keep_window_local_inp
                 break;
             }
         }
-        for (window_ids, keep_stream) in [(vec![41], true), (ids[1..].to_vec(), false)] {
-            peer.viewer_control
-                .send(wire::SessionMessage {
-                    payload: Some(Payload::SubscribeDisplays(wire::SubscribeDisplays {
-                        app_view_windows: Some(wire::AppViewWindowSubscription {
-                            app_view_id: 0,
-                            window_ids,
-                            subscribed: false,
-                        }),
-                        ..Default::default()
-                    })),
-                })
-                .await
-                .unwrap();
-            if keep_stream {
-                windows
-                    .wait_for(|snapshot| {
-                        snapshot.as_ref().is_some_and(|list| {
-                            list.windows
-                                .iter()
-                                .find(|window| window.window_id == 41)
-                                .is_some_and(|window| window.stream_id.is_none())
-                        })
-                    })
-                    .await
-                    .unwrap();
-                assert_eq!(resources.borrow().get(&stream), Some(&1));
-            } else {
-                resources
-                    .wait_for(|active| !active.contains_key(&stream))
-                    .await
-                    .unwrap();
-                wait_for(|| frames.latest().is_none()).await;
-                assert!(!viewer.subscribed_displays().contains(&stream));
+        select_app_windows(&peer, first.app_view_id, vec![41], false).await;
+        let reduced = windows.borrow().clone().unwrap();
+        let closed = reduced.windows.iter().find(|w| w.window_id == 41).unwrap();
+        assert_eq!(closed.stream_id, None);
+        assert_eq!(closed.stage_crop, None);
+        assert_eq!(resources.borrow().get(&stream), Some(&1));
+
+        select_app_windows(&peer, first.app_view_id, vec![41], true).await;
+        let reopened = windows.borrow().clone().unwrap();
+        let reopened = reopened.windows.iter().find(|w| w.window_id == 41).unwrap();
+        assert_eq!(reopened.stream_id, Some(stream));
+        assert_eq!(
+            (reopened.x_points, reopened.y_points),
+            (closed.x_points, closed.y_points)
+        );
+        let crop = reopened.stage_crop.as_ref().unwrap();
+        loop {
+            let frame = frames.recv().await.unwrap();
+            if frame.layout_generation == crop.layout_generation {
+                assert_eq!(frame.stage_layout().unwrap().crops.get(&41), Some(crop));
+                break;
             }
         }
+        assert_eq!(resources.borrow().get(&stream), Some(&1));
+        assert_eq!(
+            lab.state
+                .lock()
+                .unwrap()
+                .steps
+                .iter()
+                .filter(|step| matches!(step, Step::StageCapture(_)))
+                .count(),
+            1
+        );
+
+        select_app_windows(&peer, first.app_view_id, ids, false).await;
+        resources
+            .wait_for(|active| !active.contains_key(&stream))
+            .await
+            .unwrap();
+        wait_for(|| frames.latest().is_none()).await;
+        assert!(!viewer.subscribed_displays().contains(&stream));
         peer.close().await;
     })
     .await;

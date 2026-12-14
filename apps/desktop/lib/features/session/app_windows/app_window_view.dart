@@ -170,7 +170,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _pictureWait.addListener(_rebuild);
     _watchPicture();
     _first = AppWindowFirstPicture(session: _session, stats: _live.stats)
-      ..follow(_stream)
+      ..follow(_stream, stageWindowId: _stageInput)
       ..addListener(_rebuild);
     _live.stats.addListener(_onStats);
     if (_session case final AppViewStagePresentation stage) {
@@ -258,7 +258,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       _focus.requestFocus();
     }
     _watchPicture();
-    _first.follow(_stream);
+    _first.follow(_stream, stageWindowId: _stageInput);
     _syncLive();
     _introduceIsland();
     _rebuild();

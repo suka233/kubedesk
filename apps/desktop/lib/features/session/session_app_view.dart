@@ -361,14 +361,25 @@ class SessionAppView extends ChangeNotifier {
   AppViewWindowCatalog? get _windowCatalog =>
       active ? state.windowCatalogs[display?.appViewId] : null;
 
-  /// The current top-level windows outside this active view.
-  List<RemoteAppWindowChoice> get otherWindows => _windowChoices(_windowCatalog);
+  /// Top-level windows that can be opened in this active view.
+  List<RemoteAppWindowChoice> get otherWindows {
+    final local = windows;
+    return List.unmodifiable([
+      for (final choice in _windowChoices(_windowCatalog))
+        if (local?.hasStagedWindow(choice.windowId) != true) choice,
+      for (final window in local?.locallyClosedWindows ?? const <AppViewWindow>[])
+        RemoteAppWindowChoice(windowId: window.windowId, title: window.title),
+    ]);
+  }
 
   /// Whether this active view can make a window through the application's menu.
   bool get canOpenNewWindow => _windowCatalog?.canOpenNewWindow ?? false;
 
   /// Brings a window from [otherWindows] into the active view.
-  Future<void> openWindow(int windowId) => _openWindows(AppViewWindowSelection.windows([windowId]));
+  Future<void> openWindow(int windowId) async {
+    if (await windows?.openStagedWindow(windowId) ?? false) return;
+    await _openWindows(AppViewWindowSelection.windows([windowId]));
+  }
 
   /// Creates a new window in the active view.
   Future<void> openNewWindow() => _openWindows(const AppViewWindowSelection.newWindow());

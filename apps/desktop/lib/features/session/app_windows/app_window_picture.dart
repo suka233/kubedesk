@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
 import '../display_picture.dart';
+import 'app_window_first_picture.dart' show appWindowFailureText;
 import 'app_window_geometry.dart';
 
 /// A part of the picture of a stream, drawn at its own size: one picture pixel is
@@ -36,6 +37,7 @@ class AppWindowPicture extends StatelessWidget {
     this.cornerPx = 0,
     this.stretch = const Offset(1, 1),
     this.textureId,
+    this.showFailure = true,
   });
 
   final RemoteSession session;
@@ -46,6 +48,9 @@ class AppWindowPicture extends StatelessWidget {
   final double cornerPx;
   final Offset stretch;
   final int? textureId;
+
+  /// Whether this picture displays the failure itself.
+  final bool showFailure;
 
   @override
   Widget build(BuildContext context) {
@@ -64,12 +69,16 @@ class AppWindowPicture extends StatelessWidget {
       session: session,
       displayId: streamId,
       showFailure: showFailure,
+      failureText: appWindowFailureText,
       presentedTextureId: textureId,
     );
     return Stack(
       fit: StackFit.expand,
       children: [
-        Positioned.fromRect(rect: frame, child: picture()),
+        Positioned.fromRect(
+          rect: frame,
+          child: picture(showFailure: showFailure),
+        ),
         if (radius > 0 && fill > 1)
           for (final corner in _Corner.values) _patch(corner, fill, shown, frame, picture),
       ],
@@ -136,16 +145,14 @@ class AppStageWindowPicture extends StatelessWidget {
     final stream = window.streamId;
     if (stream == null || session is! AppViewStagePresentation) return const SizedBox.expand();
     final presentation = session as AppViewStagePresentation;
-    return StreamBuilder<void>(
+    final picture = StreamBuilder<void>(
       stream: presentation.appStageFrameChanges,
       builder: (context, _) {
         // The session pairs video with the original inventory before submission.
         // The local window size can already be from a different inventory.
         final frame = presentation.appStageFrame(stream);
         final crop = frame?.crops[window.windowId];
-        if (frame == null || crop == null) {
-          return DisplayFailureLayer(session: session, displayId: stream);
-        }
+        if (frame == null || crop == null) return const SizedBox.expand();
         return LayoutBuilder(
           builder: (context, box) => AppWindowPicture(
             session: session,
@@ -159,9 +166,22 @@ class AppStageWindowPicture extends StatelessWidget {
               box.maxWidth * pixelRatio / crop.width,
               box.maxHeight * pixelRatio / crop.height,
             ),
+            showFailure: false,
           ),
         );
       },
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        picture,
+        // Use the window's bounds so the crop cannot clip the message.
+        DisplayFailureLayer(
+          session: session,
+          displayId: stream,
+          failureText: appWindowFailureText,
+        ),
+      ],
     );
   }
 }
