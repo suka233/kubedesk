@@ -4694,16 +4694,20 @@ async fn session_loop(
                             let apps: Vec<_> = session.list_app_view_apps().await?.into_iter().map(crate::workspace::application).collect();
                             Ok(serde_json::json!({"apps": apps}).to_string())
                         }
-                        Request::StartAppView { app_id, size, seamless } => {
+                        Request::ListAppViewChoices { app_id } => {
+                            let catalog = session.list_app_view_choices(app_id).await?;
+                            Ok(display_controls::app_view_window_catalog(&catalog).to_string())
+                        }
+                        Request::StartAppView { app_id, size, seamless, window_selection } => {
                             release(&session, &mut keys, &mut buttons).await?;
-                            let before = session.subscribed_displays();
-                            let display = if seamless {
-                                session.start_app_view_windows(app_id, size.into()).await?
-                            } else {
-                                session.start_app_view(app_id, size.into()).await?
-                            };
-                            display_controls::restore_desktop_displays(&session, &before).await;
+                            let display = session.start_app_view_selected(
+                                app_id, size.into(), seamless, window_selection.map(Into::into),
+                            ).await?;
                             Ok(serde_json::json!(display).to_string())
+                        }
+                        Request::OpenAppViewWindows { app_view_id, window_selection } => {
+                            session.open_app_view_windows(app_view_id, window_selection.into()).await?;
+                            Ok("null".into())
                         }
                         Request::ResizeAppView { size, app_view_id } => {
                             let display = if let Some(id) = app_view_id {

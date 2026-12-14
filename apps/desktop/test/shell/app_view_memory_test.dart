@@ -29,6 +29,20 @@ void main() {
     expect(memory.keyMapping('office-mac', 'com.google.chrome'), isFalse);
   });
 
+  test('opening preferences are saved independently for each device and app', () async {
+    final memory = await AppViewMemory.open(directory.path);
+    memory
+      ..rememberKeyMapping('office', 'com.example.Editor', false)
+      ..rememberOpenChoice('office', 'com.example.Editor', RememberedAppOpen.newWindow)
+      ..rememberOpenChoice('home', 'com.example.Editor', RememberedAppOpen.frontmost);
+    await memory.saved;
+    final restored = await AppViewMemory.open(directory.path);
+    expect(restored.openChoice(' OFFICE ', 'com.example.editor'), RememberedAppOpen.newWindow);
+    expect(restored.openChoice('home', 'com.example.editor'), RememberedAppOpen.frontmost);
+    expect(restored.openChoice('office', 'com.example.browser'), isNull);
+    expect(restored.keyMapping('office', 'com.example.editor'), isFalse);
+  });
+
   test('listeners hear of a change, and not of what changed nothing', () {
     final memory = AppViewMemory();
     var heard = 0;

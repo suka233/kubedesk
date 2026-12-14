@@ -440,16 +440,19 @@ final class TitleStrip: NSView {
 final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let events: EventLog
     private let latency: (LatencyMode, String)?
+    private let windowChoice: Bool
     private var mainWindow: NSWindow!
     private var mainTargets: [String: NSView] = [:]
     private var secondWindow: NSWindow?
+    private var choiceWindows: [NSWindow] = []
     private var eventMonitor: Any?
     private var badgeIsSet = false
     private let fileSource = FileSource()
 
-    init(events: EventLog, latency: (LatencyMode, String)?) {
+    init(events: EventLog, latency: (LatencyMode, String)?, windowChoice: Bool) {
         self.events = events
         self.latency = latency
+        self.windowChoice = windowChoice
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -467,13 +470,18 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             window.delegate = self
             window.contentView = LatencyView(mode: mode, startFile: startFile, events: events)
             mainWindow = window
+        } else if windowChoice {
+            for _ in 0..<3 { showChoiceWindow() }
+            mainWindow = choiceWindows[0]
         } else {
             let (window, targets) = makeMainWindow()
             mainWindow = window
             mainTargets = targets
         }
-        mainWindow.center()
-        mainWindow.makeKeyAndOrderFront(nil)
+        if !windowChoice {
+            mainWindow.center()
+            mainWindow.makeKeyAndOrderFront(nil)
+        }
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
@@ -502,6 +510,12 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         bar.addItem(application)
         let tests = NSMenuItem()
         tests.submenu = NSMenu(title: "Test Windows")
+        if windowChoice {
+            let newWindow = menuItem("New Window", #selector(showChoiceWindow))
+            newWindow.keyEquivalent = "n"
+            newWindow.keyEquivalentModifierMask = .command
+            tests.submenu?.addItem(newWindow)
+        }
         tests.submenu?.addItem(menuItem("Open custom title bar window", #selector(showSecond)))
         tests.submenu?.addItem(menuItem("Show sheet", #selector(showSheet)))
         tests.submenu?.addItem(menuItem("Show alert", #selector(showAlert)))
@@ -512,6 +526,26 @@ final class TestWindows: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                               keyEquivalent: "v")
         bar.addItem(edit)
         NSApp.mainMenu = bar
+    }
+
+    @objc private func showChoiceWindow() {
+        let number = choiceWindows.count + 1
+        let screen = NSScreen.screens[0].visibleFrame
+        let offset = Double(44 * ((number - 1) % 5))
+        let frame = NSRect(x: screen.minX + 54 + offset, y: screen.maxY - 300 - offset,
+                           width: 370, height: 230)
+        let window = NSWindow(contentRect: frame,
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = "Choice \(number)"
+        window.identifier = NSUserInterfaceItemIdentifier(window.title)
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = NSColor(srgbRed: 0.08, green: 0.71, blue: 0.79, alpha: 1)
+        window.delegate = self
+        choiceWindows.append(window)
+        window.makeKeyAndOrderFront(nil)
+        events.write("window_opened", ["window": window.title])
     }
 
     private func menuItem(_ title: String, _ action: Selector) -> NSMenuItem {
@@ -791,13 +825,14 @@ enum Application {
     static func main() {
         let arguments = CommandLine.arguments
         let latency: (LatencyMode, String)?
+        let windowChoice = arguments.count == 4 && arguments[3] == "--window-choice"
         if arguments.count == 6, arguments[3] == "--latency",
            let mode = LatencyMode(rawValue: arguments[4]) {
             latency = (mode, arguments[5])
-        } else if arguments.count == 3 {
+        } else if arguments.count == 3 || windowChoice {
             latency = nil
         } else {
-            FileHandle.standardError.write(Data("Usage: TestWindows --events FILE [--latency still|cadence|scroll|drag START_FILE]\n".utf8))
+            FileHandle.standardError.write(Data("Usage: TestWindows --events FILE [--window-choice | --latency still|cadence|scroll|drag START_FILE]\n".utf8))
             exit(2)
         }
         guard arguments[1] == "--events" else {
@@ -806,7 +841,8 @@ enum Application {
         }
         do {
             let app = NSApplication.shared
-            let delegate = TestWindows(events: try EventLog(path: arguments[2]), latency: latency)
+            let delegate = TestWindows(events: try EventLog(path: arguments[2]), latency: latency,
+                                       windowChoice: windowChoice)
             app.setActivationPolicy(.regular)
             app.delegate = delegate
             withExtendedLifetime(delegate) { app.run() }

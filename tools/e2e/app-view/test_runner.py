@@ -1,5 +1,7 @@
 """Offline checks using synthetic logs, PNGs and process records."""
 
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import json
 import struct
@@ -13,7 +15,7 @@ import zlib
 from pixels import check_frame, latency_quality
 from runner import (
     AppProcess, Host, ProductionGuard, check_input, check_multi_app, check_seamless, check_single_frame,
-    controller_command, popup_timings, startup_numbers,
+    controller_command, popup_timings, scenario, startup_numbers,
 )
 
 
@@ -97,6 +99,23 @@ class RunnerTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "last 30 seconds"):
             ProductionGuard([log]).check()
+
+    def test_selected_windows_scenario_checks_the_production_host_before_starting(self):
+        log = self.output / "production.log"
+        now = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+        log.write_text(
+            f"{now}Z INFO kd_core::host: local host prepared\n"
+            f"{now}Z INFO kd_core::host: connection approved session_id=a peer=p1\n"
+        )
+        args = SimpleNamespace(
+            scenario="window-choice", output=self.output / "run", production_log=[log],
+        )
+        with patch("runner.Host") as host, redirect_stdout(StringIO()):
+            self.assertEqual(scenario(args), 1)
+        host.assert_not_called()
+        result = json.loads((args.output / "result.json").read_text())
+        self.assertFalse(result["passed"])
+        self.assertIn("1 remote session", result["errors"][0])
 
     def test_startup_percentiles_use_every_sample(self):
         records = [

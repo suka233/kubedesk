@@ -55,8 +55,10 @@ use app_view::{
 };
 pub use app_view::{
     AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewCaretRead, AppViewDisplay,
-    AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewTarget,
+    AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret,
+    AppViewStartWindows, AppViewTarget,
 };
+pub(super) use app_view::{MAX_APP_WINDOW_CHOICES, unique_window_ids};
 use cursor::CursorFeedback;
 use displays::DisplayRateAllocation;
 use latency::LatencyReferences;
@@ -2236,6 +2238,11 @@ impl HostSession {
             } else {
                 Vec::new()
             };
+            let window_catalog_updates = if !display_operating && !desktop_locked {
+                self.app_window_catalog_updates()
+            } else {
+                Vec::new()
+            };
             let window_move_deadline = self.window_move_deadline();
             if !desktop_ready {
                 concurrent.clear();
@@ -2329,6 +2336,9 @@ impl HostSession {
                 }
                 _ = Self::next_app_window_update(window_updates) => {
                     self.refresh_app_windows(&grants, &mut match_video!()).await?;
+                }
+                _ = Self::next_app_window_update(window_catalog_updates) => {
+                    self.publish_app_window_catalogs(&grants).await?;
                 }
                 _ = async move {
                     match window_move_deadline {

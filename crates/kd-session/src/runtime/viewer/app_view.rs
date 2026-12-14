@@ -2,6 +2,7 @@ use wire::{AppViewAction as Action, AppViewEndReason as Reason, AppViewStatus as
 
 use super::*;
 use crate::runtime::AppViewDisplay;
+use crate::runtime::host::{MAX_APP_WINDOW_CHOICES, unique_window_ids};
 
 /// The remote application's shortcut setting for this controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -96,12 +97,16 @@ pub struct AppViewState {
     pub supported: bool,
     /// Whether this connection can start separate application window streams.
     pub windows_supported: bool,
+    /// Whether the host supports choosing which windows go into a view.
+    pub window_choice_supported: bool,
     /// Whether the host accepts a normal quit request for a seamless application.
     pub quit_application_supported: bool,
     /// Whether this connection can open several application views at once.
     pub multi_supported: bool,
     /// Active views and recent end states, keyed by stable view ID when negotiated.
     pub views: BTreeMap<u64, AppViewInstanceState>,
+    /// Other windows for each active view, keyed by its app view ID.
+    pub window_catalogs: BTreeMap<u64, wire::AppViewWindowCatalog>,
     /// The host's current eligibility to start the feature.
     pub availability: Status,
     /// Active application display owned by this session.
@@ -122,6 +127,7 @@ pub struct AppViewState {
 pub(crate) struct AppViewControl {
     pub(super) commands: mpsc::WeakSender<Command>,
     pub(super) supported: bool,
+    pub(super) window_choice_supported: bool,
     pub(super) windows: watch::Receiver<Option<wire::AppViewWindows>>,
     pub(super) all_windows: watch::Receiver<BTreeMap<u64, wire::AppViewWindows>>,
     pub(super) stats: watch::Receiver<SessionStats>,
@@ -221,7 +227,7 @@ impl AppViewControl {
         app_id: u64,
         size: wire::MatchWindowSize,
     ) -> Result<AppViewDisplay> {
-        self.open(Action::TakeOver, app_id, size, false).await
+        self.open(Action::TakeOver, app_id, size, false, None).await
     }
 
     pub(crate) async fn take_over_windows(
@@ -229,21 +235,26 @@ impl AppViewControl {
         app_id: u64,
         size: wire::MatchWindowSize,
     ) -> Result<AppViewDisplay> {
-        self.open(Action::TakeOver, app_id, size, true).await
+        self.open(Action::TakeOver, app_id, size, true, None).await
     }
 
-    async fn open(
+    pub(crate) async fn open(
         &self,
         action: Action,
         app_id: u64,
         size: wire::MatchWindowSize,
         seamless: bool,
+        window_selection: Option<wire::AppViewWindowSelection>,
     ) -> Result<AppViewDisplay> {
+        if window_selection.is_some() && !self.window_choice_supported {
+            return Err(Error::AppView(Status::Unsupported));
+        }
         self.send_request(wire::AppViewRequest {
             action: action as i32,
             app_id,
             size: Some(size),
             seamless,
+            window_selection,
             ..Default::default()
         })
         .await?
@@ -268,6 +279,52 @@ impl ViewerHandle {
             .apps)
     }
 
+    /// Lists the current top-level windows of a catalog application.
+    pub async fn list_app_view_choices(&self, app_id: u64) -> Result<wire::AppViewWindowCatalog> {
+        if !self.app_view_control.window_choice_supported {
+            return Err(Error::AppView(Status::Unsupported));
+        }
+        self.app_view_control
+            .request(Action::ListWindows, app_id, None)
+            .await?
+            .window_catalog
+            .ok_or(Error::Protocol("missing app view window catalog"))
+    }
+
+    /// Opens an app with a window selection. With no explicit choice, the peer's default applies.
+    pub async fn start_app_view_selected(
+        &self,
+        app_id: u64,
+        size: wire::MatchWindowSize,
+        seamless: bool,
+        selection: Option<wire::AppViewWindowSelection>,
+    ) -> Result<AppViewDisplay> {
+        let seamless = seamless && self.app_view.borrow().windows_supported;
+        self.app_view_control
+            .open(Action::Start, app_id, size, seamless, selection)
+            .await
+    }
+
+    /// Adds windows to an active app view.
+    pub async fn open_app_view_windows(
+        &self,
+        app_view_id: u64,
+        selection: wire::AppViewWindowSelection,
+    ) -> Result<()> {
+        if !self.app_view_control.window_choice_supported {
+            return Err(Error::AppView(Status::Unsupported));
+        }
+        self.app_view_control
+            .send_request(wire::AppViewRequest {
+                action: Action::OpenWindows as i32,
+                app_view_id,
+                window_selection: Some(selection),
+                ..Default::default()
+            })
+            .await?;
+        Ok(())
+    }
+
     /// Opens a catalog application and subscribes to its display.
     pub async fn start_app_view(
         &self,
@@ -275,7 +332,7 @@ impl ViewerHandle {
         size: wire::MatchWindowSize,
     ) -> Result<AppViewDisplay> {
         self.app_view_control
-            .open(Action::Start, app_id, size, false)
+            .open(Action::Start, app_id, size, false, None)
             .await
     }
 
@@ -287,7 +344,7 @@ impl ViewerHandle {
     ) -> Result<AppViewDisplay> {
         let seamless = self.app_view.borrow().windows_supported;
         self.app_view_control
-            .open(Action::Start, app_id, size, seamless)
+            .open(Action::Start, app_id, size, seamless, None)
             .await
     }
 
@@ -403,7 +460,7 @@ impl ViewerHandle {
     ) -> Result<AppViewDisplay> {
         let seamless = self.app_view.borrow().windows_supported;
         self.app_view_control
-            .open(Action::TakeOver, app_id, size, seamless)
+            .open(Action::TakeOver, app_id, size, seamless, None)
             .await
     }
 
@@ -519,6 +576,19 @@ impl ViewerHandle {
 }
 
 impl ViewerSession {
+    pub(super) fn update_app_window_catalog(&self, id: u64, catalog: wire::AppViewWindowCatalog) {
+        if self.app_view_display(id).is_none() {
+            return;
+        }
+        self.app_view.send_if_modified(|state| {
+            if state.window_catalogs.get(&id) == Some(&catalog) {
+                return false;
+            }
+            state.window_catalogs.insert(id, catalog);
+            true
+        });
+    }
+
     pub(super) async fn refresh_legacy_closed_windows(
         &self,
         closed: &mut BTreeMap<(u64, u64), Option<u64>>,
@@ -705,9 +775,6 @@ impl ViewerSession {
             }
             let current = self.selected.borrow().clone().unwrap_or_default();
             let mut selected = ids.clone();
-            if display.is_some() && previous.is_none() {
-                selected.retain(|&id| is_app_view_subscription(list.as_ref(), id));
-            }
             if !multi
                 && result.request_id == 0
                 && display.is_none()
@@ -748,7 +815,9 @@ impl ViewerSession {
                         .await?;
                 }
             }
-            for display_id in selected {
+            for display_id in selected.into_iter().filter(|id| {
+                !current.contains(id) || display.as_ref().is_some_and(|app| app.id == *id)
+            }) {
                 sender
                     .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
                         display_id,
@@ -814,6 +883,9 @@ impl ViewerSession {
                 next.availability = status;
                 next.occupant_participant_id = Some(id);
             }
+            if reason != Reason::Unspecified {
+                next.window_catalogs.remove(&result.app_view_id);
+            }
             if *state == next {
                 return false;
             }
@@ -832,6 +904,7 @@ impl ViewerSession {
         self.app_windows
             .send_if_modified(|windows| windows.take().is_some());
         self.app_view.send_if_modified(|state| {
+            state.window_catalogs.clear();
             if state.display.take().is_none() {
                 return false;
             }
@@ -963,6 +1036,40 @@ impl ViewerSession {
         });
         Ok((replacement, added_window_streams))
     }
+}
+
+pub(super) fn validate_app_window_catalog(catalog: &mut wire::AppViewWindowCatalog) -> Result<()> {
+    if catalog.windows.len() > MAX_APP_WINDOW_CHOICES
+        || !unique_window_ids(catalog.windows.iter().map(|window| window.window_id))
+        || catalog
+            .windows
+            .iter()
+            .filter(|window| window.frontmost)
+            .count()
+            > 1
+        || catalog
+            .windows
+            .iter()
+            .any(|window| window.title.len() > 1024)
+    {
+        return Err(Error::Protocol("invalid app view window catalog"));
+    }
+    for window in &mut catalog.windows {
+        let png = &window.thumbnail_png;
+        if !png.is_empty()
+            && (png.len() > 240 * 240 * 4 + 4096
+                || !png.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+                || !png.get(16..24).is_some_and(|size| {
+                    size.chunks_exact(4).all(|axis| {
+                        (1..=240)
+                            .contains(&u32::from_be_bytes([axis[0], axis[1], axis[2], axis[3]]))
+                    })
+                }))
+        {
+            window.thumbnail_png.clear();
+        }
+    }
+    Ok(())
 }
 
 fn is_app_view_subscription(list: Option<&wire::DisplayList>, id: u64) -> bool {

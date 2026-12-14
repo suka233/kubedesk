@@ -8,6 +8,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/session/app_view_picker.dart';
 import 'package:kubedesk_desktop/features/session/app_view_toolbar.dart' show kAppViewIntroTime;
+import 'package:kubedesk_desktop/features/session/app_windows/app_window_choice.dart';
 import 'package:kubedesk_desktop/features/session/remote_video_view.dart';
 import 'package:kubedesk_desktop/features/session/session_app_view.dart';
 import 'package:kubedesk_desktop/features/session/session_displays.dart';
@@ -91,6 +92,55 @@ class _AppMac extends MockRemoteSession {
   Future<AppViewKeyMapping?> setAppViewKeyMapping(bool enabled, {int? appViewId}) {
     mapping.add(enabled);
     return super.setAppViewKeyMapping(enabled, appViewId: appViewId);
+  }
+}
+
+class _ChoiceMac extends _AppMac {
+  bool supportsChoice = true;
+  int catalogReads = 0;
+  AppViewWindowCatalog catalog = const AppViewWindowCatalog(
+    canOpenNewWindow: true,
+    windows: [
+      AppViewWindowChoice(windowId: 41, title: 'Front', frontmost: true),
+      AppViewWindowChoice(windowId: 42, title: 'Second'),
+    ],
+  );
+  final selections = <AppViewWindowSelection>[];
+  final additions = <(int, AppViewWindowSelection)>[];
+
+  @override
+  AppViewState get appViewState {
+    final state = super.appViewState;
+    return AppViewState(
+      supported: state.supported,
+      available: state.available,
+      display: state.display,
+      windowChoiceSupported: supportsChoice,
+      windowCatalogs: {if (state.display case final display?) display.appViewId: catalog},
+    );
+  }
+
+  @override
+  Future<AppViewWindowCatalog> listAppViewChoices(int appId) async {
+    catalogReads++;
+    return catalog;
+  }
+
+  @override
+  Future<AppViewDisplay> startAppViewSelected(
+    int appId,
+    MatchWindowSize size,
+    AppViewWindowSelection selection, {
+    bool seamless = false,
+    bool takeOver = false,
+  }) {
+    selections.add(selection);
+    return startAppView(appId, size, seamless: seamless);
+  }
+
+  @override
+  Future<void> openAppViewWindows(int appViewId, AppViewWindowSelection selection) async {
+    additions.add((appViewId, selection));
   }
 }
 
@@ -178,6 +228,7 @@ Future<SessionAppView> _openWindow(
   Size screen = const Size(1920, 1080),
   Brightness brightness = Brightness.light,
   Locale locale = const Locale('en'),
+  Future<RemoteAppOpenChoice?> Function(RemoteAppOpenPlan)? chooseWindows,
 }) async {
   final appView = SessionAppView.of(s)!;
   await pumpSession(
@@ -194,7 +245,15 @@ Future<SessionAppView> _openWindow(
   SessionViewState.of(s).toolbarPinned = true;
   // The window has the shape it has before the other computer is asked.
   await _settle(tester);
-  unawaited(appView.open(app, controls: controls, title: _title, takeOver: takeOver));
+  unawaited(
+    appView.open(
+      app,
+      controls: controls,
+      title: _title,
+      takeOver: takeOver,
+      chooseWindows: chooseWindows,
+    ),
+  );
   await _settle(tester);
   await tester.pump(const Duration(milliseconds: 50));
   await _settle(tester);
@@ -298,6 +357,92 @@ bool _enabled(WidgetTester tester, Finder finder) =>
 
 void main() {
   tearDown(() => AppViewMemory.instance = null);
+
+  group('the decision to choose a window', () {
+    appTest('multiple windows offer a choice and cancellation starts nothing', (tester) async {
+      final s = _ChoiceMac();
+      final (_, controls) = await _pumpMain(tester, session: s);
+      final app = SessionAppView.of(s)!;
+      RemoteAppOpenPlan? offered;
+      await app.open(
+        _browser,
+        controls: controls,
+        title: _title,
+        chooseWindows: (plan) async {
+          offered = plan;
+          return null;
+        },
+      );
+      expect(offered?.windows.map((window) => window.windowId), [41, 42]);
+      expect(offered?.windows.first.frontmost, isTrue);
+      expect(offered?.canOpenNewWindow, isTrue);
+      expect(controls.appViewWindows, isEmpty);
+      expect(s.started, isEmpty);
+    });
+
+    appTest('starts the selected window and addresses additions to the active view', (
+      tester,
+    ) async {
+      final s = _ChoiceMac();
+      final memory = AppViewMemory.instance = AppViewMemory();
+      final (_, controls) = await _pumpMain(tester, session: s);
+      final app = await _openWindow(
+        tester,
+        s,
+        controls,
+        chooseWindows: (_) async => const RemoteAppOpenChoice.windows([42], remember: true),
+      );
+      expect(s.selections.single.windowIds, [42]);
+      expect(memory.openChoice(s.peerId, _browser.identifier!), RememberedAppOpen.frontmost);
+      s.catalog = const AppViewWindowCatalog(
+        canOpenNewWindow: true,
+        windows: [AppViewWindowChoice(windowId: 41, title: 'Renamed')],
+      );
+      expect(app.otherWindows.single.title, 'Renamed');
+      expect(app.canOpenNewWindow, isTrue);
+      await app.openWindow(41);
+      await app.openNewWindow();
+      expect(s.additions.map((request) => request.$1), [
+        app.display!.appViewId,
+        app.display!.appViewId,
+      ]);
+      expect(s.additions.first.$2.windowIds, [41]);
+      expect(s.additions.last.$2.newWindow, isTrue);
+    });
+
+    for (final mode in ['single', 'remembered', 'old host']) {
+      appTest('$mode starts directly', (tester) async {
+        final s = _ChoiceMac();
+        if (mode == 'single') {
+          s.catalog = const AppViewWindowCatalog(
+            canOpenNewWindow: true,
+            windows: [AppViewWindowChoice(windowId: 41, title: 'Only window', frontmost: true)],
+          );
+        }
+        if (mode == 'old host') s.supportsChoice = false;
+        if (mode == 'remembered') {
+          AppViewMemory.instance = AppViewMemory()
+            ..rememberOpenChoice(s.peerId, _browser.identifier!, RememberedAppOpen.newWindow);
+        }
+        final (_, controls) = await _pumpMain(tester, session: s);
+        await _openWindow(
+          tester,
+          s,
+          controls,
+          chooseWindows: (_) async {
+            fail('a window picker was requested');
+          },
+        );
+        expect(s.started, hasLength(1));
+        expect(s.catalogReads, mode == 'old host' ? 0 : 1);
+        if (mode == 'remembered') {
+          expect(s.selections.single.newWindow, isTrue);
+        } else {
+          expect(s.selections, isEmpty);
+        }
+      });
+    }
+  });
 
   group('the entry in the display menu', () {
     appTest('is there next to matching the window, and says what it does', (tester) async {

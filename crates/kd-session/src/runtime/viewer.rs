@@ -1028,6 +1028,7 @@ impl ViewerSession {
             && ready.negotiated.features.contains(&wire::Feature::AppView);
         let (app_view, observed_app_view) = watch::channel(AppViewState {
             supported: app_view_supported,
+            window_choice_supported: app_view_supported && ready.negotiated.app_view_window_choice,
             multi_supported: app_view_supported
                 && ready.negotiated.app_view_multi
                 && !ready.recording_required,
@@ -1067,6 +1068,7 @@ impl ViewerSession {
         let app_view_control = AppViewControl {
             commands: commands.downgrade(),
             supported: app_view_supported,
+            window_choice_supported: app_view_supported && ready.negotiated.app_view_window_choice,
             windows: observed_windows,
             all_windows: observed_window_lists,
             stats: observed_stats.clone(),
@@ -1659,6 +1661,16 @@ impl ViewerSession {
                                 continue;
                             }
                             let pending = app_requests.remove(&result.request_id);
+                            if ready.negotiated.app_view_window_choice
+                                && result.status() == wire::AppViewStatus::Success
+                                && let Some(catalog) = &mut result.window_catalog
+                            {
+                                app_view::validate_app_window_catalog(catalog)?;
+                                if result.request_id == 0 {
+                                    self.update_app_window_catalog(result.app_view_id, result.window_catalog.take().expect("window catalog"));
+                                    continue;
+                                }
+                            }
                             if result.display.is_some() && matches!(pending, Some((wire::AppViewAction::Start | wire::AppViewAction::TakeOver, _))) {
                                 for command in selection_after_match.drain(..) {
                                     if let Command::Select(_, reply) | Command::Subscribe(_, reply) = command {
@@ -1666,7 +1678,13 @@ impl ViewerSession {
                                     }
                                 }
                             }
-                            if !matches!(pending, Some((wire::AppViewAction::FocusDisplay | wire::AppViewAction::Window | wire::AppViewAction::ProbeDrag, _))) {
+                            let response_only = match pending.as_ref().map(|(action, _)| *action) {
+                                Some(wire::AppViewAction::FocusDisplay | wire::AppViewAction::Window
+                                    | wire::AppViewAction::ProbeDrag | wire::AppViewAction::ListWindows) => true,
+                                Some(wire::AppViewAction::OpenWindows) => result.end_reason() == wire::AppViewEndReason::Unspecified,
+                                _ => false,
+                            };
+                            if !response_only {
                                 let previous = self.app_view_display(result.app_view_id).map(|display| display.id);
                                 self.update_app_view(&result, &sender).await?;
                                 if self.app_view_display(result.app_view_id).is_none() {

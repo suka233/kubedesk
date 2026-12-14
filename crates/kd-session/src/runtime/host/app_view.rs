@@ -23,6 +23,40 @@ use super::{
 type Outcome<T> = std::result::Result<T, Status>;
 
 const MAX_APP_VIEWS: usize = 4;
+pub(crate) const MAX_APP_WINDOW_CHOICES: usize = 256;
+
+/// Which native windows an application view may bring onto its stage.
+pub enum AppViewStartWindows {
+    /// The peer uses the original whole-application behavior.
+    WholeApplication,
+    /// The application's frontmost window, or its first window after launch.
+    Frontmost,
+    /// The given windows of this application.
+    Existing(Vec<u64>),
+    /// A window created by the application's New Window command.
+    New,
+}
+
+impl AppViewStartWindows {
+    fn explicit(selection: wire::AppViewWindowSelection) -> Outcome<Self> {
+        let ids = selection.window_ids;
+        match (selection.new_window, ids.is_empty()) {
+            (true, true) => Ok(Self::New),
+            (false, false)
+                if ids.len() <= MAX_APP_WINDOW_CHOICES
+                    && unique_window_ids(ids.iter().copied()) =>
+            {
+                Ok(Self::Existing(ids))
+            }
+            _ => Err(Status::InvalidRequest),
+        }
+    }
+}
+
+pub(crate) fn unique_window_ids(mut ids: impl Iterator<Item = u64>) -> bool {
+    let mut seen = HashSet::new();
+    ids.all(|id| id != 0 && seen.insert(id))
+}
 
 pub(super) fn capture_failure_status(error: &CaptureError) -> Status {
     match error {
@@ -149,6 +183,16 @@ pub trait AppViewLease: Send {
     fn window_changes(&self) -> Option<watch::Receiver<Vec<wire::AppViewWindow>>> {
         None
     }
+    /// Other top-level windows and New Window availability for this view.
+    fn window_catalog_changes(&self) -> Option<watch::Receiver<wire::AppViewWindowCatalog>> {
+        None
+    }
+    /// Adds existing windows or creates a window in this view.
+    fn open_windows(&mut self, _windows: AppViewStartWindows) -> Outcome<()> {
+        Err(Status::Unsupported)
+    }
+    /// Marks validated remote input that can cause a new top-level window.
+    fn remote_window_input(&self) {}
     /// Arms the desktop observer immediately before posting a validated button press.
     fn window_clicked(&self, _window_id: u64, _stage: &DisplayInfo, _injected_at: Instant) {}
     /// The selected application's icon in PNG format.
@@ -207,12 +251,17 @@ pub trait AppViewBackend {
     async fn list(&self) -> Outcome<Vec<wire::WorkspaceApp>>;
     /// Checks that the requested ID was issued for this session.
     fn knows_app(&self, app_id: u64) -> bool;
+    /// Enumerates top-level windows of a catalog app without activating it.
+    async fn list_windows(&self, _app_id: u64) -> Outcome<wire::AppViewWindowCatalog> {
+        Err(Status::Unsupported)
+    }
     /// Opens the application display and moves the selected application's windows.
     async fn start(
         &self,
         app_id: u64,
         size: wire::MatchWindowSize,
         seamless: bool,
+        windows: AppViewStartWindows,
         reservation: AppViewReservation,
     ) -> Outcome<Box<dyn AppViewLease>>;
     /// Updates the local host panel after a change.
@@ -404,6 +453,7 @@ pub(super) struct OwnedAppView {
     catalog_id: u64,
     pub(super) display: Option<AppViewDisplay>,
     pub(super) lease: Box<dyn AppViewLease>,
+    window_catalog: Option<watch::Receiver<wire::AppViewWindowCatalog>>,
     prior: Vec<u64>,
     initial_system_windows: Arc<OnceLock<HashSet<(u32, u64)>>>,
     key_mapping_override: Option<bool>,
@@ -497,11 +547,14 @@ pub(super) struct Start {
     size: wire::MatchWindowSize,
     prior: Vec<u64>,
     seamless: bool,
+    windows: AppViewStartWindows,
     requested: Instant,
 }
 
 pub(super) enum AppViewEffect {
     Listed(Outcome<Vec<wire::WorkspaceApp>>),
+    WindowsListed(Outcome<wire::AppViewWindowCatalog>),
+    WindowsOpened(OwnedAppView, Outcome<()>),
     Released(Start, TakeoverAttempt, wire::VirtualDisplayStatus),
     Started(
         Outcome<OwnedAppView>,
@@ -564,6 +617,14 @@ impl HostSession {
     pub(super) fn app_view_multi(&self) -> bool {
         let ready = self.session.ready().expect("authenticated");
         ready.negotiated.app_view_multi && !ready.recording_required
+    }
+
+    fn app_view_window_choice(&self) -> bool {
+        self.session
+            .ready()
+            .expect("authenticated")
+            .negotiated
+            .app_view_window_choice
     }
 
     fn app_view_wire_id(&self, id: u64) -> u64 {
@@ -670,6 +731,7 @@ impl HostSession {
         let target = self.requested_app_view(request.app_view_id);
         let available = self.app_view_availability(grants);
         let takeover = action == Action::TakeOver;
+        let list_windows = action == Action::ListWindows;
         let status = if action == Action::List {
             if !grants.contains(&Permission::View) {
                 Status::ViewDenied
@@ -682,15 +744,34 @@ impl HostSession {
             } else {
                 Status::Unsupported
             }
+        } else if (matches!(action, Action::ListWindows | Action::OpenWindows)
+            || request.window_selection.is_some())
+            && !self.app_view_window_choice()
+        {
+            Status::Unsupported
         } else if action != Action::End
             && available.status != Status::Success
-            && !(takeover && available.occupant.is_some())
+            && !((takeover || list_windows) && available.occupant.is_some())
         {
             available.status
         } else if self.collaboration().peer().shared_action().is_err() {
             Status::ControlRequired
         } else if self.macos_locked() && action != Action::End {
             Status::CaptureFailed
+        } else if list_windows {
+            let backend = self.app_view_backend.clone().expect("app view available");
+            if backend.knows_app(request.app_id) {
+                self.run_app_view_job(id, async move {
+                    AppViewEffect::WindowsListed(backend.list_windows(request.app_id).await)
+                });
+                return Ok(());
+            }
+            Status::AppNotFound
+        } else if action == Action::OpenWindows {
+            match self.open_app_view_windows(id, target, request.window_selection) {
+                Ok(()) => return Ok(()),
+                Err(status) => status,
+            }
         } else if action == Action::Window {
             return self
                 .request_window_operation(id, target, request.window_operation)
@@ -746,10 +827,22 @@ impl HostSession {
                             )
                             .await;
                     }
+                    let windows = match request.window_selection {
+                        Some(choice) => AppViewStartWindows::explicit(choice),
+                        None if self.app_view_window_choice() => Ok(AppViewStartWindows::Frontmost),
+                        None => Ok(AppViewStartWindows::WholeApplication),
+                    };
+                    let windows = match windows {
+                        Ok(windows) => windows,
+                        Err(status) => {
+                            return self.send_window_catalog(id, None, Err(status)).await;
+                        }
+                    };
                     let start = Start {
                         requested,
                         app_id: request.app_id,
                         size,
+                        windows,
                         prior: self
                             .app_views
                             .values()
@@ -811,6 +904,27 @@ impl HostSession {
         self.start_app_view(id, start, None)
     }
 
+    fn open_app_view_windows(
+        &mut self,
+        id: u64,
+        target: Option<u64>,
+        choice: Option<wire::AppViewWindowSelection>,
+    ) -> Outcome<()> {
+        let windows = AppViewStartWindows::explicit(choice.ok_or(Status::InvalidRequest)?)?;
+        let target = target.ok_or(Status::NotActive)?;
+        let mut active = self.app_views.remove(&target).ok_or(Status::NotActive)?;
+        self.run_app_view_job(id, async move {
+            let (active, result) = tokio::task::spawn_blocking(move || {
+                let result = active.lease.open_windows(windows);
+                (active, result)
+            })
+            .await
+            .expect("app view window worker");
+            AppViewEffect::WindowsOpened(active, result)
+        });
+        Ok(())
+    }
+
     fn start_app_view(
         &mut self,
         id: u64,
@@ -841,7 +955,13 @@ impl HostSession {
                 }
             };
             let lease = match backend
-                .start(start.app_id, start.size, start.seamless, reservation)
+                .start(
+                    start.app_id,
+                    start.size,
+                    start.seamless,
+                    start.windows,
+                    reservation,
+                )
                 .await
             {
                 Ok(lease) => lease,
@@ -857,6 +977,10 @@ impl HostSession {
                 id: view_id,
                 catalog_id: start.app_id,
                 display: None,
+                window_catalog: lease.window_catalog_changes().map(|mut catalog| {
+                    catalog.mark_changed();
+                    catalog
+                }),
                 lease,
                 prior: start.prior,
                 initial_system_windows: Arc::new(
@@ -1027,7 +1151,13 @@ impl HostSession {
             .retain(|capture| !removed.contains(&capture.id));
         video.outputs.retain(|id, _| !removed.contains(id));
         self.display_codecs.retain(|id, _| !removed.contains(id));
-        let fallback = restore_selection && !active.prior.is_empty();
+        let exclusive = !self.multi_display()
+            || self
+                .session
+                .ready()
+                .expect("authenticated")
+                .recording_required;
+        let fallback = exclusive && restore_selection && !active.prior.is_empty();
         if fallback {
             selection.extend(active.prior.iter().filter(|id| !removed.contains(id)));
         }
@@ -1086,9 +1216,7 @@ impl HostSession {
         }
     }
 
-    pub(super) async fn next_app_window_update(
-        updates: Vec<watch::Receiver<Vec<wire::AppViewWindow>>>,
-    ) {
+    pub(super) async fn next_app_window_update<T>(updates: Vec<watch::Receiver<T>>) {
         use futures::stream::{FuturesUnordered, StreamExt};
         let mut waits: FuturesUnordered<_> = updates
             .into_iter()
@@ -1100,6 +1228,71 @@ impl HostSession {
             }
         }
         std::future::pending::<()>().await;
+    }
+
+    pub(super) fn app_window_catalog_updates(
+        &self,
+    ) -> Vec<watch::Receiver<wire::AppViewWindowCatalog>> {
+        self.app_views
+            .values()
+            .filter(|view| view.display.is_some())
+            .filter_map(|view| view.window_catalog.clone())
+            .collect()
+    }
+
+    pub(super) async fn publish_app_window_catalogs(
+        &mut self,
+        grants: &[Permission],
+    ) -> Result<()> {
+        let published = self
+            .app_views
+            .values_mut()
+            .filter_map(|view| {
+                let display = view.display.as_ref()?;
+                let catalog = view.window_catalog.as_mut()?;
+                if !catalog.has_changed().unwrap_or(false) {
+                    return None;
+                }
+                Some((display.app_view_id, catalog.borrow_and_update().clone()))
+            })
+            .collect::<Vec<_>>();
+        if !grants.contains(&Permission::View) || !grants.contains(&Permission::Input) {
+            return Ok(());
+        }
+        for (id, catalog) in published {
+            self.send_window_catalog(0, Some(id), Ok(catalog)).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_window_catalog(
+        &self,
+        request_id: u64,
+        scope: Option<u64>,
+        result: Outcome<wire::AppViewWindowCatalog>,
+    ) -> Result<()> {
+        let (status, window_catalog) = match result {
+            Ok(catalog) => (Status::Success, Some(catalog)),
+            Err(status) => (status, None),
+        };
+        let mut result = wire::AppViewResult {
+            request_id,
+            app_view_id: scope.unwrap_or_default(),
+            status: status as i32,
+            window_catalog,
+            ..Default::default()
+        };
+        if result.encoded_len() > kd_proto::MAX_MESSAGE_SIZE - 128
+            && let Some(catalog) = &mut result.window_catalog
+        {
+            for window in &mut catalog.windows {
+                window.thumbnail_png.clear();
+            }
+        }
+        self.session
+            .control_sender()
+            .send(message(self.app_view_result_payload(result)))
+            .await
     }
 
     pub(super) async fn next_app_view(
@@ -1140,6 +1333,44 @@ impl HostSession {
                         None,
                         apps,
                         grants,
+                    )
+                    .await;
+            }
+            AppViewEffect::WindowsListed(result) => {
+                let available = self.app_view_availability(grants);
+                let result = if available.status != Status::Success && available.occupant.is_none()
+                {
+                    Err(available.status)
+                } else if self.collaboration().peer().shared_action().is_err() {
+                    Err(Status::ControlRequired)
+                } else if self.macos_locked() || self.read_macos_screen_lock() == Some(true) {
+                    Err(Status::CaptureFailed)
+                } else {
+                    result
+                };
+                return self.send_window_catalog(id, None, result).await;
+            }
+            AppViewEffect::WindowsOpened(active, result) => {
+                let target = active.id;
+                self.app_views.insert(target, active);
+                if let Some(end) = cancelled {
+                    self.begin_app_view_end(
+                        id,
+                        target,
+                        end.with_status(end.cancellation_status()),
+                        &mut video,
+                    );
+                    return Ok(());
+                }
+                self.refresh_app_windows(grants, &mut video).await?;
+                self.publish_app_window_catalogs(grants).await?;
+                return self
+                    .send_window_result(
+                        id,
+                        Some(target),
+                        result.err().unwrap_or(Status::Success),
+                        None,
+                        false,
                     )
                     .await;
             }
@@ -1390,13 +1621,6 @@ impl HostSession {
             .id(&published.snapshot.id)
             .ok_or(Error::AppView(Status::CreationFailed))?;
         let mut selection = video.selection();
-        if old.is_none() {
-            let matched = self
-                .matched_display
-                .as_ref()
-                .map(|view| view.display.display_id);
-            selection.retain(|&id| self.displays.is_app_view(id) || matched == Some(id));
-        }
         self.extend_app_window_selection(&previous, &mut selection);
         let single = !self.multi_display()
             || self

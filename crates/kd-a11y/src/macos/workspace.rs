@@ -24,7 +24,7 @@ mod app_windows;
 pub use app_activity::{AppActivity, AppNotification, read_app_activity};
 pub use app_windows::{
     AppCaret, AppWindow, AppWindowObserver, AppWindowScan, activate_application, app_caret,
-    app_window_identity_supported, app_windows,
+    app_window_identity_supported, app_windows, can_open_app_window, press_app_new_window,
 };
 
 const INPUT_LOOKUP_WAIT: Duration = Duration::from_millis(16);
@@ -355,6 +355,20 @@ pub fn placement(window: Window) -> Result<Placement> {
         normal_bounds: None,
         mode,
     })
+}
+
+/// Reads a window's minimized state through Accessibility.
+pub fn window_minimized(window: Window) -> Result<bool> {
+    Ok(element(window)?.boolean("AXMinimized") == Some(true))
+}
+
+/// Changes a selected window's minimized state without raising another window.
+pub fn set_window_minimized(window: Window, minimized: bool) -> Result<()> {
+    let window = element(window)?;
+    if window.boolean("AXMinimized") != Some(minimized) {
+        window.set("AXMinimized", &CFBoolean::from(minimized))?;
+    }
+    Ok(())
 }
 
 fn fullscreen(element: &Element, enabled: bool) -> Result<()> {

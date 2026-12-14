@@ -469,6 +469,27 @@ impl FeatureHandle {
             .await
     }
 
+    /// Takes over the application slot with the requested window selection.
+    pub async fn take_over_app_view_selected(
+        &self,
+        app_id: u64,
+        size: super::MatchWindowSize,
+        seamless: bool,
+        selection: Option<wire::AppViewWindowSelection>,
+    ) -> Result<super::AppViewDisplay> {
+        self.app_view
+            .as_ref()
+            .ok_or(Error::AppView(wire::AppViewStatus::Unsupported))?
+            .open(
+                wire::AppViewAction::TakeOver,
+                app_id,
+                size,
+                seamless,
+                selection,
+            )
+            .await
+    }
+
     /// Starts a window match or takes it over if the host grants this viewer control.
     pub async fn take_over_match_window(
         &self,

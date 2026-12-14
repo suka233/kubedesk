@@ -1246,6 +1246,23 @@ class MockRemoteSession
   }
 
   @override
+  Future<AppViewWindowCatalog> listAppViewChoices(int appId) async =>
+      throw const KdError('app_view_unsupported', 'Window selection is unavailable');
+
+  @override
+  Future<AppViewDisplay> startAppViewSelected(
+    int appId,
+    MatchWindowSize size,
+    AppViewWindowSelection selection, {
+    bool seamless = false,
+    bool takeOver = false,
+  }) async => throw const KdError('app_view_unsupported', 'Window selection is unavailable');
+
+  @override
+  Future<void> openAppViewWindows(int appViewId, AppViewWindowSelection selection) async =>
+      throw const KdError('app_view_unsupported', 'Window selection is unavailable');
+
+  @override
   Future<AppViewDisplay> startAppView(
     int appId,
     MatchWindowSize size, {

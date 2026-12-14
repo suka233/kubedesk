@@ -125,6 +125,8 @@ pub struct AppWindow {
     pub dialog: bool,
     /// Whether it is the application's current focused window.
     pub focused: bool,
+    /// Whether the window is minimized.
+    pub minimized: bool,
     /// Whether Accessibility exposes a close button for the window.
     pub has_close_button: bool,
     /// Native title bar in points from the top-left corner of the window.
@@ -278,6 +280,85 @@ pub fn app_window_identity_supported() -> bool {
 
 fn elements(app: &Element) -> Result<Vec<Element>> {
     app.elements("AXWindows", app.count("AXWindows")?.min(256))
+}
+
+fn new_window_item(owner: Process) -> Result<Option<Element>> {
+    reject_own_window(owner.pid)?;
+    application(owner)?;
+    let app = Element::application(owner.pid)?;
+    app.set_messaging_timeout(0.25)?;
+    let Some(menu) = element_attribute(&app, "AXMenuBar")? else {
+        return Ok(None);
+    };
+    Ok(new_window_item_in(&menu, 4))
+}
+
+fn new_window_item_in(menu: &Element, depth: usize) -> Option<Element> {
+    for item in children(menu, "AXChildren").ok()? {
+        match item.text("AXRole").as_deref() {
+            Some("AXMenuItem")
+                if item
+                    .text("AXMenuItemCmdChar")
+                    .is_some_and(|key| key.eq_ignore_ascii_case("n"))
+                    && item.boolean("AXEnabled") != Some(false)
+                    && item
+                        .attribute("AXMenuItemCmdModifiers")
+                        .ok()
+                        .flatten()
+                        .and_then(|value| value.downcast::<CFNumber>())
+                        .and_then(|modifiers| modifiers.to_i64())
+                        == Some(0) =>
+            {
+                // The modifier mask is zero for Command alone.
+                return Some(item);
+            }
+            _ => {
+                if depth > 0
+                    && let Some(item) = new_window_item_in(&item, depth - 1)
+                {
+                    return Some(item);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Checks whether the app exposes an enabled Command-N menu item.
+pub fn can_open_app_window(owner: Process) -> Result<bool> {
+    Ok(new_window_item(owner)?.is_some())
+}
+
+/// Activates the app and performs its Command-N menu item through Accessibility.
+pub fn press_app_new_window(owner: Process, deadline: Instant) -> Result<Vec<WindowId>> {
+    let app = application(owner)?;
+    if !app.isActive() {
+        reject_own_window(owner.pid)?;
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+        if !app.isActive() {
+            let element = Element::application(owner.pid)?;
+            element.set_messaging_timeout(0.25)?;
+            let _ = element.set("AXFrontmost", &CFBoolean::true_value());
+        }
+        while !app.isActive() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::CannotComplete);
+            }
+            thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
+    }
+    let item = new_window_item(owner)?.ok_or(Error::Unsupported("Command-N menu item"))?;
+    let element = Element::application(owner.pid)?;
+    element.set_messaging_timeout(0.25)?;
+    let before = elements(&element)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(id)
+        .map(WindowId)
+        .collect();
+    item.perform("AXPress")?;
+    Ok(before)
 }
 
 /// Activates an application and raises its window within the supplied deadline.
@@ -475,6 +556,7 @@ fn read_app_windows(
             continue;
         }
         let close_button = element_attribute(&element, "AXCloseButton");
+        let minimized = dialogs.then(|| element.boolean("AXMinimized")).flatten();
         let title = (dialogs || debug)
             .then(|| element.text("AXTitle"))
             .flatten();
@@ -487,7 +569,7 @@ fn read_app_windows(
                 ?subrole,
                 ?title,
                 ax_main = ?element.boolean("AXMain"),
-                ax_minimized = ?element.boolean("AXMinimized"),
+                ax_minimized = ?minimized,
                 ax_close_button = close_button.as_ref().is_ok_and(Option::is_some),
                 ax_minimize_button = element_attribute(&element, "AXMinimizeButton").is_ok_and(|button| button.is_some()),
                 ax_size = ?element.read_logical_size().ok().map(|size| (size.width, size.height)),
@@ -550,6 +632,7 @@ fn read_app_windows(
             },
             dialog,
             focused: Some(number) == main,
+            minimized: minimized == Some(true),
             has_close_button: close_button.is_ok_and(|button| button.is_some()),
             title_bar: chrome.map(|(title_bar, _)| title_bar),
             window_buttons: chrome.and_then(|(_, window_buttons)| window_buttons),

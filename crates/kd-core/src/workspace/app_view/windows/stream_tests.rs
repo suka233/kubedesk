@@ -156,6 +156,7 @@ impl AppViewBackend for TestBackend {
         id: u64,
         _: MatchWindowSize,
         seamless: bool,
+        _: AppViewStartWindows,
         reservation: AppViewReservation,
     ) -> Outcome<Box<dyn AppViewLease>> {
         assert!(seamless);

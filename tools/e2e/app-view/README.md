@@ -71,6 +71,24 @@ different text to their editors, and closes the first view. It checks that the
 second window retains its stream and still accepts text. Exact editor receipts
 are recorded separately in `events.jsonl` and `events-second.jsonl`.
 
+### Open selected windows
+
+The fixture starts with three windows. The controller opens one by ID, verifies
+that the other two keep their physical frames, then creates a window and adds
+an existing one. It checks the decoded streams, restoration of the original
+frames, and that the new window stays open on a physical display after the view
+ends. A second view starts with New Window and checks that it leaves the
+existing windows in place. The controller verifies that the desktop stream still
+delivers frames and records the selected IDs in `result.json`.
+
+```sh
+cargo build --locked --release -p kd-core --example app_view_startup
+tools/e2e/app-view/run.sh window-choice \
+  --host-app "$work/TestHost.app" --test-app "$work/TestWindows.app" \
+  --controller "$CARGO_TARGET_DIR/release/examples/app_view_startup" \
+  --output "$work/window-choice" --production-log "$PRODUCTION_HOST_LOG"
+```
+
 ### Chromium startup and idle isolation
 
 Set `CHROME_FOR_TESTING_APP` to the Chrome for Testing bundle. The runner opens a

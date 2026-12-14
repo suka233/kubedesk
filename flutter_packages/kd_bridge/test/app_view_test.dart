@@ -27,6 +27,66 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('the JSON the native session speaks', () {
+    test('lists windows, opens a selection and receives scoped inventory updates', () async {
+      final requests = <Map<String, Object?>>[];
+      final catalog = {
+        'can_open_new_window': true,
+        'windows': [
+          {'window_id': 42, 'title': 'Two', 'frontmost': true, 'thumbnail_png': 'AQID'},
+          {'window_id': 43, 'title': 'Three', 'frontmost': false},
+        ],
+      };
+      final app = NativeAppView((request) async {
+        requests.add(request);
+        return switch (request['kind']) {
+          'list_app_view_choices' => catalog,
+          'start_app_view' => {
+            'id': 3,
+            'app_view_id': 7,
+            'width': 1280,
+            'height': 720,
+            'hi_dpi': false,
+            'app_name': 'Editor',
+          },
+          _ => null,
+        };
+      });
+      addTearDown(app.dispose);
+      final listed = await app.listChoices(2);
+      expect(listed.canOpenNewWindow, isTrue);
+      expect(listed.windows.first.thumbnailPng, [1, 2, 3]);
+      expect(listed.windows.last.thumbnailPng, isNull);
+      final view = await app.start(
+        'start_app_view',
+        2,
+        size,
+        selection: AppViewWindowSelection.windows([42]),
+      );
+      await app.openWindows(view.appViewId, const AppViewWindowSelection.newWindow());
+      expect(requests[0], {'kind': 'list_app_view_choices', 'app_id': 2});
+      expect(requests[1]['window_selection'], {
+        'window_ids': [42],
+      });
+      expect(requests[2], {
+        'kind': 'open_app_view_windows',
+        'app_view_id': 7,
+        'window_selection': {'new_window': true},
+      });
+      app.receive(
+        jsonEncode({
+          'supported': true,
+          'multi_supported': true,
+          'window_choice_supported': true,
+          'window_catalogs': {'7': catalog},
+        }),
+      );
+      expect(app.state.forView(7).windowChoiceSupported, isTrue);
+      expect(app.state.forView(7).windowCatalogs[7]?.windows.first.title, 'Two');
+      app.receive('{"supported":true}');
+      expect(app.state.windowChoiceSupported, isFalse);
+      expect(app.state.windowCatalogs, isEmpty);
+    });
+
     test('takes the state event, with the key mapping and a reminder', () async {
       final app = NativeAppView((_) async => null);
       final states = <AppViewState>[];

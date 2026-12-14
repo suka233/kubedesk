@@ -17,8 +17,7 @@ use kd_sdk::unstable_internal::{
     internal::{
         kd_proto::v1::DisplayKind,
         kd_session::runtime::{
-            DisplayPresentationReceiver, MAX_SUBSCRIBED_DISPLAYS, PresentationFrame,
-            VideoMeasurement, VideoPresentation,
+            DisplayPresentationReceiver, PresentationFrame, VideoMeasurement, VideoPresentation,
         },
     },
 };
@@ -66,11 +65,19 @@ pub(crate) enum Request {
         generation: u64,
     },
     ListAppViewApps,
+    ListAppViewChoices {
+        app_id: u64,
+    },
     StartAppView {
         app_id: u64,
         size: Viewport,
         #[serde(default)]
         seamless: bool,
+        window_selection: Option<WindowSelection>,
+    },
+    OpenAppViewWindows {
+        app_view_id: u64,
+        window_selection: WindowSelection,
     },
     ResizeAppView {
         size: Viewport,
@@ -123,6 +130,23 @@ pub(crate) enum Request {
     SetPreferredVideoCodec {
         codec: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[derive(Default)]
+pub(crate) struct WindowSelection {
+    window_ids: Vec<u64>,
+    new_window: bool,
+}
+
+impl From<WindowSelection> for kd_sdk::AppViewWindowSelection {
+    fn from(choice: WindowSelection) -> Self {
+        Self {
+            window_ids: choice.window_ids,
+            new_window: choice.new_window,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -280,7 +304,9 @@ pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
         | "resize_match_window"
         | "end_match_window"
         | "list_app_view_apps"
+        | "list_app_view_choices"
         | "start_app_view"
+        | "open_app_view_windows"
         | "resize_app_view"
         | "end_app_view"
         | "focus_app_view_display"
@@ -342,102 +368,6 @@ pub(crate) fn emit_failure(id: &str, display: u64, code: &str) {
         text: json!({ "id": display, "code": code }).to_string(),
         ..Default::default()
     });
-}
-
-/// Restore the desktop displays that were subscribed before the host opened an app.
-pub(crate) async fn restore_desktop_displays(session: &RemoteSession, before: &[u64]) {
-    if before.is_empty() || !session.supports_multiple_displays() {
-        return;
-    }
-    let current = session.subscribed_displays();
-    if before.iter().all(|id| current.contains(id)) {
-        return;
-    }
-    let Some(Ok(inventory)) = session.displays().now_or_never() else {
-        return;
-    };
-    let wanted = desktop_with_app_streams(before, &current, &inventory);
-    if wanted != current {
-        if let Err(error) = session.subscribe_displays(wanted.clone()).await {
-            tracing::debug!(session_id = session.session_id(), %error, "could not restore viewer desktop subscription");
-            return;
-        }
-        for id in wanted.into_iter().filter(|id| !current.contains(id)) {
-            let _ = session.request_app_view_keyframe(id).await;
-        }
-    }
-}
-
-fn desktop_with_app_streams(
-    before: &[u64],
-    current: &[u64],
-    inventory: &kd_sdk::DisplayList,
-) -> Vec<u64> {
-    let kind = |id| {
-        inventory
-            .displays
-            .iter()
-            .find(|display| display.id == id)
-            .map(|display| display.kind())
-    };
-    let occupied = current
-        .iter()
-        .filter(|&&id| kind(id) != Some(DisplayKind::AppViewWindow))
-        .count();
-    let mut free = MAX_SUBSCRIBED_DISPLAYS.saturating_sub(occupied);
-    let mut restored = Vec::new();
-    for &id in before {
-        if !matches!(
-            kind(id),
-            Some(DisplayKind::AppView | DisplayKind::AppViewWindow) | None
-        ) {
-            if current.contains(&id) {
-                restored.push(id);
-            } else if free > 0 {
-                restored.push(id);
-                free -= 1;
-            }
-        }
-    }
-    if restored.iter().all(|id| current.contains(id)) {
-        return current.to_vec();
-    }
-    for &id in current {
-        if !restored.contains(&id) {
-            restored.push(id);
-        }
-    }
-    restored
-}
-
-#[cfg(test)]
-#[test]
-fn app_start_restores_the_previous_desktop_within_the_display_limit() {
-    let inventory = kd_sdk::DisplayList {
-        displays: (1..=8)
-            .map(
-                |id| kd_sdk::unstable_internal::internal::kd_proto::v1::Display {
-                    id,
-                    kind: (match id {
-                        1..=4 => DisplayKind::Physical,
-                        5..=6 => DisplayKind::AppView,
-                        _ => DisplayKind::AppViewWindow,
-                    }) as i32,
-                    ..Default::default()
-                },
-            )
-            .collect(),
-        ..Default::default()
-    };
-    assert_eq!(
-        desktop_with_app_streams(&[2, 1, 3, 4, 8], &[6, 5, 7], &inventory),
-        [2, 1, 6, 5, 7]
-    );
-    assert_eq!(desktop_with_app_streams(&[7], &[7], &inventory), [7]);
-    assert_eq!(
-        desktop_with_app_streams(&[2, 1], &[2, 5, 7], &inventory),
-        [2, 1, 5, 7]
-    );
 }
 
 pub(crate) fn emit_recovery(id: &str, display: u64) {
@@ -601,6 +531,23 @@ pub(crate) fn app_view_key_mapping_result(mapping: AppViewKeyMapping) -> String 
     json!(mapping).to_string()
 }
 
+pub(crate) fn app_view_window_catalog(catalog: &kd_sdk::AppViewWindowCatalog) -> serde_json::Value {
+    let windows: Vec<_> = catalog
+        .windows
+        .iter()
+        .map(|window| {
+            json!({
+                "window_id": window.window_id,
+                "title": window.title,
+                "frontmost": window.frontmost,
+                "thumbnail_png": (!window.thumbnail_png.is_empty())
+                    .then(|| BASE64_STANDARD.encode(&window.thumbnail_png)),
+            })
+        })
+        .collect();
+    json!({ "windows": windows, "can_open_new_window": catalog.can_open_new_window })
+}
+
 pub(crate) fn emit_app_view(id: &str, state: &AppViewState, subscription: Vec<u64>) {
     emit_app_view_notice(id, state, subscription, None);
 }
@@ -630,11 +577,17 @@ pub(crate) fn emit_app_view_notice(
             )
         })
         .collect();
+    let window_catalogs: BTreeMap<_, _> = state
+        .window_catalogs
+        .iter()
+        .map(|(id, catalog)| (id, app_view_window_catalog(catalog)))
+        .collect();
     emit(NativeEvent {
         kind: "app_view".into(),
         session_id: id.into(),
         text: json!({
             "supported": state.supported, "windows_supported": state.windows_supported,
+            "window_choice_supported": state.window_choice_supported, "window_catalogs": window_catalogs,
             "quit_application_supported": state.quit_application_supported,
             "multi_supported": state.multi_supported, "views": views,
             "available": available, "display": state.display,

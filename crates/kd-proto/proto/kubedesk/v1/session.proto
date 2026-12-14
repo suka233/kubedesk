@@ -187,6 +187,8 @@ message Hello {
   bool relative_mouse = 882;
   // Both peers can use VideoFeedback.decode_delay_us for frame-rate adaptation.
   bool video_decode_feedback = 883;
+  // Supports choosing which top-level windows to open in an application view.
+  bool app_view_window_choice = 884;
 }
 
 message Presence {
@@ -834,6 +836,8 @@ enum AppViewAction {
   APP_VIEW_ACTION_SET_KEY_MAPPING = 7;
   APP_VIEW_ACTION_WINDOW = 8;
   APP_VIEW_ACTION_PROBE_DRAG = 9;
+  APP_VIEW_ACTION_LIST_WINDOWS = 10;
+  APP_VIEW_ACTION_OPEN_WINDOWS = 11;
 }
 
 enum AppViewStatus {
@@ -874,7 +878,7 @@ enum AppViewEndReason {
 message AppViewRequest {
   uint64 request_id = 850;
   AppViewAction action = 851;
-  // A catalog ID from List, required for Start and TakeOver.
+  // A catalog ID from List, required for Start, TakeOver and ListWindows.
   uint64 app_id = 852;
   // Required for Start, Resize and TakeOver.
   MatchWindowSize size = 853;
@@ -889,8 +893,31 @@ message AppViewRequest {
   AppViewWindowOperation window_operation = 858;
   // Window-local physical pixels for ProbeDrag; this request never injects a press.
   MouseMove pointer = 859;
-  // Required for Resize, End, Window and SetKeyMapping with app_view_multi.
+  // Required for view-scoped operations with app_view_multi.
   uint64 app_view_id = 860;
+  // Used with Start, TakeOver and OpenWindows when app_view_window_choice is negotiated.
+  // Omitting the choice on Start or TakeOver opens the frontmost window (all on legacy peers).
+  AppViewWindowSelection window_selection = 861;
+}
+
+message AppViewWindowSelection {
+  // Existing native window IDs from the selected application. Mutually exclusive with new_window.
+  repeated uint64 window_ids = 1;
+  bool new_window = 2;
+}
+
+message AppViewWindowChoice {
+  uint64 window_id = 1;
+  string title = 2;
+  bool frontmost = 3;
+  // Optional screenshot of this window, with a long edge of at most 240 pixels.
+  bytes thumbnail_png = 4;
+}
+
+message AppViewWindowCatalog {
+  // Top-level windows, excluding any already in the view for unsolicited updates.
+  repeated AppViewWindowChoice windows = 1;
+  bool can_open_new_window = 2;
 }
 
 message AppViewDisplay {
@@ -946,6 +973,8 @@ message AppViewResult {
   bool native_drag = 862;
   // Identifies the affected view even when its display was removed.
   uint64 app_view_id = 863;
+  // ListWindows reply, or an unsolicited inventory of the named active view's other windows.
+  AppViewWindowCatalog window_catalog = 864;
 }
 
 enum AppViewWindowKind {

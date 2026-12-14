@@ -25,6 +25,12 @@ class NativeAppView {
       AppViewState(
         supported: value['supported'] as bool? ?? false,
         windowsSupported: value['windows_supported'] as bool? ?? false,
+        windowChoiceSupported: value['window_choice_supported'] == true,
+        windowCatalogs: Map.unmodifiable({
+          for (final entry
+              in (value['window_catalogs'] as Map<String, dynamic>? ?? const {}).entries)
+            int.parse(entry.key): _windowCatalog(entry.value as Map<String, dynamic>),
+        }),
         quitApplicationSupported: value['quit_application_supported'] == true,
         multiSupported: value['multi_supported'] as bool? ?? false,
         views: Map.unmodifiable({
@@ -126,17 +132,51 @@ class NativeAppView {
     ];
   }
 
+  static AppViewWindowCatalog _windowCatalog(Map<String, dynamic> value) => AppViewWindowCatalog(
+    canOpenNewWindow: value['can_open_new_window'] == true,
+    windows: List.unmodifiable([
+      for (final entry in (value['windows'] as List<dynamic>).cast<Map<String, dynamic>>())
+        AppViewWindowChoice(
+          windowId: entry['window_id'] as int,
+          title: entry['title'] as String,
+          frontmost: entry['frontmost'] == true,
+          thumbnailPng: switch (entry['thumbnail_png']) {
+            final String png when png.isNotEmpty => base64Decode(png),
+            _ => null,
+          },
+        ),
+    ]),
+  );
+
+  static Map<String, Object> _selection(AppViewWindowSelection selection) => {
+    if (selection.newWindow) 'new_window': true else 'window_ids': selection.windowIds,
+  };
+
+  Future<AppViewWindowCatalog> listChoices(int appId) async => _windowCatalog(
+    await _call({'kind': 'list_app_view_choices', 'app_id': appId}) as Map<String, dynamic>,
+  );
+
+  Future<void> openWindows(int appViewId, AppViewWindowSelection selection) async {
+    await _call({
+      'kind': 'open_app_view_windows',
+      'app_view_id': appViewId,
+      'window_selection': _selection(selection),
+    });
+  }
+
   Future<AppViewDisplay> start(
     String kind,
     int appId,
     MatchWindowSize size, {
     bool seamless = false,
+    AppViewWindowSelection? selection,
   }) async => nativeAppViewDisplay(
     await _call({
       'kind': kind,
       'app_id': appId,
       'size': _size(size),
       if (seamless) 'seamless': true,
+      if (selection != null) 'window_selection': _selection(selection),
     }),
   )!;
 

@@ -82,10 +82,11 @@ pub use features::{
 };
 pub use host::{
     AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewCaretRead, AppViewDisplay,
-    AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewTarget,
-    CongestionController, CongestionSample, HostHandle, HostResources, HostSession, InputRebuilder,
-    MatchWindowBackend, MatchWindowLease, MatchWindowReservation, MatchedDisplay,
-    RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease,
+    AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret,
+    AppViewStartWindows, AppViewTarget, CongestionController, CongestionSample, HostHandle,
+    HostResources, HostSession, InputRebuilder, MatchWindowBackend, MatchWindowLease,
+    MatchWindowReservation, MatchedDisplay, RemoteVirtualDisplay, VirtualDisplayBackend,
+    VirtualDisplayLease,
 };
 pub use kd_proto::v1::{
     AppViewEndReason, AppViewStatus, DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize,

@@ -1077,7 +1077,11 @@ fn restore_virtual_native(
 ) -> kd_a11y::Result<()> {
     let ((_, area), placement) = virtual_restore_placement(record, placement, physical)?;
     if record.app_view.is_some() {
-        return restore_app_view_native(record.window, placement, area);
+        restore_app_view_native(record.window, placement, area)?;
+        if record.app_view_minimized {
+            native::set_window_minimized(record.window, true)?;
+        }
+        return Ok(());
     }
     restore_within_display(
         record.window,

@@ -123,6 +123,24 @@ impl WindowClassification {
         seamless: bool,
         quartz: &[DesktopWindow],
     ) -> Outcome<Vec<AppWindow>> {
+        self.read_top_level(owner, seamless, quartz, false)
+    }
+
+    pub(super) fn selectable(
+        &mut self,
+        owner: Process,
+        quartz: &[DesktopWindow],
+    ) -> Outcome<Vec<AppWindow>> {
+        self.read_top_level(owner, true, quartz, true)
+    }
+
+    fn read_top_level(
+        &mut self,
+        owner: Process,
+        seamless: bool,
+        quartz: &[DesktopWindow],
+        include_minimized: bool,
+    ) -> Outcome<Vec<AppWindow>> {
         let ax = if seamless {
             let sizes: HashMap<_, _> = quartz
                 .iter()
@@ -135,7 +153,18 @@ impl WindowClassification {
             native::app_windows(owner, false)
         }
         .map_err(window_error)?;
-        let candidates = placement_candidates(owner, ax, quartz, self);
+        let mut candidates = placement_candidates(owner, ax, quartz, self, include_minimized);
+        if seamless {
+            candidates.sort_by_key(|item| {
+                (
+                    item.minimized,
+                    !item.focused,
+                    quartz
+                        .iter()
+                        .position(|window| window.id == item.window.id.0),
+                )
+            });
+        }
         if !seamless {
             log_ignored(
                 &mut self.ignored,
@@ -175,11 +204,22 @@ pub(super) fn all_windows() -> Outcome<Vec<DesktopWindow>> {
     kd_capture::macos_all_desktop_windows().map_err(display_error)
 }
 
+pub(super) fn selectable(
+    owner: Process,
+    classification: &mut WindowClassification,
+) -> Outcome<Vec<AppWindow>> {
+    classification.selectable(
+        owner,
+        &kd_capture::macos_desktop_windows().map_err(display_error)?,
+    )
+}
+
 fn placement_candidates(
     owner: Process,
     mut ax: Vec<AppWindow>,
     quartz: &[DesktopWindow],
     classification: &mut WindowClassification,
+    include_minimized: bool,
 ) -> Vec<AppWindow> {
     let windows = quartz.iter().filter(|window| window.owner.pid == owner.pid);
     let auxiliary = &mut classification.small_auxiliary;
@@ -223,7 +263,10 @@ fn placement_candidates(
             }
         }
     }
-    ax.retain(|item| item.window.owner == owner && eligible.contains(&item.window.id.0));
+    ax.retain(|item| {
+        item.window.owner == owner
+            && (eligible.contains(&item.window.id.0) || include_minimized && item.minimized)
+    });
     ax
 }
 
@@ -478,6 +521,7 @@ mod tests {
             title: format!("Window {id}"),
             dialog,
             focused,
+            minimized: false,
             has_close_button: false,
             title_bar: None,
             window_buttons: None,
@@ -529,7 +573,7 @@ mod tests {
             isolated,
         ];
         let mut classification = WindowClassification::default();
-        let placed = placement_candidates(OWNER, ax, &quartz, &mut classification);
+        let placed = placement_candidates(OWNER, ax, &quartz, &mut classification, false);
         let placement_ids: Vec<_> = placed.iter().map(|item| item.window.id.0).collect();
         assert_eq!(placement_ids, [3, 4, 7]);
         let inventory = inventory(
@@ -701,7 +745,7 @@ mod tests {
             let stage = stage();
             let mut classification = WindowClassification::default();
             let mut scan = |ax, stage: &DisplayInfo| {
-                let ax = placement_candidates(OWNER, ax, &quartz, &mut classification);
+                let ax = placement_candidates(OWNER, ax, &quartz, &mut classification, false);
                 inventory(
                     &ax,
                     &quartz,
@@ -873,7 +917,9 @@ mod tests {
         let mut classification = WindowClassification::default();
         let mut quartz = [surface(1, OWNER.pid, 0, 0.0)];
         quartz[0].size = (66.0, 20.0);
-        assert!(placement_candidates(OWNER, Vec::new(), &quartz, &mut classification).is_empty());
+        assert!(
+            placement_candidates(OWNER, Vec::new(), &quartz, &mut classification, false).is_empty()
+        );
 
         let mut scan = |quartz: &[DesktopWindow], has_close_button| {
             let visible: Vec<_> = quartz
@@ -886,7 +932,7 @@ mod tests {
                 .unwrap();
             let mut window = ax_window(1, false, false, Vec::new());
             window.has_close_button = has_close_button;
-            placement_candidates(OWNER, vec![window], &visible, &mut classification)
+            placement_candidates(OWNER, vec![window], &visible, &mut classification, false)
         };
         assert!(scan(&quartz, false).is_empty());
         quartz[0].visible = false;
@@ -925,7 +971,7 @@ mod tests {
             item.has_close_button = true;
         }
         let mut classification = WindowClassification::default();
-        let placed = placement_candidates(OWNER, ax, &quartz, &mut classification);
+        let placed = placement_candidates(OWNER, ax, &quartz, &mut classification, false);
         let ids: Vec<_> = placed.iter().map(|item| item.window.id.0).collect();
         assert_eq!(ids, [1, 2]);
     }

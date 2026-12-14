@@ -407,6 +407,25 @@ class NativeRemoteSession
   @override
   Future<List<WorkspaceApp>> listAppViewApps() => _appView.listApps();
   @override
+  Future<AppViewWindowCatalog> listAppViewChoices(int appId) => _appView.listChoices(appId);
+  @override
+  Future<AppViewDisplay> startAppViewSelected(
+    int appId,
+    MatchWindowSize size,
+    AppViewWindowSelection selection, {
+    bool seamless = false,
+    bool takeOver = false,
+  }) => _appView.start(
+    takeOver ? 'take_over_app_view' : 'start_app_view',
+    appId,
+    size,
+    seamless: seamless,
+    selection: selection,
+  );
+  @override
+  Future<void> openAppViewWindows(int appViewId, AppViewWindowSelection selection) =>
+      _appView.openWindows(appViewId, selection);
+  @override
   Future<AppViewDisplay> startAppView(
     int appId,
     MatchWindowSize size, {

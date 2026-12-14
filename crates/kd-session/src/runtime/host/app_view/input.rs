@@ -894,6 +894,9 @@ impl HostSession {
                     return Ok(true);
                 }
                 if let Some(app) = self.app_view_keyboard_target(&mut input, can_view, "key") {
+                    if down && let Some(owned) = self.app_views.get(&app.id) {
+                        owned.lease.remote_window_input();
+                    }
                     let mapping = self
                         .app_view_mapping_applies()
                         .then(|| app.key_mapping_enabled.get());
@@ -906,9 +909,13 @@ impl HostSession {
                 input.keys.suppress(key, down);
                 Ok(true)
             }
-            Payload::TextInput(_) if input.focus.app_view => Ok(self
-                .app_view_keyboard_target(&mut input, can_view, "text")
-                .is_none()),
+            Payload::TextInput(_) if input.focus.app_view => {
+                let app = self.app_view_keyboard_target(&mut input, can_view, "text");
+                if let Some(owned) = app.as_ref().and_then(|app| self.app_views.get(&app.id)) {
+                    owned.lease.remote_window_input();
+                }
+                Ok(app.is_none())
+            }
             Payload::MouseButton(event) => {
                 let button = mouse_button(event.button())?;
                 let down = down(event.state)?;
@@ -980,6 +987,9 @@ impl HostSession {
                                 features.app_files().app_view_file_permissions().1
                             }))
                         .then(kd_clipboard::drag_change_count);
+                        if let Some(owned) = self.app_views.get(&app.id) {
+                            owned.lease.remote_window_input();
+                        }
                         let injected_at = Instant::now();
                         // Quartz may publish the menu while the native post is still returning.
                         let window_id =

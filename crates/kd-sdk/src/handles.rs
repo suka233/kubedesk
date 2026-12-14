@@ -704,6 +704,37 @@ impl RemoteSession {
         Ok(self.inner.list_app_view_apps().await?)
     }
 
+    /// Lists the top-level windows of a catalog application.
+    pub async fn list_app_view_choices(&self, app_id: u64) -> Result<crate::AppViewWindowCatalog> {
+        Ok(self.inner.list_app_view_choices(app_id).await?)
+    }
+
+    /// Starts the view with an optional selection of windows.
+    pub async fn start_app_view_selected(
+        &self,
+        app_id: u64,
+        size: crate::MatchWindowSize,
+        seamless: bool,
+        selection: Option<crate::AppViewWindowSelection>,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self
+            .inner
+            .start_app_view_selected(app_id, size, seamless, selection)
+            .await?)
+    }
+
+    /// Opens existing windows or a new window in the active view.
+    pub async fn open_app_view_windows(
+        &self,
+        app_view_id: u64,
+        selection: crate::AppViewWindowSelection,
+    ) -> Result<()> {
+        Ok(self
+            .inner
+            .open_app_view_windows(app_view_id, selection)
+            .await?)
+    }
+
     /// Opens the selected catalog application and starts its display subscription.
     pub async fn start_app_view(
         &self,

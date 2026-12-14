@@ -208,14 +208,21 @@ impl Features {
                 .transpose()
                 .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?
                 .unwrap_or(false);
-            let display = if seamless {
-                self.handle
-                    .take_over_app_view_windows(app_id, size.into())
-                    .await
-            } else {
-                self.handle.take_over_app_view(app_id, size.into()).await
-            }
-            .map_err(failure)?;
+            let selection = json
+                .get("window_selection")
+                .map(crate::display_controls::WindowSelection::deserialize)
+                .transpose()
+                .map_err(|error| BridgeError::new("invalid_argument", error.to_string()))?;
+            let display = self
+                .handle
+                .take_over_app_view_selected(
+                    app_id,
+                    size.into(),
+                    seamless,
+                    selection.map(Into::into),
+                )
+                .await
+                .map_err(failure)?;
             return Ok(json!(display).to_string());
         }
         if json["kind"] == "group_chat_send" {

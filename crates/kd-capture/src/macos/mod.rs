@@ -36,6 +36,7 @@ pub(super) mod match_recovery;
 pub(super) mod screen_lock;
 mod shareable_content;
 pub(super) mod virtual_display;
+pub(super) mod window_preview;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 static DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);

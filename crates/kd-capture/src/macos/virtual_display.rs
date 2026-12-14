@@ -532,6 +532,13 @@ impl VirtualDisplay {
         }
     }
 
+    /// Limits top-level capture on the stage to the selected window IDs.
+    pub fn select_app_view_windows(&self, ids: impl IntoIterator<Item = u64>) {
+        if let Ok(stage) = app_capture(self.id()) {
+            stage.select_roots(ids);
+        }
+    }
+
     fn create(
         scope: VirtualDisplayScope,
         kind: Kind,

@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .boxed(".kubedesk.v1.IncomingConnection.agent_authorization")
         .boxed(".kubedesk.v1.AppViewResult.notice")
         .boxed(".kubedesk.v1.AppViewResult.window")
+        .type_attribute(".kubedesk.v1.AppViewWindowCatalog", "#[derive(Eq)]")
         .compile_fds(descriptors)?;
     Ok(())
 }

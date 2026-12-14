@@ -6,7 +6,7 @@ mod support;
 
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
@@ -30,11 +30,11 @@ use kd_session::{
     runtime::{
         AppViewActivityRead, AppViewActivitySnapshot, AppViewBackend, AppViewCaretRead,
         AppViewDisplay, AppViewEndReason as End, AppViewLease, AppViewNotice, AppViewNoticeKind,
-        AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewStatus as Status,
-        AppViewTarget, CollaborationHost, EncoderFactory, FeatureHandle, FeatureOptions,
-        HostCollaborationHandle, HostControl, HostHandle, MatchWindowBackend, MatchWindowLease,
-        MatchWindowReservation, MatchWindowSize, MatchedDisplay, MessageSender, SessionEvent,
-        ViewerHandle, advertise_app_view, advertise_app_view_input_details,
+        AppViewNotificationSample, AppViewReservation, AppViewScreenCaret, AppViewStartWindows,
+        AppViewStatus as Status, AppViewTarget, CollaborationHost, EncoderFactory, FeatureHandle,
+        FeatureOptions, HostCollaborationHandle, HostControl, HostHandle, MatchWindowBackend,
+        MatchWindowLease, MatchWindowReservation, MatchWindowSize, MatchedDisplay, MessageSender,
+        SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_input_details,
         advertise_app_view_multi, advertise_app_view_notifications,
         advertise_app_view_window_visibility, advertise_app_view_windows, advertise_match_window,
         advertise_multi_display, host_hello, viewer_hello,
@@ -90,6 +90,8 @@ struct Desktop {
     next_id: u32,
     steps: Vec<Step>,
     physical_captures: usize,
+    physical_capture_starts: usize,
+    physical_keyframes_requested: usize,
     physical_frames_encoded: usize,
     other_frames_encoded: HashMap<(u32, u32), usize>,
     encoder_fps: HashMap<(u32, u32), u32>,
@@ -157,6 +159,8 @@ struct TestView {
     exited: watch::Sender<bool>,
     restored: watch::Sender<bool>,
     window_updates: Option<watch::Sender<Vec<wire::AppViewWindow>>>,
+    selected: Option<HashSet<u64>>,
+    window_catalog: Option<watch::Sender<wire::AppViewWindowCatalog>>,
 }
 
 #[derive(Default)]
@@ -187,6 +191,9 @@ impl Desktop {
 
     fn publish_windows(&self) {
         for (&pid, view) in &self.views {
+            if let Some(catalog) = &view.window_catalog {
+                catalog.send_replace(self.window_choices(pid, view.selected.as_ref()));
+            }
             let Some((updates, stage)) = view.window_updates.as_ref().zip(view.info.as_ref())
             else {
                 continue;
@@ -194,7 +201,13 @@ impl Desktop {
             let windows = self
                 .windows
                 .iter()
-                .filter(|window| window.owner.pid == pid)
+                .filter(|window| {
+                    window.owner.pid == pid
+                        && view
+                            .selected
+                            .as_ref()
+                            .is_none_or(|selected| selected.contains(&window.id))
+                })
                 .enumerate()
                 .map(|(index, window)| {
                     let parent = self.parents.get(&window.id);
@@ -218,6 +231,70 @@ impl Desktop {
                 .collect();
             updates.send_replace(windows);
         }
+    }
+
+    fn window_choices(
+        &self,
+        pid: u32,
+        selected: Option<&HashSet<u64>>,
+    ) -> wire::AppViewWindowCatalog {
+        wire::AppViewWindowCatalog {
+            windows: self
+                .windows
+                .iter()
+                .filter(|window| window.owner.pid == pid && !self.parents.contains_key(&window.id))
+                .enumerate()
+                .filter(|(_, window)| selected.is_none_or(|ids| !ids.contains(&window.id)))
+                .map(|(index, window)| wire::AppViewWindowChoice {
+                    window_id: window.id,
+                    title: window.title.clone(),
+                    frontmost: index == 0,
+                    ..Default::default()
+                })
+                .collect(),
+            can_open_new_window: true,
+        }
+    }
+
+    fn selection(
+        &mut self,
+        pid: u32,
+        windows: AppViewStartWindows,
+    ) -> Result<Option<HashSet<u64>>, Status> {
+        let id = match windows {
+            AppViewStartWindows::WholeApplication => return Ok(None),
+            AppViewStartWindows::Frontmost => {
+                self.windows
+                    .iter()
+                    .find(|window| window.owner.pid == pid)
+                    .ok_or(Status::NoWindow)?
+                    .id
+            }
+            AppViewStartWindows::Existing(ids) => {
+                if !ids.iter().all(|id| {
+                    self.windows
+                        .iter()
+                        .any(|window| window.id == *id && window.owner.pid == pid)
+                }) {
+                    return Err(Status::WindowNotFound);
+                }
+                return Ok(Some(ids.into_iter().collect()));
+            }
+            AppViewStartWindows::New => {
+                let id = self
+                    .windows
+                    .iter()
+                    .map(|window| window.id)
+                    .max()
+                    .unwrap_or_default()
+                    + 1;
+                let mut window = window_at(id, 50.0, 60.0, 200.0, 120.0);
+                window.owner = application(pid);
+                self.windows.push(window);
+                id
+            }
+        };
+        Ok(Some(HashSet::from([id])))
     }
 
     fn primary_app(&mut self) -> &mut TestView {
@@ -327,11 +404,20 @@ impl AppViewBackend for Backend {
         self.1.get() && (APP_ID..APP_ID + 4).contains(&app_id)
     }
 
+    async fn list_windows(&self, app_id: u64) -> Result<wire::AppViewWindowCatalog, Status> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .window_choices(PID + (app_id - APP_ID) as u32, None))
+    }
+
     async fn start(
         &self,
         app_id: u64,
         size: MatchWindowSize,
         seamless: bool,
+        windows: AppViewStartWindows,
         reservation: AppViewReservation,
     ) -> Result<Box<dyn AppViewLease>, Status> {
         assert!(self.knows_app(app_id));
@@ -340,6 +426,10 @@ impl AppViewBackend for Backend {
         let pid = PID + (app_id - APP_ID) as u32;
         let id = {
             let mut desktop = self.0.lock().unwrap();
+            let selected = desktop.selection(pid, windows)?;
+            let window_catalog = selected
+                .as_ref()
+                .map(|_| watch::channel(wire::AppViewWindowCatalog::default()).0);
             let (id, info) = desktop.display(size);
             desktop.steps.push(Step::Created(id));
             let prior = desktop.views.insert(
@@ -351,6 +441,8 @@ impl AppViewBackend for Backend {
                     exited,
                     restored,
                     window_updates: seamless.then(|| watch::channel(Vec::new()).0),
+                    selected,
+                    window_catalog,
                 },
             );
             assert!(prior.is_none(), "same application acquired twice");
@@ -480,6 +572,30 @@ struct Lease {
 }
 
 impl AppViewLease for Lease {
+    fn window_catalog_changes(&self) -> Option<watch::Receiver<wire::AppViewWindowCatalog>> {
+        self.state.lock().unwrap().views[&self.pid]
+            .window_catalog
+            .as_ref()
+            .map(watch::Sender::subscribe)
+    }
+
+    fn open_windows(&mut self, windows: AppViewStartWindows) -> Result<(), Status> {
+        let mut desktop = self.state.lock().unwrap();
+        let selected = desktop
+            .selection(self.pid, windows)?
+            .ok_or(Status::InvalidRequest)?;
+        desktop
+            .views
+            .get_mut(&self.pid)
+            .unwrap()
+            .selected
+            .as_mut()
+            .ok_or(Status::NotActive)?
+            .extend(selected);
+        desktop.publish_windows();
+        Ok(())
+    }
+
     fn caret_reader(&self, force: bool) -> Option<AppViewCaretRead> {
         let mut desktop = self.state.lock().unwrap();
         let caret = &mut desktop.caret;
@@ -729,6 +845,7 @@ impl Capturer for Displays {
         let frames = self.pattern.start(display, options)?;
         self.physical_capture = true;
         desktop.physical_captures += 1;
+        desktop.physical_capture_starts += 1;
         Ok(frames)
     }
 
@@ -847,6 +964,7 @@ impl VideoEncoder for DesktopEncoder {
         let mut state = self.1.lock().unwrap();
         if self.2 == (320, 180) {
             state.physical_frames_encoded += 1;
+            state.physical_keyframes_requested += usize::from(force);
         } else {
             *state.other_frames_encoded.entry(self.2).or_default() += 1;
         }
@@ -874,6 +992,7 @@ struct Lab {
     input_details: (bool, bool),
     track_desktop_encoding: bool,
     legacy_window_visibility: bool,
+    window_choice: (bool, bool),
     clipboards: Option<(Arc<FakeClipboard>, Arc<FakeClipboard>)>,
     #[cfg(feature = "assist")]
     system: Option<Arc<ScreenLockBackend>>,
@@ -910,6 +1029,7 @@ impl Lab {
             input_details: (false, false),
             track_desktop_encoding: false,
             legacy_window_visibility: false,
+            window_choice: (false, false),
             clipboards: None,
             #[cfg(feature = "assist")]
             system: None,
@@ -995,6 +1115,7 @@ impl Lab {
             advertise_app_view_windows(&mut host);
             advertise_app_view_window_visibility(&mut host);
         }
+        host.app_view_window_choice &= self.window_choice.0;
         if self.legacy_window_visibility {
             host.app_view_window_presence = false;
             host.app_view_window_subscription = false;
@@ -1026,6 +1147,7 @@ impl Lab {
         viewer.app_view = supported;
         viewer.app_view_input_details = supported && self.input_details.1;
         viewer.app_view_windows &= capabilities.windows.1;
+        viewer.app_view_window_choice &= self.window_choice.1;
         viewer.app_view_multi &= capabilities.multiple.1;
         viewer.capabilities.as_mut().unwrap().codecs = vec![wire::Codec::Vp8 as i32];
         let host_ui = HostUi::default();
@@ -1647,7 +1769,7 @@ async fn app_view_activity_reaches_only_its_owner_and_stops_when_view_is_revoked
 }
 
 #[tokio::test]
-async fn app_views_release_the_physical_capture_and_encoder() {
+async fn app_views_keep_the_desktop_subscription_and_encoder() {
     app_lab(async {
         for seamless in [false, true] {
             let mut lab = Lab::new();
@@ -1661,12 +1783,10 @@ async fn app_views_release_the_physical_capture_and_encoder() {
                 .subscribe_displays(vec![physical])
                 .await
                 .unwrap();
-            peer.viewer
-                .frames_for_display(physical)
-                .recv()
-                .await
-                .unwrap();
-            assert_eq!(lab.state.lock().unwrap().physical_captures, 1);
+            let mut desktop_frames = peer.viewer.frames_for_display(physical);
+            desktop_frames.recv().await.unwrap();
+            let keyframes = lab.state.lock().unwrap().physical_keyframes_requested;
+            assert!(keyframes > 0);
 
             let stream = if seamless {
                 assert_eq!(
@@ -1691,22 +1811,192 @@ async fn app_views_release_the_physical_capture_and_encoder() {
                 peer.start().await.id
             };
             peer.viewer.frames_for_display(stream).recv().await.unwrap();
-            assert_eq!(peer.viewer.subscribed_displays(), [stream]);
-            assert_eq!(lab.state.lock().unwrap().physical_captures, 0);
-            let encoded = lab.state.lock().unwrap().physical_frames_encoded;
-            assert!(encoded > 0);
-
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            assert_eq!(lab.state.lock().unwrap().physical_frames_encoded, encoded);
-
+            assert_eq!(peer.viewer.subscribed_displays(), [physical, stream]);
+            let before_end = desktop_frames.recv().await.unwrap().pixels.pts;
             peer.viewer.end_app_view().await.unwrap();
             assert_eq!(peer.viewer.subscribed_displays(), [physical]);
-            peer.viewer
-                .frames_for_display(physical)
-                .recv()
-                .await
-                .unwrap();
-            assert!(lab.state.lock().unwrap().physical_frames_encoded > encoded);
+            assert!(desktop_frames.recv().await.unwrap().pixels.pts > before_end);
+            {
+                let desktop = lab.state.lock().unwrap();
+                assert_eq!(desktop.physical_captures, 1);
+                assert_eq!(desktop.physical_capture_starts, 1);
+                assert_eq!(desktop.physical_keyframes_requested, keyframes);
+            }
+            peer.close().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_window_catalog_and_live_additions_are_scoped_to_the_view() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.window_choice = (true, true);
+        lab.state.lock().unwrap().windows = (41..=43)
+            .map(|id| window_at(id, 40.0, 30.0, 200.0, 120.0))
+            .collect();
+        let peer = seamless_peer(&lab).await;
+        let viewer = &peer.viewer;
+        let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+        viewer.subscribe_displays(vec![desktop]).await.unwrap();
+        let mut state = viewer.app_view_changes();
+        assert!(state.borrow().window_choice_supported);
+        viewer.list_app_view_apps().await.unwrap();
+        let catalog = viewer.list_app_view_choices(APP_ID).await.unwrap();
+        assert_eq!(
+            catalog
+                .windows
+                .iter()
+                .map(|window| window.window_id)
+                .collect::<Vec<_>>(),
+            [41, 42, 43],
+        );
+        assert!(catalog.can_open_new_window);
+        assert!(catalog.windows[0].frontmost);
+
+        let select = |window_ids| wire::AppViewWindowSelection {
+            window_ids,
+            new_window: false,
+        };
+        assert!(matches!(
+            viewer
+                .start_app_view_selected(APP_ID, MODE, true, Some(select(vec![42, 42])))
+                .await,
+            Err(Error::AppView(Status::InvalidRequest))
+        ));
+        assert!(matches!(
+            viewer
+                .start_app_view_selected(APP_ID, MODE, true, Some(select(vec![999])))
+                .await,
+            Err(Error::AppView(Status::WindowNotFound))
+        ));
+        let view = viewer
+            .start_app_view_selected(APP_ID, MODE, true, Some(select(vec![42])))
+            .await
+            .unwrap();
+        let scope = view.app_view_id;
+        let mut windows = viewer.app_view_windows_changes();
+        let snapshot = windows
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(snapshot.windows.len(), 1);
+        assert_eq!(snapshot.windows[0].window_id, 42);
+        let stream = snapshot.windows[0].stream_id.unwrap();
+        assert_eq!(viewer.subscribed_displays(), [desktop, stream]);
+        let other = |state: &kd_session::runtime::AppViewState| {
+            state.window_catalogs.get(&scope).map(|catalog| {
+                catalog
+                    .windows
+                    .iter()
+                    .map(|window| window.window_id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        state
+            .wait_for(|state| other(state).as_deref() == Some(&[41, 43]))
+            .await
+            .unwrap();
+        {
+            let mut host = lab.state.lock().unwrap();
+            host.windows[0].title = "Renamed".into();
+            host.windows.push(window_at(44, 40.0, 30.0, 200.0, 120.0));
+            host.publish_windows();
+        }
+        state
+            .wait_for(|state| {
+                state.window_catalogs[&scope]
+                    .windows
+                    .iter()
+                    .any(|window| window.window_id == 41 && window.title == "Renamed")
+            })
+            .await
+            .unwrap();
+        assert_eq!(other(&state.borrow()).unwrap(), [41, 43, 44]);
+        viewer
+            .open_app_view_windows(scope, select(vec![43]))
+            .await
+            .unwrap();
+        viewer
+            .open_app_view_windows(
+                scope,
+                wire::AppViewWindowSelection {
+                    new_window: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let selected = windows
+            .wait_for(|list| list.as_ref().is_some_and(|list| list.windows.len() == 3))
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(
+            selected
+                .windows
+                .iter()
+                .map(|window| window.window_id)
+                .collect::<Vec<_>>(),
+            [42, 43, 45]
+        );
+        assert_eq!(other(&state.borrow()).unwrap(), [41, 44]);
+        let streams = selected
+            .windows
+            .iter()
+            .filter_map(|window| window.stream_id)
+            .collect();
+        viewer.subscribe_displays(streams).await.unwrap();
+        viewer.end_app_view_for(scope).await.unwrap();
+        assert!(
+            viewer.subscribed_displays().is_empty(),
+            "the desktop was hidden"
+        );
+        assert!(state.borrow().window_catalogs.is_empty());
+        peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn either_legacy_peer_still_opens_the_entire_application() {
+    app_lab(async {
+        for capabilities in [(true, false), (false, true)] {
+            let mut lab = Lab::new();
+            lab.window_choice = capabilities;
+            lab.state.lock().unwrap().windows = (41..=43)
+                .map(|id| window_at(id, 40.0, 30.0, 200.0, 120.0))
+                .collect();
+            let peer = seamless_peer(&lab).await;
+            assert!(
+                !peer
+                    .viewer
+                    .app_view_changes()
+                    .borrow()
+                    .window_choice_supported
+            );
+            assert!(matches!(
+                peer.viewer.list_app_view_choices(APP_ID).await,
+                Err(Error::AppView(Status::Unsupported))
+            ));
+            let app = open_seamless(&peer).await;
+            let mut windows = peer.viewer.app_view_windows_changes();
+            assert_eq!(
+                windows
+                    .wait_for(Option::is_some)
+                    .await
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .windows
+                    .len(),
+                3
+            );
+            peer.viewer.end_app_view_for(app.app_view_id).await.unwrap();
             peer.close().await;
         }
     })
@@ -1724,7 +2014,7 @@ async fn opens_resizes_and_rebuilds_a_filtered_app_display_and_uses_live_pointer
             .await
             .unwrap();
         let display = peer.start().await;
-        assert_eq!(peer.viewer.subscribed_displays(), [display.id]);
+        assert_eq!(peer.viewer.subscribed_displays(), [original, display.id]);
         let inventory = peer.viewer.wait_displays().await.unwrap();
         let app = inventory
             .displays
@@ -1760,7 +2050,7 @@ async fn opens_resizes_and_rebuilds_a_filtered_app_display_and_uses_live_pointer
             .unwrap();
         assert_ne!(rebuilt.id, display.id);
         assert!(rebuilt.hi_dpi);
-        assert_eq!(peer.viewer.subscribed_displays(), [rebuilt.id]);
+        assert_eq!(peer.viewer.subscribed_displays(), [original, rebuilt.id]);
         peer.frame(&rebuilt).await;
         lab.state
             .lock()
@@ -3901,7 +4191,7 @@ async fn seamless_capture_timeout_keeps_the_subscription_and_recovers() {
                 break;
             }
         }
-        assert_eq!(peer.viewer.subscribed_displays(), [stream_id]);
+        assert_eq!(peer.viewer.subscribed_displays(), [desktop, stream_id]);
         assert!(peer.viewer.app_view_changes().borrow().display.is_some());
 
         loop {
@@ -4632,9 +4922,9 @@ async fn two_apps_share_one_connection_but_other_sessions_stay_occupied() {
         viewer.subscribe_displays(vec![desktop]).await.unwrap();
 
         let first = viewer.start_app_view(APP_ID, MODE).await.unwrap();
-        assert_eq!(viewer.subscribed_displays(), [first.id]);
+        assert_eq!(viewer.subscribed_displays(), [desktop, first.id]);
         let second = viewer.start_app_view(SECOND_APP, MODE).await.unwrap();
-        assert_eq!(viewer.subscribed_displays(), [first.id, second.id]);
+        assert_eq!(viewer.subscribed_displays(), [desktop, first.id, second.id]);
         assert_ne!(first.app_view_id, 0);
         assert_ne!(first.app_view_id, second.app_view_id);
         assert_ne!(first.id, second.id);
@@ -4675,7 +4965,7 @@ async fn two_apps_share_one_connection_but_other_sessions_stay_occupied() {
         }
 
         viewer.end_app_view_for(first.app_view_id).await.unwrap();
-        assert_eq!(viewer.subscribed_displays(), [second.id]);
+        assert_eq!(viewer.subscribed_displays(), [desktop, second.id]);
         let state = viewer.app_view_changes().borrow().clone();
         assert_eq!(state.views[&first.app_view_id].end_reason, End::Requested);
         assert_eq!(

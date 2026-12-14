@@ -421,8 +421,13 @@ def controller_command(host, status, fixture, output, scenario, events, second=N
     return command, limit
 
 
-def run_controller(host, status, fixture, output, guard, scenario, events, second=None):
-    command, limit = controller_command(host, status, fixture, output, scenario, events, second)
+def run_controller(host, status, fixture, output, guard, scenario, events, second=None, controller=None):
+    if scenario == "window-choice":
+        command = [controller.resolve(), status["listen"], host.password, output / "controller-data",
+                   scenario, fixture.identifier, "1"]
+        limit = 125
+    else:
+        command, limit = controller_command(host, status, fixture, output, scenario, events, second)
     fixtures = [fixture, second] if second else [fixture]
     environment = dict(
         process_environment(), KD_DATA_DIR=str(output / "controller-data"),
@@ -911,6 +916,8 @@ def scenario(args, latency_mode=None):
                     fixture_args.extend(["--latency", latency_mode, output / "start"])
                 elif args.scenario == "seamless":
                     environment = {"KD_APP_VIEW_POPUP_TRACE": "1"}
+                elif args.scenario == "window-choice":
+                    fixture_args.append("--window-choice")
                 status = host.start(LOOPBACK, guard, environment=environment)
                 if not (status["accessibility"] and status["screen_recording"]):
                     raise RuntimeError("Test host lacks accessibility or screen recording permission. See host/host.log.")
@@ -927,7 +934,8 @@ def scenario(args, latency_mode=None):
 
                     wait_for(fixture_ready, 15, f"{app.identifier} did not become ready.", guard)
                 controller_attempted = True
-                run_controller(host, status, fixture, output, guard, args.scenario, events, second)
+                run_controller(host, status, fixture, output, guard, args.scenario, events, second,
+                               controller=getattr(args, "controller", None))
             finally:
                 clean_up(cleanup, errors)
     except KeyboardInterrupt:
@@ -953,6 +961,15 @@ def scenario(args, latency_mode=None):
             check_multi_app(output, events, checks, errors)
         except (OSError, ValueError, KeyError) as error:
             errors.append(f"Could not check multi-app artifacts: {error}")
+    elif controller_attempted and args.scenario == "window-choice":
+        try:
+            records = controller_records(read_if_present(output / "controller.log"), "App view window choice ")
+            if len(records) != 1:
+                errors.append("Missing the window selection and restoration result.")
+            else:
+                checks["window_choice"] = records[0]
+        except (OSError, ValueError) as error:
+            errors.append(f"Could not check window selection: {error}")
     elif controller_attempted:
         try:
             checks["input"] = check_input(events)
@@ -1029,7 +1046,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run")
-    run.add_argument("scenario", choices=["single-window", "seamless", "multi-app", "latency", "matched-startup", "idle-isolation"])
+    run.add_argument("scenario", choices=[
+        "single-window", "seamless", "multi-app", "latency", "matched-startup", "idle-isolation",
+        "window-choice",
+    ])
     run.add_argument("--host-app", type=Path, required=True)
     run.add_argument("--test-app", type=Path)
     run.add_argument("--second-test-app", type=Path)
@@ -1055,6 +1075,8 @@ def main():
             return browser_scenario(args)
         if args.command == "run" and args.test_app is None:
             parser.error("--test-app is required for this scenario")
+        if args.command == "run" and args.scenario == "window-choice" and args.controller is None:
+            parser.error("--controller is required for window-choice")
         if args.command == "run" and args.scenario == "latency":
             return latency_scenario(args)
         return scenario(args) if args.command == "run" else host_command(args)

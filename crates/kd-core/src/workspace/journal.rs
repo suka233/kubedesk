@@ -25,6 +25,9 @@ pub struct Record {
     /// Placement measured relative to the saved screen, or a window created during app view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_view: Option<AppViewPlacement>,
+    /// Whether the selected window was minimized when borrowed for an app view.
+    #[serde(default)]
+    pub app_view_minimized: bool,
 }
 
 /// Recovery destination for an application window whose placement was changed.
@@ -67,6 +70,7 @@ impl Record {
             zoom: 0,
             display: None,
             app_view: None,
+            app_view_minimized: false,
         }
     }
 
@@ -82,6 +86,7 @@ impl Record {
         self.placement = None;
         self.display = None;
         self.app_view = None;
+        self.app_view_minimized = false;
         self.update(store)
     }
 
@@ -360,6 +365,7 @@ mod tests {
             zoom: 0,
             display: None,
             app_view: None,
+            app_view_minimized: false,
         }
     }
 

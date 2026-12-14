@@ -979,7 +979,7 @@ mod transfers {
         };
         viewer
             .control_sender()
-            .send(message(Payload::AppViewRequest(request)))
+            .send(message(Payload::AppViewRequest(request.clone())))
             .await
             .unwrap();
         let received = tokio::time::timeout(Duration::from_secs(3), host.recv_control())

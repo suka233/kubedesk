@@ -136,6 +136,9 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
         negotiated.app_view_window_subscription = negotiated.app_view_windows
             && controller.app_view_window_subscription
             && device.app_view_window_subscription;
+        negotiated.app_view_window_choice = negotiated.app_view_windows
+            && controller.app_view_window_choice
+            && device.app_view_window_choice;
     }
     Ok(negotiated)
 }

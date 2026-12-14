@@ -65,8 +65,20 @@ impl Region {
         }
     }
 
-    fn excludes(&self, id: u64, pid: Option<u32>) -> bool {
-        pid != Some(self.pid()) || self.excluded_windows().contains(&id)
+    fn excludes(
+        &self,
+        id: u64,
+        pid: Option<u32>,
+        layer_zero: bool,
+        roots: Option<&BTreeSet<u64>>,
+    ) -> bool {
+        pid != Some(self.pid())
+            || self.excluded_windows().contains(&id)
+            || layer_zero
+                && roots.is_some_and(|roots| match self {
+                    Self::Application { .. } => !roots.contains(&id),
+                    Self::Window(region) => !region.windows.iter().any(|window| window.id == id),
+                })
     }
 
     fn excluded_windows(&self) -> &[u64] {
@@ -88,6 +100,7 @@ struct Applied {
     update: Update,
     after: u64,
     covered: Arc<BTreeSet<(u64, u32)>>,
+    roots: Option<Arc<BTreeSet<u64>>>,
 }
 
 #[derive(Default)]
@@ -99,6 +112,7 @@ pub(super) struct Regions {
     changing_filter: bool,
     wake: Option<mpsc::SyncSender<()>>,
     traced_popup: bool,
+    stage: Option<Arc<shareable_content::Stage>>,
 }
 
 impl Regions {
@@ -139,12 +153,19 @@ impl Regions {
             .is_some_and(|applied| applied.update.region.pixels() == region.pixels());
     }
 
-    fn confirm(&mut self, update: &Update, after: Option<u64>, covered: Arc<BTreeSet<(u64, u32)>>) {
+    fn confirm(
+        &mut self,
+        update: &Update,
+        after: Option<u64>,
+        covered: Arc<BTreeSet<(u64, u32)>>,
+        roots: Option<Arc<BTreeSet<u64>>>,
+    ) {
         let previous = self.applied.as_ref().map_or(0, |applied| applied.after);
         self.applied = Some(Applied {
             update: update.clone(),
             after: after.unwrap_or(previous),
             covered,
+            roots,
         });
     }
 
@@ -299,6 +320,10 @@ pub(super) struct Capture {
     covered: Arc<BTreeSet<(u64, u32)>>,
 }
 
+fn window_targets_changed(current: &Region, next: &Region) -> bool {
+    matches!((current, next), (Region::Window(a), Region::Window(b)) if a.windows != b.windows)
+}
+
 fn same_crop(a: &AppWindowCapture, b: &AppWindowCapture) -> bool {
     a.origin == b.origin && a.size == b.size && a.pixels == b.pixels
 }
@@ -313,7 +338,7 @@ fn aligned(
 
 struct StageScene {
     bounds: CGRect,
-    windows: Vec<(WindowTarget, CGRect)>,
+    windows: Vec<(WindowTarget, CGRect, bool)>,
 }
 
 impl StageScene {
@@ -350,11 +375,24 @@ impl StageScene {
                         id: u64::try_from(number(kCGWindowNumber)?.as_i64()?).ok()?,
                         owner_pid: u32::try_from(number(kCGWindowOwnerPID)?.as_i64()?).ok()?,
                     };
-                    Some((target, window_bounds))
+                    let layer_zero = number(kCGWindowLayer)?.as_i64()? == 0;
+                    Some((target, window_bounds, layer_zero))
                 }
             })
             .collect();
         Ok(Self { bounds, windows })
+    }
+
+    fn has_unfiltered_windows(
+        &self,
+        region: &Region,
+        roots: Option<&BTreeSet<u64>>,
+        covered: &BTreeSet<(u64, u32)>,
+    ) -> bool {
+        self.windows.iter().any(|(window, _, layer_zero)| {
+            region.excludes(window.id, Some(window.owner_pid), *layer_zero, roots)
+                && !covered.contains(&(window.id, window.owner_pid))
+        })
     }
 }
 
@@ -362,7 +400,7 @@ pub(super) fn visible_window_keys(display: u32) -> Result<BTreeSet<(u64, u32)>> 
     Ok(StageScene::read(display)?
         .windows
         .into_iter()
-        .map(|(window, _)| (window.id, window.owner_pid))
+        .map(|(window, _, _)| (window.id, window.owner_pid))
         .collect())
 }
 
@@ -373,7 +411,10 @@ fn live_crop(region: &AppWindowCapture, scene: &StageScene) -> Option<AppWindowC
         .windows
         .iter()
         .map(|&target| {
-            let (_, bounds) = scene.windows.iter().find(|(window, _)| *window == target)?;
+            let (_, bounds, _) = scene
+                .windows
+                .iter()
+                .find(|(window, _, _)| *window == target)?;
             Some((
                 target,
                 LogicalPoint {
@@ -407,7 +448,7 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     if attachments(sample).as_deref().and_then(frame_status) != Some(SCFrameStatus::Complete.0) {
         return;
     }
-    let (update, covered, trace_popup) = {
+    let (update, covered, roots, applied_roots, trace_popup) = {
         let regions = regions.lock().expect("window capture regions");
         let Some(applied) = regions.for_sample(display_time) else {
             return;
@@ -415,16 +456,20 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
         (
             applied.update.clone(),
             applied.covered.clone(),
+            regions
+                .stage
+                .as_ref()
+                .and_then(|stage| stage.selected_roots()),
+            applied.roots.clone(),
             !regions.traced_popup && popup_trace::enabled(),
         )
     };
     let Ok(scene) = StageScene::read(update.region.display()) else {
         return;
     };
-    if scene.windows.iter().any(|(window, _)| {
-        update.region.excludes(window.id, Some(window.owner_pid))
-            && !covered.contains(&(window.id, window.owner_pid))
-    }) {
+    if roots != applied_roots
+        || scene.has_unfiltered_windows(&update.region, roots.as_deref(), &covered)
+    {
         let mut regions = regions.lock().expect("window capture regions");
         if regions
             .for_sample(display_time)
@@ -460,10 +505,15 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
         Region::Window(region) => aligned(region, pixels, |region| live_crop(region, &scene)),
         Region::Application { pid, .. } => {
             pixels == update.region.pixels()
-                && scene
-                    .windows
-                    .iter()
-                    .any(|(window, _)| window.owner_pid == *pid)
+                && scene.windows.iter().any(|(window, _, layer_zero)| {
+                    window.owner_pid == *pid
+                        && !update.region.excludes(
+                            window.id,
+                            Some(*pid),
+                            *layer_zero,
+                            roots.as_deref(),
+                        )
+                })
         }
     };
     if !ready {
@@ -498,6 +548,7 @@ struct StageFilter {
 fn filter_from_content(
     snapshot: &shareable_content::StageSnapshot,
     region: &Region,
+    roots: Option<&BTreeSet<u64>>,
 ) -> Result<StageFilter> {
     // SAFETY: The display and windows are retained ScreenCaptureKit objects.
     unsafe {
@@ -514,7 +565,7 @@ fn filter_from_content(
             .filter(|window| {
                 let id = u64::from(window.windowID());
                 let pid = window.owningApplication().as_deref().map(application_pid);
-                let excluded = region.excludes(id, pid);
+                let excluded = region.excludes(id, pid, window.windowLayer() == 0, roots);
                 if excluded {
                     covered.insert((id, pid.unwrap_or(0)));
                 }
@@ -625,15 +676,21 @@ impl MacCapturer {
         }
         let stage = virtual_display::app_capture(region.display())?;
         let (snapshot, _) = stage.read(START_CONTENT_WAIT, None)?;
-        let filter = filter_from_content(&snapshot, region)?;
+        let roots = stage.selected_roots();
+        let filter = filter_from_content(&snapshot, region, roots.as_deref())?;
         let content_ready = Instant::now();
         let config = configuration(region, options);
         // No frames can use an older configuration on this new stream.
-        regions.lock().expect("window capture regions").confirm(
-            initial,
-            Some(display_clock()),
-            filter.covered.clone(),
-        );
+        {
+            let mut regions = regions.lock().expect("window capture regions");
+            regions.stage = Some(stage.clone());
+            regions.confirm(
+                initial,
+                Some(display_clock()),
+                filter.covered.clone(),
+                roots,
+            );
+        }
         self.start_stream(
             &filter.native,
             &config,
@@ -670,19 +727,23 @@ impl MacCapturer {
         let window_id = region.window_id();
         let is_open = || !stopping.load(Ordering::Acquire) && session.output.is_open();
         let mut applied_at = None;
-        if capture.region.excluded_windows() != region.excluded_windows() || next.refresh_filter {
+        let roots = capture.stage.selected_roots();
+        if capture.region.excluded_windows() != region.excluded_windows()
+            || next.refresh_filter
+            || roots.is_some() && window_targets_changed(&capture.region, region)
+        {
             let (snapshot, requested) = capture.stage.read(UPDATE_CONTENT_WAIT, None)?;
-            let mut filter = filter_from_content(&snapshot, region)?;
+            let mut filter = filter_from_content(&snapshot, region, roots.as_deref())?;
             if next.refresh_filter
-                && visible_window_keys(region.display())?
-                    .iter()
-                    .any(|&(id, pid)| {
-                        region.excludes(id, Some(pid)) && !filter.covered.contains(&(id, pid))
-                    })
+                && StageScene::read(region.display())?.has_unfiltered_windows(
+                    region,
+                    roots.as_deref(),
+                    &filter.covered,
+                )
             {
                 // Every stream missing windows in this snapshot can use the same refresh.
                 let (snapshot, _) = capture.stage.read(UPDATE_CONTENT_WAIT, Some(requested))?;
-                filter = filter_from_content(&snapshot, region)?;
+                filter = filter_from_content(&snapshot, region, roots.as_deref())?;
             }
             regions
                 .lock()
@@ -720,7 +781,7 @@ impl MacCapturer {
         let mut regions = regions.lock().expect("window capture regions");
         regions.ambiguous_crop = false;
         regions.changing_filter = false;
-        regions.confirm(next, applied_at, capture.covered.clone());
+        regions.confirm(next, applied_at, capture.covered.clone(), roots);
         capture.region = region.clone();
         Ok(())
     }
@@ -753,7 +814,7 @@ mod tests {
         let original = region_at(0.0, 30.0);
         regions.request(original.clone());
         let first = regions.pending.take().unwrap();
-        regions.confirm(&first, Some(10), Arc::default());
+        regions.confirm(&first, Some(10), Arc::default(), None);
         assert!(regions.for_sample(11).is_some());
 
         regions.request(region_at(70.0, 92.0));
@@ -764,7 +825,7 @@ mod tests {
         regions.request(original);
         let restored = regions.pending.take().unwrap();
         regions.ambiguous_crop = false;
-        regions.confirm(&moved, Some(20), Arc::default());
+        regions.confirm(&moved, Some(20), Arc::default(), None);
         assert!(regions.for_sample(20).is_none());
         let Region::Window(moved) = &*regions.for_sample(21).unwrap().update.region else {
             unreachable!()
@@ -776,7 +837,7 @@ mod tests {
             restored_window.clone()
         )));
 
-        regions.confirm(&restored, Some(30), Arc::default());
+        regions.confirm(&restored, Some(30), Arc::default(), None);
         assert!(regions.for_sample(29).is_none());
         assert!(regions.for_sample(30).is_none());
         assert_eq!(
@@ -791,7 +852,7 @@ mod tests {
         let original = region_at(10.0, 30.0);
         regions.request(original.clone());
         let first = regions.pending.take().unwrap();
-        regions.confirm(&first, Some(10), Arc::default());
+        regions.confirm(&first, Some(10), Arc::default(), None);
         let mut resized = original;
         resized.size.0 += 20.0;
         resized.pixels.0 += 20;
@@ -813,7 +874,7 @@ mod tests {
             },
         )
         .unwrap();
-        regions.confirm(&next, Some(confirmed), Arc::default());
+        regions.confirm(&next, Some(confirmed), Arc::default(), None);
         assert!(regions.for_sample(25).is_none());
         assert_eq!(
             regions.for_sample(26).unwrap().update.generation,
@@ -839,10 +900,10 @@ mod tests {
         assert_eq!(root.excluded_windows, popup.excluded_windows);
 
         let root = Region::Window(root);
-        assert!(root.excludes(42, Some(85)));
-        assert!(!root.excludes(43, Some(85)));
-        assert!(root.excludes(44, Some(86)));
-        assert!(root.excludes(45, None));
+        assert!(root.excludes(42, Some(85), true, None));
+        assert!(!root.excludes(43, Some(85), true, None));
+        assert!(root.excludes(44, Some(86), true, None));
+        assert!(root.excludes(45, None, true, None));
     }
 
     #[test]

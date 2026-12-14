@@ -8,6 +8,9 @@ import 'package:flutter/foundation.dart';
 /// edge, in the middle, or against its right edge.
 enum AppIslandDock { left, center, right }
 
+/// The app can be reopened without relying on window IDs from a previous session.
+enum RememberedAppOpen { newWindow, frontmost }
+
 /// What the user chose for the keys of one remote app of one device: whether
 /// Ctrl is sent as Command, and on which side of its windows the island sits, so
 /// that the next time the same app is opened on the same device it starts the way
@@ -22,10 +25,12 @@ class AppViewMemory extends ChangeNotifier {
   AppViewMemory({
     Map<String, bool> initial = const {},
     Map<String, AppIslandDock> docks = const {},
+    Map<String, RememberedAppOpen> opening = const {},
     this._file,
     this._toolbarIntroduced = false,
   }) : _mapping = {...initial},
-       _docks = {...docks};
+       _docks = {...docks},
+       _opening = {...opening};
 
   /// Process-wide instance, created at start-up. Where there is none (a widget
   /// under test, a preview) a session only remembers for itself.
@@ -41,6 +46,7 @@ class AppViewMemory extends ChangeNotifier {
     final file = File('$directory/$fileName');
     final mapping = <String, bool>{};
     final docks = <String, AppIslandDock>{};
+    final opening = <String, RememberedAppOpen>{};
     var introduced = false;
     try {
       final json = jsonDecode(await file.readAsString());
@@ -56,6 +62,12 @@ class AppViewMemory extends ChangeNotifier {
                 if (dock.name == name) docks[key] = dock;
               }
             }
+            final choice = switch (value['openWindow']) {
+              'newWindow' => RememberedAppOpen.newWindow,
+              'frontmost' => RememberedAppOpen.frontmost,
+              _ => null,
+            };
+            if (choice != null) opening[key] = choice;
           }
         }
       }
@@ -65,6 +77,7 @@ class AppViewMemory extends ChangeNotifier {
     return AppViewMemory(
       initial: mapping,
       docks: docks,
+      opening: opening,
       file: file,
       toolbarIntroduced: introduced,
     );
@@ -72,6 +85,7 @@ class AppViewMemory extends ChangeNotifier {
 
   final Map<String, bool> _mapping;
   final Map<String, AppIslandDock> _docks;
+  final Map<String, RememberedAppOpen> _opening;
   final File? _file;
   bool _toolbarIntroduced;
   Future<void> _writes = Future.value();
@@ -107,6 +121,18 @@ class AppViewMemory extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The preferred way to open this app on this device, when remembered.
+  RememberedAppOpen? openChoice(String peerId, String appKey) => _opening[_key(peerId, appKey)];
+
+  /// Saves a reusable opening preference for this app on this device.
+  void rememberOpenChoice(String peerId, String appKey, RememberedAppOpen choice) {
+    final key = _key(peerId, appKey);
+    if (_opening[key] == choice) return;
+    _opening[key] = choice;
+    _save();
+    notifyListeners();
+  }
+
   /// The controls of a remote app window have been shown to the person once.
   bool get toolbarIntroduced => _toolbarIntroduced;
 
@@ -121,10 +147,11 @@ class AppViewMemory extends ChangeNotifier {
     final file = _file;
     if (file == null) return;
     final text = jsonEncode({
-      for (final key in {..._mapping.keys, ..._docks.keys})
+      for (final key in {..._mapping.keys, ..._docks.keys, ..._opening.keys})
         key: {
           if (_mapping[key] case final bool on) 'keyMapping': on,
           if (_docks[key] case final AppIslandDock dock) 'islandDock': dock.name,
+          if (_opening[key] case final RememberedAppOpen choice) 'openWindow': choice.name,
         },
       if (_toolbarIntroduced) _windowKey: {'toolbarIntroduced': true},
     });

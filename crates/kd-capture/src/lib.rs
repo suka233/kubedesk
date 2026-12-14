@@ -447,6 +447,9 @@ pub use macos::match_recovery::{MatchRecoveryControls, run_macos_accessory};
 pub use macos::screen_lock::macos_screen_locked;
 
 #[cfg(all(target_os = "macos", feature = "native"))]
+pub use macos::window_preview::macos_window_previews;
+
+#[cfg(all(target_os = "macos", feature = "native"))]
 pub use macos::desktop::{
     activate_application as macos_activate_application,
     all_desktop_windows as macos_all_desktop_windows, desktop_windows as macos_desktop_windows,

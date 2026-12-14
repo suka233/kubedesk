@@ -167,6 +167,7 @@ impl StageSnapshot {
 pub(super) struct Stage {
     cache: Cache<StageSnapshot>,
     native_display: u32,
+    selected_roots: Mutex<Option<Arc<BTreeSet<u64>>>>,
 }
 
 impl Stage {
@@ -174,7 +175,23 @@ impl Stage {
         Self {
             cache: Cache::new(APP_VIEW_REQUEST_LIFETIME),
             native_display,
+            selected_roots: Mutex::default(),
         }
+    }
+
+    pub(super) fn select_roots(&self, ids: impl IntoIterator<Item = u64>) {
+        let mut roots = self.selected_roots.lock().expect("app view capture roots");
+        let ids = ids.into_iter().collect();
+        if roots.as_deref() != Some(&ids) {
+            *roots = Some(Arc::new(ids));
+        }
+    }
+
+    pub(super) fn selected_roots(&self) -> Option<Arc<BTreeSet<u64>>> {
+        self.selected_roots
+            .lock()
+            .expect("app view capture roots")
+            .clone()
     }
 
     pub(super) fn prefetch(self: &Arc<Self>) {

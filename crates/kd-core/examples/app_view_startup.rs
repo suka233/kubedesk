@@ -1,4 +1,4 @@
-//! Loopback controller for the matched-display application startup scenario.
+//! Loopback controller for remote application startup and window selection.
 
 #[cfg(not(all(target_os = "macos", feature = "workspace", feature = "input")))]
 fn main() {
@@ -21,6 +21,7 @@ mod macos {
         time::{Duration, Instant},
     };
 
+    use kd_core::internal::kd_proto::v1::AppViewWindowSelection;
     use kd_core::{
         AppViewEndReason, AppViewWindowAction, AppViewWindowOperation, ConnectConfig,
         MatchWindowSize, Node, NodeConfig, Permission, RemoteSession, VideoFrame, frame_bgra,
@@ -93,6 +94,13 @@ mod macos {
                     )
                     .await?
                 }
+                Some("window-choice") => {
+                    tokio::time::timeout(
+                        Duration::from_secs(110),
+                        check_window_choice(&session, &target.to_string_lossy()),
+                    )
+                    .await?
+                }
                 _ => Err("unknown app view scenario".into()),
             }
         }
@@ -100,6 +108,191 @@ mod macos {
         let closed = session.close().await;
         result?;
         closed?;
+        Ok(())
+    }
+
+    async fn check_window_choice(session: &RemoteSession, fixture: &str) -> Result<()> {
+        let apps = session.list_app_view_apps().await?;
+        let app = apps
+            .iter()
+            .find(|app| app.running && app.identifier.as_deref() == Some(fixture))
+            .ok_or("window fixture missing from the app catalog")?;
+        let inventory = session.list_app_view_choices(app.id).await?;
+        if inventory.windows.len() != 3 || !inventory.can_open_new_window {
+            return Err("the window fixture must expose three windows and Command-N".into());
+        }
+        let original: Vec<_> = inventory
+            .windows
+            .iter()
+            .map(|window| window.window_id)
+            .collect();
+        let positions = window_positions()?;
+        let desktop = session
+            .displays()
+            .await?
+            .displays
+            .into_iter()
+            .find(|display| display.primary && !display.is_virtual)
+            .ok_or("missing physical desktop")?
+            .id;
+        session.subscribe_displays(vec![desktop]).await?;
+        let mut desktop_frames = session.frames_for_display(desktop);
+        let desktop_before = desktop_frames.recv().await.ok_or("missing desktop frame")?;
+
+        let existing = |id| AppViewWindowSelection {
+            window_ids: vec![id],
+            new_window: false,
+        };
+        let new_window = || AppViewWindowSelection {
+            new_window: true,
+            ..Default::default()
+        };
+        let view = session
+            .start_app_view_selected(app.id, STAGE, true, Some(existing(original[1])))
+            .await?;
+        let scope = view.app_view_id;
+        let roots = window_streams(session, scope, 1).await?;
+        if roots != [original[1]] {
+            return Err("the host staged a window outside the initial selection".into());
+        }
+        unchanged_windows(&positions, &[original[0], original[2]])?;
+        session.open_app_view_windows(scope, new_window()).await?;
+        let roots = window_streams(session, scope, 2).await?;
+        let added_new = *roots
+            .iter()
+            .find(|id| !original.contains(id))
+            .ok_or("a window was not created in the active view")?;
+        unchanged_windows(&positions, &[original[0], original[2]])?;
+        session
+            .open_app_view_windows(scope, existing(original[0]))
+            .await?;
+        let roots = window_streams(session, scope, 3).await?;
+        if !roots.contains(&original[0]) || roots.contains(&original[2]) {
+            return Err("the wrong existing window was added".into());
+        }
+        unchanged_windows(&positions, &[original[2]])?;
+        session.end_app_view_for(scope).await?;
+        unchanged_windows(&positions, &original)?;
+        on_physical_display(added_new)?;
+
+        let before_new = window_positions()?;
+        let view = session
+            .start_app_view_selected(app.id, STAGE, true, Some(new_window()))
+            .await?;
+        let created = window_streams(session, view.app_view_id, 1).await?[0];
+        if before_new.contains_key(&created) {
+            return Err("starting with New Window opened an existing window".into());
+        }
+        let existing = [original[0], original[1], original[2], added_new];
+        unchanged_windows(&before_new, &existing)?;
+        session.end_app_view_for(view.app_view_id).await?;
+        unchanged_windows(&before_new, &existing)?;
+        on_physical_display(created)?;
+        if session.subscribed_displays() != [desktop]
+            || desktop_frames
+                .recv()
+                .await
+                .is_none_or(|frame| frame.pixels.pts <= desktop_before.pixels.pts)
+        {
+            return Err("the desktop stream did not survive the window selection scenario".into());
+        }
+        println!(
+            "App view window choice {}",
+            serde_json::json!({
+                "selected": original[1], "added_existing": original[0], "untouched": original[2],
+                "added_new": added_new, "started_new": created, "desktop": desktop,
+            })
+        );
+        Ok(())
+    }
+
+    async fn window_streams(
+        session: &RemoteSession,
+        view_id: u64,
+        count: usize,
+    ) -> Result<Vec<u64>> {
+        let mut lists = session.app_view_window_lists();
+        let windows = lists
+            .wait_for(|lists| {
+                lists.get(&view_id).is_some_and(|list| {
+                    list.windows
+                        .iter()
+                        .filter(|window| window.parent_window_id.is_none())
+                        .filter(|window| window.stream_id.is_some())
+                        .count()
+                        >= count
+                })
+            })
+            .await?[&view_id]
+            .windows
+            .clone();
+        let roots: Vec<_> = windows
+            .iter()
+            .filter(|window| window.parent_window_id.is_none())
+            .collect();
+        if roots.len() != count {
+            return Err("unexpected number of top-level windows on the stage".into());
+        }
+        for window in &roots {
+            let frame = {
+                let mut frames =
+                    session.frames_for_display(window.stream_id.ok_or("missing window stream")?);
+                if let Some(frame) = frames.latest() {
+                    frame
+                } else {
+                    frames.recv().await.ok_or("missing window frame")?
+                }
+            };
+            if color_coverage(&frame)? < 30.0 {
+                return Err("a selected window did not show its fixture color".into());
+            }
+        }
+        Ok(roots.into_iter().map(|window| window.window_id).collect())
+    }
+
+    fn window_positions() -> Result<BTreeMap<u64, kd_capture::DesktopWindow>> {
+        Ok(
+            kd_capture::with_platform_context(kd_capture::macos_desktop_windows)?
+                .into_iter()
+                .map(|window| (window.id, window))
+                .collect(),
+        )
+    }
+
+    fn unchanged_windows(
+        before: &BTreeMap<u64, kd_capture::DesktopWindow>,
+        ids: &[u64],
+    ) -> Result<()> {
+        let after = window_positions()?;
+        for id in ids {
+            let old = before.get(id).ok_or("missing original test window")?;
+            let current = after.get(id).ok_or("a fixture window disappeared")?;
+            if current.origin != old.origin || current.size != old.size {
+                return Err(format!("window {id} changed physical position or size").into());
+            }
+        }
+        Ok(())
+    }
+
+    fn on_physical_display(id: u64) -> Result<()> {
+        let positions = window_positions()?;
+        let window = positions
+            .get(&id)
+            .ok_or("a newly created window disappeared")?;
+        let physical = kd_capture::with_platform_context(kd_capture::macos_physical_bounds)?;
+        let (x, y) = (
+            window.origin.x + window.size.0 / 2.0,
+            window.origin.y + window.size.1 / 2.0,
+        );
+        if !physical.iter().any(|(_, area)| {
+            let (left, top) = (f64::from(area.x), f64::from(area.y));
+            x >= left
+                && y >= top
+                && x < left + f64::from(area.width)
+                && y < top + f64::from(area.height)
+        }) {
+            return Err("a newly created window did not return to a physical display".into());
+        }
         Ok(())
     }
 

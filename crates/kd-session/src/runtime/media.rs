@@ -609,6 +609,7 @@ pub fn advertise_app_view_window_visibility(hello: &mut Hello) {
     hello.app_view_window_presence = hello.app_view_windows;
     hello.app_view_quit = hello.app_view_windows;
     hello.app_view_window_subscription = hello.app_view_windows;
+    hello.app_view_window_choice = hello.app_view_windows;
 }
 
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {

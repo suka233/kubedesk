@@ -179,15 +179,55 @@ class AppViewInstanceState {
   final AppViewKeyMapping? keyMapping;
 }
 
+/// An existing top-level window that can be opened in an application view.
+@immutable
+class AppViewWindowChoice {
+  const AppViewWindowChoice({
+    required this.windowId,
+    required this.title,
+    this.frontmost = false,
+    this.thumbnailPng,
+  });
+
+  final int windowId;
+  final String title;
+  final bool frontmost;
+  final Uint8List? thumbnailPng;
+}
+
+/// The windows that can be brought into the view and whether the app can create one.
+@immutable
+class AppViewWindowCatalog {
+  const AppViewWindowCatalog({this.windows = const [], this.canOpenNewWindow = false});
+
+  final List<AppViewWindowChoice> windows;
+  final bool canOpenNewWindow;
+}
+
+/// Which windows to bring into an application view.
+@immutable
+class AppViewWindowSelection {
+  const AppViewWindowSelection.newWindow() : newWindow = true, windowIds = const [];
+
+  AppViewWindowSelection.windows(Iterable<int> ids)
+    : newWindow = false,
+      windowIds = List.unmodifiable(ids);
+
+  final bool newWindow;
+  final List<int> windowIds;
+}
+
 /// What the other computer says about showing one application.
 @immutable
 class AppViewState {
   const AppViewState({
     this.supported = false,
     this.windowsSupported = false,
+    this.windowChoiceSupported = false,
     this.quitApplicationSupported = false,
     this.multiSupported = false,
     this.views = const {},
+    this.windowCatalogs = const {},
     this.available = false,
     this.display,
     this.unavailableCode,
@@ -206,6 +246,9 @@ class AppViewState {
   /// its own ([AppViewDisplay.seamless]), not only the application on one screen.
   final bool windowsSupported;
 
+  /// The host can list and open individual top-level windows.
+  final bool windowChoiceSupported;
+
   /// The host accepts a normal quit request for a seamless application.
   final bool quitApplicationSupported;
 
@@ -214,6 +257,9 @@ class AppViewState {
 
   /// Current views and recent ends, indexed by stable application view ID.
   final Map<int, AppViewInstanceState> views;
+
+  /// Other windows of each active app view, keyed by its view ID.
+  final Map<int, AppViewWindowCatalog> windowCatalogs;
 
   /// It can be started now.
   final bool available;
@@ -252,6 +298,8 @@ class AppViewState {
     return AppViewState(
       supported: supported,
       windowsSupported: windowsSupported,
+      windowChoiceSupported: windowChoiceSupported,
+      windowCatalogs: windowCatalogs,
       quitApplicationSupported: quitApplicationSupported,
       multiSupported: multiSupported,
       available: available,
@@ -275,6 +323,21 @@ abstract interface class AppViewAccess {
   /// The applications that can be opened, running ones included. The IDs are
   /// local to this session.
   Future<List<WorkspaceApp>> listAppViewApps();
+
+  /// Lists the windows currently available for a catalog application.
+  Future<AppViewWindowCatalog> listAppViewChoices(int appId);
+
+  /// Opens an application with a choice of existing windows or a new window.
+  Future<AppViewDisplay> startAppViewSelected(
+    int appId,
+    MatchWindowSize size,
+    AppViewWindowSelection selection, {
+    bool seamless = false,
+    bool takeOver = false,
+  });
+
+  /// Adds windows to an already active view.
+  Future<void> openAppViewWindows(int appViewId, AppViewWindowSelection selection);
 
   /// Opens [appId] on a new screen of this size, and returns the screen. With
   /// [seamless] the other computer is asked to show each window of the app as a

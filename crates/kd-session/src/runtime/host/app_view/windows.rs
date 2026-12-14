@@ -849,6 +849,12 @@ impl HostSession {
         let mut active = self.app_views.remove(&target).expect("active app view");
         self.run_app_view_job(id, async move {
             let (active, status) = tokio::task::spawn_blocking(move || {
+                if matches!(
+                    operation.action(),
+                    Operation::Close | Operation::QuitApplication
+                ) {
+                    active.lease.remote_window_input();
+                }
                 let status = if quit {
                     active.lease.quit_application()
                 } else {

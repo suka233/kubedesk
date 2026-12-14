@@ -12,6 +12,7 @@ import '../../windowing/workspace.dart' show Workspace;
 import '../collaboration/collaboration_live.dart';
 import '../collaboration/participant_style.dart';
 import 'app_shell/remote_app_shell.dart';
+import 'app_windows/app_window_choice.dart';
 import 'app_windows/app_window_registry.dart';
 import 'app_windows/session_app_windows.dart';
 import 'session_clipboard.dart';
@@ -37,12 +38,13 @@ const Duration kAppViewSettleTime = Duration(milliseconds: 350);
 /// What a remote app window was asked to open.
 @immutable
 class AppViewLaunch {
-  const AppViewLaunch({required this.app, this.takeOver = false});
+  const AppViewLaunch({required this.app, this.takeOver = false, this.windowChoice});
 
   final WorkspaceApp app;
 
   /// The screen another participant has is taken over first.
   final bool takeOver;
+  final RemoteAppOpenChoice? windowChoice;
 
   int get appId => app.id;
   String get name => app.name;
@@ -50,6 +52,24 @@ class AppViewLaunch {
 
   /// What tells the app on this device: its identifier, else its name.
   String get memoryKey => app.identifier ?? app.name;
+}
+
+/// Window options and the opening decision for one catalog application.
+@immutable
+class RemoteAppOpenPlan {
+  const RemoteAppOpenPlan({
+    this.windows = const [],
+    this.canOpenNewWindow = false,
+    this.requiresChoice = false,
+    this.choice,
+  });
+
+  final List<RemoteAppWindowChoice> windows;
+  final bool canOpenNewWindow;
+  final bool requiresChoice;
+
+  /// The remembered choice, or null to use the host's default.
+  final RemoteAppOpenChoice? choice;
 }
 
 /// Where the remote app of the session is.
@@ -218,6 +238,7 @@ class SessionAppView extends ChangeNotifier {
   MatchWindowSize? _requested;
   bool _wasActive = false;
   bool _startAsked = false;
+  bool _choosingWindows = false;
   bool _windowOpen = false;
   bool _closedWhileStarting = false;
   bool _userEnding = false;
@@ -320,6 +341,55 @@ class SessionAppView extends ChangeNotifier {
   /// The applications of the other computer that can be opened.
   Future<List<WorkspaceApp>> loadApps() => access.listAppViewApps();
 
+  /// Loads the window options for this app without starting a view.
+  Future<RemoteAppOpenPlan> prepareOpen(WorkspaceApp app) async {
+    if (!state.windowChoiceSupported) return const RemoteAppOpenPlan();
+    final key = app.identifier ?? app.name;
+    final remembered = AppViewMemory.instance?.openChoice(session.peerId, key);
+    if (remembered == RememberedAppOpen.frontmost) return const RemoteAppOpenPlan();
+    final catalog = await access.listAppViewChoices(app.id);
+    return RemoteAppOpenPlan(
+      windows: _windowChoices(catalog),
+      canOpenNewWindow: catalog.canOpenNewWindow,
+      requiresChoice: remembered == null && catalog.windows.length > 1,
+      choice: remembered == RememberedAppOpen.newWindow && catalog.canOpenNewWindow
+          ? const RemoteAppOpenChoice.newWindow()
+          : null,
+    );
+  }
+
+  AppViewWindowCatalog? get _windowCatalog =>
+      active ? state.windowCatalogs[display?.appViewId] : null;
+
+  /// The current top-level windows outside this active view.
+  List<RemoteAppWindowChoice> get otherWindows => _windowChoices(_windowCatalog);
+
+  /// Whether this active view can make a window through the application's menu.
+  bool get canOpenNewWindow => _windowCatalog?.canOpenNewWindow ?? false;
+
+  /// Brings a window from [otherWindows] into the active view.
+  Future<void> openWindow(int windowId) => _openWindows(AppViewWindowSelection.windows([windowId]));
+
+  /// Creates a new window in the active view.
+  Future<void> openNewWindow() => _openWindows(const AppViewWindowSelection.newWindow());
+
+  Future<void> _openWindows(AppViewWindowSelection selection) async {
+    final shown = display;
+    if (shown == null) throw const KdError('app_view_not_active', 'The app view has ended');
+    await access.openAppViewWindows(shown.appViewId, selection);
+  }
+
+  static List<RemoteAppWindowChoice> _windowChoices(AppViewWindowCatalog? catalog) =>
+      List.unmodifiable([
+        for (final window in catalog?.windows ?? const <AppViewWindowChoice>[])
+          RemoteAppWindowChoice(
+            windowId: window.windowId,
+            title: window.title,
+            frontmost: window.frontmost,
+            thumbnail: window.thumbnailPng,
+          ),
+      ]);
+
   // Opening ---------------------------------------------------------------------
 
   /// Opens [app] in a window of its own: the window is opened first, so that its
@@ -331,23 +401,53 @@ class SessionAppView extends ChangeNotifier {
     required String Function(String name) title,
     bool takeOver = false,
     FlutterView? view,
+    RemoteAppOpenChoice? windowChoice,
+    Future<RemoteAppOpenChoice?> Function(RemoteAppOpenPlan plan)? chooseWindows,
   }) async {
     if (_root == null && state.multiSupported) {
       return forApp(
         app,
-      ).open(app, controls: controls, title: title, takeOver: takeOver, view: view);
+      ).open(
+        app,
+        controls: controls,
+        title: title,
+        takeOver: takeOver,
+        view: view,
+        windowChoice: windowChoice,
+        chooseWindows: chooseWindows,
+      );
     }
     if (_launch != null && (_phase == AppViewPhase.opening || _phase == AppViewPhase.active)) {
       await showWindow(controls, title);
       return;
     }
+    if (_choosingWindows) return;
+    if (windowChoice == null && state.windowChoiceSupported) {
+      _choosingWindows = true;
+      try {
+        final plan = await prepareOpen(app);
+        if (plan.requiresChoice && chooseWindows != null) {
+          windowChoice = await chooseWindows(plan);
+          if (windowChoice == null) return;
+        } else {
+          windowChoice = plan.choice;
+        }
+      } on Object catch (error) {
+        _emit(AppViewEvent(AppViewEventKind.openFailed, code: _codeOf(error), name: app.name));
+        return;
+      } finally {
+        _choosingWindows = false;
+      }
+      if (session.currentState.isClosed) return;
+    }
+    final launch = AppViewLaunch(app: app, takeOver: takeOver, windowChoice: windowChoice);
     _controls = controls;
     _titleOf = title;
     if (canShowWindows) {
-      await _openAsWindows(app, takeOver: takeOver, view: view);
+      await _openAsWindows(launch, view: view);
       return;
     }
-    _launch = AppViewLaunch(app: app, takeOver: takeOver);
+    _launch = launch;
     _begin();
     notifyListeners();
     final opened = await _showWindow(controls, title(app.name));
@@ -414,11 +514,11 @@ class SessionAppView extends ChangeNotifier {
   /// app to open first, so the size asked for is a common one for the screen of
   /// [view]. The windows come as the other computer lists them.
   Future<void> _openAsWindows(
-    WorkspaceApp app, {
-    required bool takeOver,
+    AppViewLaunch launch, {
     required FlutterView? view,
   }) async {
-    final launch = _launch = AppViewLaunch(app: app, takeOver: takeOver);
+    _launch = launch;
+    final app = launch.app;
     _begin();
     _windowOpen = true;
     _emit(AppViewEvent(AppViewEventKind.opening, name: app.name));
@@ -556,9 +656,31 @@ class SessionAppView extends ChangeNotifier {
       'app_view_id=unassigned take_over=${launch.takeOver}',
     );
     try {
-      final shown = launch.takeOver
-          ? await access.takeOverAppView(launch.appId, size, seamless: seamless)
-          : await access.startAppView(launch.appId, size, seamless: seamless);
+      final choice = state.windowChoiceSupported ? launch.windowChoice : null;
+      final shown = switch (choice) {
+        final choice? => await access.startAppViewSelected(
+          launch.appId,
+          size,
+          choice.newWindow
+              ? const AppViewWindowSelection.newWindow()
+              : AppViewWindowSelection.windows(choice.windowIds),
+          seamless: seamless,
+          takeOver: launch.takeOver,
+        ),
+        null when launch.takeOver => await access.takeOverAppView(
+          launch.appId,
+          size,
+          seamless: seamless,
+        ),
+        null => await access.startAppView(launch.appId, size, seamless: seamless),
+      };
+      if (choice?.remember ?? false) {
+        AppViewMemory.instance?.rememberOpenChoice(
+          session.peerId,
+          launch.memoryKey,
+          choice!.newWindow ? RememberedAppOpen.newWindow : RememberedAppOpen.frontmost,
+        );
+      }
       NativeKubeDeskClient.logAppView(
         'event=app_view_result $scope status=ok app_view_id=${shown.appViewId} '
         'display_id=${shown.id} seamless=${shown.seamless}',

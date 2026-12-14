@@ -1108,6 +1108,40 @@ impl RemoteSession {
         Ok(self.viewer.list_app_view_apps().await?)
     }
 
+    /// Lists the top-level windows of a catalog application.
+    pub async fn list_app_view_choices(
+        &self,
+        app_id: u64,
+    ) -> Result<kd_proto::v1::AppViewWindowCatalog> {
+        Ok(self.viewer.list_app_view_choices(app_id).await?)
+    }
+
+    /// Starts the view with an optional selection of windows.
+    pub async fn start_app_view_selected(
+        &self,
+        app_id: u64,
+        size: crate::MatchWindowSize,
+        seamless: bool,
+        selection: Option<kd_proto::v1::AppViewWindowSelection>,
+    ) -> Result<crate::AppViewDisplay> {
+        Ok(self
+            .viewer
+            .start_app_view_selected(app_id, size, seamless, selection)
+            .await?)
+    }
+
+    /// Opens existing windows or a new window in the active view.
+    pub async fn open_app_view_windows(
+        &self,
+        app_view_id: u64,
+        selection: kd_proto::v1::AppViewWindowSelection,
+    ) -> Result<()> {
+        Ok(self
+            .viewer
+            .open_app_view_windows(app_view_id, selection)
+            .await?)
+    }
+
     /// Starts an application from this session's app catalog.
     pub async fn start_app_view(
         &self,

@@ -1413,6 +1413,7 @@ mod tests {
                     window(1),
                     &[(ORIGIN.id, physical), (20, matched)],
                     false,
+                    false,
                     |_| {
                         Ok(Placement {
                             bounds: frame,
@@ -1536,6 +1537,7 @@ mod tests {
             &registry,
             window(1),
             &[(ORIGIN.id, physical), (20, matched)],
+            false,
             false,
             |_| {
                 Ok(Placement {
