@@ -1575,6 +1575,114 @@ abstract class AppLocalizations {
   /// **'Could not paste the dropped files.'**
   String get appFilesDropFailed;
 
+  /// Small label next to the title of the window of a remote app that is in front on the other computer, in the list of windows to open and in the menu of the capsule
+  ///
+  /// In en, this message translates to:
+  /// **'Current'**
+  String get appWindowFrontmost;
+
+  /// Stands in the place of the title of a window of a remote app that has none
+  ///
+  /// In en, this message translates to:
+  /// **'Untitled window'**
+  String get appWindowUntitled;
+
+  /// Title of the dialog that asks which windows of a remote app to open on this computer. It comes up where the app has more than one window
+  ///
+  /// In en, this message translates to:
+  /// **'Choose windows to open'**
+  String get windowPickerTitle;
+
+  /// First line of the dialog that asks which windows of a remote app to open. {app} is the name of the app
+  ///
+  /// In en, this message translates to:
+  /// **'Choose which {app} windows to open here. The ones you leave out stay where they are on the other computer.'**
+  String windowPickerIntro(String app);
+
+  /// First entry of the list of windows to open: the app is asked for a new window on the other computer, instead of one of those it has
+  ///
+  /// In en, this message translates to:
+  /// **'Open a new window'**
+  String get windowPickerNewWindow;
+
+  /// Second line of the entry that opens a new window: it says that the windows the app already has on the other computer are not moved
+  ///
+  /// In en, this message translates to:
+  /// **'Created on the other computer. The windows it already has stay where they are.'**
+  String get windowPickerNewWindowHint;
+
+  /// Heading above the windows the app already has, in the dialog where the first entry opens a new window instead. Choosing one of them takes the choice off the new window
+  ///
+  /// In en, this message translates to:
+  /// **'Or choose existing windows (any number)'**
+  String get windowPickerExistingAfterNew;
+
+  /// Heading above the windows the app already has, in the dialog where the app cannot open a new window
+  ///
+  /// In en, this message translates to:
+  /// **'Windows on the other computer (any number)'**
+  String get windowPickerExisting;
+
+  /// Check box of the dialog that asks which windows of a remote app to open: the next time this app is opened from this device, the dialog does not come up
+  ///
+  /// In en, this message translates to:
+  /// **'Remember my choice'**
+  String get windowPickerRemember;
+
+  /// Button of the dialog that asks which windows of a remote app to open: opens the chosen ones
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get windowPickerOpen;
+
+  /// Shown in the list of windows to open where the app has none and cannot make one
+  ///
+  /// In en, this message translates to:
+  /// **'No windows to open'**
+  String get windowPickerEmptyTitle;
+
+  /// Second line of the empty state of the list of windows to open
+  ///
+  /// In en, this message translates to:
+  /// **'The app has no window open on the other computer.'**
+  String get windowPickerEmptyBody;
+
+  /// Accessible name of what stands in the place of the picture of a window of a remote app while it has not come yet. {app} is the name of the app
+  ///
+  /// In en, this message translates to:
+  /// **'Opening a window of {app}'**
+  String appWindowOpeningLabel(String app);
+
+  /// Extra line shown under the progress bar of a window of a remote app that has had no picture for a few seconds
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is slow to respond. Waiting for the picture…'**
+  String get appWindowOpeningSlow;
+
+  /// Heading shown in the place of the picture of a window of a remote app that could not be opened. The reason is shown under it, with a button to try again
+  ///
+  /// In en, this message translates to:
+  /// **'This window could not be opened'**
+  String get appWindowOpeningFailed;
+
+  /// Menu entry of the capsule: the app is asked for a new window on the other computer
+  ///
+  /// In en, this message translates to:
+  /// **'Open a new window'**
+  String get appIslandNewWindow;
+
+  /// Tooltip of the menu entry that opens a new window of the app
+  ///
+  /// In en, this message translates to:
+  /// **'Creates a window on the other computer and brings it here. The windows it already has stay where they are.'**
+  String get appIslandNewWindowHint;
+
+  /// Menu entry of the capsule that opens a list of the windows the app has on the other computer and that are not open here. {count} is how many
+  ///
+  /// In en, this message translates to:
+  /// **'Other windows ({count})'**
+  String appIslandOtherWindows(int count);
+
   /// Accessible name of the small black capsule at the top of a remote app's window: it says how the picture is coming in, and holds the buttons to minimize, maximize, close the window and open its menu
   ///
   /// In en, this message translates to:

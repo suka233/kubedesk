@@ -791,6 +791,66 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appFilesDropFailed => '无法粘贴拖入的文件。';
 
   @override
+  String get appWindowFrontmost => '当前';
+
+  @override
+  String get appWindowUntitled => '未命名窗口';
+
+  @override
+  String get windowPickerTitle => '选择要打开的窗口';
+
+  @override
+  String windowPickerIntro(String app) {
+    return '选择要在这台电脑上打开的「$app」窗口。没选的窗口留在对方电脑上，不会被挪动。';
+  }
+
+  @override
+  String get windowPickerNewWindow => '新开一个窗口';
+
+  @override
+  String get windowPickerNewWindowHint => '在对方电脑上新建，不动对方已有的窗口。';
+
+  @override
+  String get windowPickerExistingAfterNew => '或选择已有的窗口（可多选）';
+
+  @override
+  String get windowPickerExisting => '对方电脑上的窗口（可多选）';
+
+  @override
+  String get windowPickerRemember => '记住我的选择';
+
+  @override
+  String get windowPickerOpen => '打开';
+
+  @override
+  String get windowPickerEmptyTitle => '没有可以打开的窗口';
+
+  @override
+  String get windowPickerEmptyBody => '这个应用在对方电脑上没有打开的窗口。';
+
+  @override
+  String appWindowOpeningLabel(String app) {
+    return '正在打开 $app 的窗口';
+  }
+
+  @override
+  String get appWindowOpeningSlow => '对方电脑响应较慢，正在等待画面…';
+
+  @override
+  String get appWindowOpeningFailed => '没能打开这个窗口';
+
+  @override
+  String get appIslandNewWindow => '新开一个窗口';
+
+  @override
+  String get appIslandNewWindowHint => '在对方电脑上新建一个窗口并带到这里，不动它已有的窗口。';
+
+  @override
+  String appIslandOtherWindows(int count) {
+    return '其他窗口（$count）';
+  }
+
+  @override
   String get appIslandLabel => '窗口控制';
 
   @override

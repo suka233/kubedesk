@@ -10,6 +10,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../shell/app_view_memory.dart' show AppIslandDock;
+import 'app_window_choice.dart' show RemoteAppWindowChoice;
 import 'app_window_presence.dart';
 
 export '../../../shell/app_view_memory.dart' show AppIslandDock;
@@ -67,6 +68,15 @@ const Map<AppWindowPresence, int> kAppIslandNominalFps = {
 /// The width of the menu, where the window is wide enough.
 const double kAppIslandMenuWidth = 244;
 
+/// How tall the list of the other windows may be before it scrolls: about nine entries.
+const double _otherWindowsMaxHeight = 320;
+
+/// How wide the title of an entry of that list may be: the width of the menu less the
+/// padding of the menu and of an entry (and a margin); and what the word "Current" after it
+/// takes.
+const double _otherWindowLabelWidth = kAppIslandMenuWidth - 12 - 20 - 8;
+const double _otherWindowTagWidth = 52;
+
 const double _buttonSize = 28;
 const double _iconSize = 16;
 const double _dotSize = 7;
@@ -102,7 +112,8 @@ class AppWindowIslandController {
 ///   left, but not while the menu is open or the keyboard is in it.
 /// - The menu has the rarer things: the picture quality, refreshing the picture, the full
 ///   desktop, the keys, where the capsule sits, ending the app's windows here, and quitting
-///   the app over there.
+///   the app over there. Where the app has windows that are not open here, or can make a new
+///   one, the menu begins with the way to open them.
 ///
 /// Closing, ending and quitting differ: the close button closes this window only; [onCloseAll]
 /// closes every window of the app here; [onQuit] quits the app on the other computer.
@@ -133,6 +144,10 @@ class AppWindowIsland extends StatefulWidget {
     this.quality,
     this.controller,
     this.extraMenuItems = const [],
+    this.otherWindows = const [],
+    this.canOpenNewWindow = false,
+    this.onOpenWindow,
+    this.onOpenNewWindow,
     this.onQuit,
     this.onCloseAll,
     this.onRefresh,
@@ -199,6 +214,17 @@ class AppWindowIsland extends StatefulWidget {
   /// the capsule sits. They are drawn in the capsule's menu style: [MenuItemButton]s and
   /// [SubmenuButton]s.
   final List<Widget> extraMenuItems;
+
+  /// The windows the app has on the other computer that are not open here: the menu lists
+  /// them under "Other windows", and has no such entry where there are none. With
+  /// [onOpenWindow], which is told which one was chosen.
+  final List<RemoteAppWindowChoice> otherWindows;
+
+  /// The app can be asked for a new window: with [onOpenNewWindow] the menu has an entry
+  /// for it.
+  final bool canOpenNewWindow;
+  final ValueChanged<int>? onOpenWindow;
+  final VoidCallback? onOpenNewWindow;
 
   /// The press on the capsule moved far enough to drag the window. The system takes the
   /// drag from here, so no more pointer events of it are to be expected.
@@ -377,6 +403,8 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
 
   /// There is anything for the menu to hold.
   bool get _hasMenu =>
+      _canOpenOthers ||
+      _canOpenNew ||
       (widget.quality != null && widget.onQualityChanged != null) ||
       widget.onRefresh != null ||
       widget.onFullDesktop != null ||
@@ -386,6 +414,10 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
       widget.onDockChanged != null ||
       widget.onCloseAll != null ||
       (widget.canQuit && widget.onQuit != null);
+
+  bool get _canOpenOthers => widget.otherWindows.isNotEmpty && widget.onOpenWindow != null;
+
+  bool get _canOpenNew => widget.canOpenNewWindow && widget.onOpenNewWindow != null;
 
   // The press ----------------------------------------------------------------
 
@@ -779,7 +811,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
     );
     Widget item({
       Key? key,
-      required Widget leading,
+      Widget? leading,
       required String label,
       required VoidCallback onPressed,
       String? hint,
@@ -787,6 +819,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
       bool? checked,
       bool radio = false,
       Widget? trailing,
+      double? maxLabelWidth,
     }) {
       final child = MenuItemButton(
         key: key,
@@ -807,7 +840,12 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
               )
             : null,
         onPressed: onPressed,
-        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        // A submenu is as wide as its widest entry and then cut off, not cut short: where
+        // the labels are the other computer's words, each is held to the room there is.
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxLabelWidth ?? double.infinity),
+          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
       );
       final marked = checked == null
           ? child
@@ -830,6 +868,46 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
     final onDock = widget.onDockChanged;
     final win = _winKeyName();
 
+    final others = widget.otherWindows;
+    final onOpenWindow = widget.onOpenWindow;
+    final open = <Widget>[
+      if (_canOpenNew)
+        item(
+          key: const ValueKey('app-island-new-window'),
+          leading: icon(Icons.add_box_outlined),
+          label: l.appIslandNewWindow,
+          hint: l.appIslandNewWindowHint,
+          onPressed: widget.onOpenNewWindow!,
+        ),
+      if (_canOpenOthers)
+        SubmenuButton(
+          key: const ValueKey('app-island-other-windows'),
+          leadingIcon: icon(Icons.web_asset_rounded),
+          menuStyle: _subMenuStyle(maxHeight: _otherWindowsMaxHeight),
+          menuChildren: [
+            for (final other in others)
+              item(
+                key: ValueKey('app-island-other-window-${other.windowId}'),
+                maxLabelWidth: other.frontmost
+                    ? _otherWindowLabelWidth - _otherWindowTagWidth
+                    : _otherWindowLabelWidth,
+                label: other.title.trim().isEmpty ? l.appWindowUntitled : other.title.trim(),
+                // A title that is cut short is whole in the tooltip.
+                hint: other.title.trim().isEmpty ? null : other.title.trim(),
+                trailing: other.frontmost
+                    ? Text(
+                        l.appWindowFrontmost,
+                        style: Theme.of(context).textTheme.labelSmall!.copyWith(
+                          color: t.textTertiary,
+                        ),
+                      )
+                    : null,
+                onPressed: () => onOpenWindow!(other.windowId),
+              ),
+          ],
+          child: Text(l.appIslandOtherWindows(others.length)),
+        ),
+    ];
     final view = <Widget>[
       if (quality != null && onQuality != null)
         SubmenuButton(
@@ -950,7 +1028,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
         ),
     ];
 
-    final groups = [view, input, window, quit].where((g) => g.isNotEmpty).toList();
+    final groups = [open, view, input, window, quit].where((g) => g.isNotEmpty).toList();
     final device = widget.deviceName?.trim() ?? '';
     final rate = widget.framesPerSecond;
     final measured = rate == null || !rate.isFinite || rate < 0
@@ -973,9 +1051,9 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
     ];
   }
 
-  MenuStyle _subMenuStyle() => const MenuStyle(
-    minimumSize: WidgetStatePropertyAll(Size(150, 0)),
-    maximumSize: WidgetStatePropertyAll(Size(kAppIslandMenuWidth, double.infinity)),
+  MenuStyle _subMenuStyle({double maxHeight = double.infinity}) => MenuStyle(
+    minimumSize: const WidgetStatePropertyAll(Size(150, 0)),
+    maximumSize: WidgetStatePropertyAll(Size(kAppIslandMenuWidth, maxHeight)),
   );
 }
 
