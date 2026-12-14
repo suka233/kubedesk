@@ -419,6 +419,93 @@
   "@appFilesDropFailed": {
     "description": "Error after attempting to paste a file selection"
   },
+  "appWindowFrontmost": "Current",
+  "@appWindowFrontmost": {
+    "description": "Small label next to the title of the window of a remote app that is in front on the other computer, in the list of windows to open and in the menu of the capsule"
+  },
+  "appWindowUntitled": "Untitled window",
+  "@appWindowUntitled": {
+    "description": "Stands in the place of the title of a window of a remote app that has none"
+  },
+  "windowPickerTitle": "Choose windows to open",
+  "@windowPickerTitle": {
+    "description": "Title of the dialog that asks which windows of a remote app to open on this computer. It comes up where the app has more than one window"
+  },
+  "windowPickerIntro": "Choose which {app} windows to open here. The ones you leave out stay where they are on the other computer.",
+  "@windowPickerIntro": {
+    "description": "First line of the dialog that asks which windows of a remote app to open. {app} is the name of the app",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "windowPickerNewWindow": "Open a new window",
+  "@windowPickerNewWindow": {
+    "description": "First entry of the list of windows to open: the app is asked for a new window on the other computer, instead of one of those it has"
+  },
+  "windowPickerNewWindowHint": "Created on the other computer. The windows it already has stay where they are.",
+  "@windowPickerNewWindowHint": {
+    "description": "Second line of the entry that opens a new window: it says that the windows the app already has on the other computer are not moved"
+  },
+  "windowPickerExistingAfterNew": "Or choose existing windows (any number)",
+  "@windowPickerExistingAfterNew": {
+    "description": "Heading above the windows the app already has, in the dialog where the first entry opens a new window instead. Choosing one of them takes the choice off the new window"
+  },
+  "windowPickerExisting": "Windows on the other computer (any number)",
+  "@windowPickerExisting": {
+    "description": "Heading above the windows the app already has, in the dialog where the app cannot open a new window"
+  },
+  "windowPickerRemember": "Remember my choice",
+  "@windowPickerRemember": {
+    "description": "Check box of the dialog that asks which windows of a remote app to open: the next time this app is opened from this device, the dialog does not come up"
+  },
+  "windowPickerOpen": "Open",
+  "@windowPickerOpen": {
+    "description": "Button of the dialog that asks which windows of a remote app to open: opens the chosen ones"
+  },
+  "windowPickerEmptyTitle": "No windows to open",
+  "@windowPickerEmptyTitle": {
+    "description": "Shown in the list of windows to open where the app has none and cannot make one"
+  },
+  "windowPickerEmptyBody": "The app has no window open on the other computer.",
+  "@windowPickerEmptyBody": {
+    "description": "Second line of the empty state of the list of windows to open"
+  },
+  "appWindowOpeningLabel": "Opening a window of {app}",
+  "@appWindowOpeningLabel": {
+    "description": "Accessible name of what stands in the place of the picture of a window of a remote app while it has not come yet. {app} is the name of the app",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "appWindowOpeningSlow": "The other computer is slow to respond. Waiting for the picture…",
+  "@appWindowOpeningSlow": {
+    "description": "Extra line shown under the progress bar of a window of a remote app that has had no picture for a few seconds"
+  },
+  "appWindowOpeningFailed": "This window could not be opened",
+  "@appWindowOpeningFailed": {
+    "description": "Heading shown in the place of the picture of a window of a remote app that could not be opened. The reason is shown under it, with a button to try again"
+  },
+  "appIslandNewWindow": "Open a new window",
+  "@appIslandNewWindow": {
+    "description": "Menu entry of the capsule: the app is asked for a new window on the other computer"
+  },
+  "appIslandNewWindowHint": "Creates a window on the other computer and brings it here. The windows it already has stay where they are.",
+  "@appIslandNewWindowHint": {
+    "description": "Tooltip of the menu entry that opens a new window of the app"
+  },
+  "appIslandOtherWindows": "Other windows ({count})",
+  "@appIslandOtherWindows": {
+    "description": "Menu entry of the capsule that opens a list of the windows the app has on the other computer and that are not open here. {count} is how many",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "appIslandLabel": "Window controls",
   "@appIslandLabel": {
     "description": "Accessible name of the small black capsule at the top of a remote app's window: it says how the picture is coming in, and holds the buttons to minimize, maximize, close the window and open its menu"

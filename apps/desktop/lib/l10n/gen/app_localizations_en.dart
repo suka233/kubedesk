@@ -835,6 +835,69 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appFilesDropFailed => 'Could not paste the dropped files.';
 
   @override
+  String get appWindowFrontmost => 'Current';
+
+  @override
+  String get appWindowUntitled => 'Untitled window';
+
+  @override
+  String get windowPickerTitle => 'Choose windows to open';
+
+  @override
+  String windowPickerIntro(String app) {
+    return 'Choose which $app windows to open here. The ones you leave out stay where they are on the other computer.';
+  }
+
+  @override
+  String get windowPickerNewWindow => 'Open a new window';
+
+  @override
+  String get windowPickerNewWindowHint =>
+      'Created on the other computer. The windows it already has stay where they are.';
+
+  @override
+  String get windowPickerExistingAfterNew => 'Or choose existing windows (any number)';
+
+  @override
+  String get windowPickerExisting => 'Windows on the other computer (any number)';
+
+  @override
+  String get windowPickerRemember => 'Remember my choice';
+
+  @override
+  String get windowPickerOpen => 'Open';
+
+  @override
+  String get windowPickerEmptyTitle => 'No windows to open';
+
+  @override
+  String get windowPickerEmptyBody => 'The app has no window open on the other computer.';
+
+  @override
+  String appWindowOpeningLabel(String app) {
+    return 'Opening a window of $app';
+  }
+
+  @override
+  String get appWindowOpeningSlow =>
+      'The other computer is slow to respond. Waiting for the picture…';
+
+  @override
+  String get appWindowOpeningFailed => 'This window could not be opened';
+
+  @override
+  String get appIslandNewWindow => 'Open a new window';
+
+  @override
+  String get appIslandNewWindowHint =>
+      'Creates a window on the other computer and brings it here. The windows it already has stay where they are.';
+
+  @override
+  String appIslandOtherWindows(int count) {
+    return 'Other windows ($count)';
+  }
+
+  @override
   String get appIslandLabel => 'Window controls';
 
   @override

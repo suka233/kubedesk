@@ -1,0 +1,95 @@
+{
+  "appWindowFrontmost": {
+    "en": "Current",
+    "zh": "当前",
+    "desc": "Small label next to the title of the window of a remote app that is in front on the other computer, in the list of windows to open and in the menu of the capsule"
+  },
+  "appWindowUntitled": {
+    "en": "Untitled window",
+    "zh": "未命名窗口",
+    "desc": "Stands in the place of the title of a window of a remote app that has none"
+  },
+  "windowPickerTitle": {
+    "en": "Choose windows to open",
+    "zh": "选择要打开的窗口",
+    "desc": "Title of the dialog that asks which windows of a remote app to open on this computer. It comes up where the app has more than one window"
+  },
+  "windowPickerIntro": {
+    "en": "Choose which {app} windows to open here. The ones you leave out stay where they are on the other computer.",
+    "zh": "选择要在这台电脑上打开的「{app}」窗口。没选的窗口留在对方电脑上，不会被挪动。",
+    "desc": "First line of the dialog that asks which windows of a remote app to open. {app} is the name of the app",
+    "placeholders": {"app": "String"}
+  },
+  "windowPickerNewWindow": {
+    "en": "Open a new window",
+    "zh": "新开一个窗口",
+    "desc": "First entry of the list of windows to open: the app is asked for a new window on the other computer, instead of one of those it has"
+  },
+  "windowPickerNewWindowHint": {
+    "en": "Created on the other computer. The windows it already has stay where they are.",
+    "zh": "在对方电脑上新建，不动对方已有的窗口。",
+    "desc": "Second line of the entry that opens a new window: it says that the windows the app already has on the other computer are not moved"
+  },
+  "windowPickerExistingAfterNew": {
+    "en": "Or choose existing windows (any number)",
+    "zh": "或选择已有的窗口（可多选）",
+    "desc": "Heading above the windows the app already has, in the dialog where the first entry opens a new window instead. Choosing one of them takes the choice off the new window"
+  },
+  "windowPickerExisting": {
+    "en": "Windows on the other computer (any number)",
+    "zh": "对方电脑上的窗口（可多选）",
+    "desc": "Heading above the windows the app already has, in the dialog where the app cannot open a new window"
+  },
+  "windowPickerRemember": {
+    "en": "Remember my choice",
+    "zh": "记住我的选择",
+    "desc": "Check box of the dialog that asks which windows of a remote app to open: the next time this app is opened from this device, the dialog does not come up"
+  },
+  "windowPickerOpen": {
+    "en": "Open",
+    "zh": "打开",
+    "desc": "Button of the dialog that asks which windows of a remote app to open: opens the chosen ones"
+  },
+  "windowPickerEmptyTitle": {
+    "en": "No windows to open",
+    "zh": "没有可以打开的窗口",
+    "desc": "Shown in the list of windows to open where the app has none and cannot make one"
+  },
+  "windowPickerEmptyBody": {
+    "en": "The app has no window open on the other computer.",
+    "zh": "这个应用在对方电脑上没有打开的窗口。",
+    "desc": "Second line of the empty state of the list of windows to open"
+  },
+  "appWindowOpeningLabel": {
+    "en": "Opening a window of {app}",
+    "zh": "正在打开 {app} 的窗口",
+    "desc": "Accessible name of what stands in the place of the picture of a window of a remote app while it has not come yet. {app} is the name of the app",
+    "placeholders": {"app": "String"}
+  },
+  "appWindowOpeningSlow": {
+    "en": "The other computer is slow to respond. Waiting for the picture…",
+    "zh": "对方电脑响应较慢，正在等待画面…",
+    "desc": "Extra line shown under the progress bar of a window of a remote app that has had no picture for a few seconds"
+  },
+  "appWindowOpeningFailed": {
+    "en": "This window could not be opened",
+    "zh": "没能打开这个窗口",
+    "desc": "Heading shown in the place of the picture of a window of a remote app that could not be opened. The reason is shown under it, with a button to try again"
+  },
+  "appIslandNewWindow": {
+    "en": "Open a new window",
+    "zh": "新开一个窗口",
+    "desc": "Menu entry of the capsule: the app is asked for a new window on the other computer"
+  },
+  "appIslandNewWindowHint": {
+    "en": "Creates a window on the other computer and brings it here. The windows it already has stay where they are.",
+    "zh": "在对方电脑上新建一个窗口并带到这里，不动它已有的窗口。",
+    "desc": "Tooltip of the menu entry that opens a new window of the app"
+  },
+  "appIslandOtherWindows": {
+    "en": "Other windows ({count})",
+    "zh": "其他窗口（{count}）",
+    "desc": "Menu entry of the capsule that opens a list of the windows the app has on the other computer and that are not open here. {count} is how many",
+    "placeholders": {"count": "int"}
+  }
+}
