@@ -469,6 +469,7 @@ impl NativeDisplay {
         limit: (u32, u32),
         mode: Mode,
         serial: u32,
+        try_other_identity_early: bool,
     ) -> std::result::Result<(Self, Mode), CreateError> {
         // A previous candidate can still be online after a timed-out removal.
         if identity::product_online(kind.product_id(product_identity), serial)
@@ -487,7 +488,8 @@ impl NativeDisplay {
             registration: DisplayRegistration::new(id, kind, mode.hi_dpi),
             product_identity,
         };
-        let actual = wait_for_mode(id, mode).map_err(CreateError::BoundsUnavailable)?;
+        let actual = wait_for_mode(id, mode, try_other_identity_early)
+            .map_err(CreateError::BoundsUnavailable)?;
         if kind.can_retry_identity() {
             tracing::debug!(
                 display_id = id,
@@ -649,6 +651,8 @@ impl VirtualDisplay {
                 } else {
                     ProductIdentity::Original
                 };
+                let mut first_app_view =
+                    kind == Kind::AppView && matches!(creation, Creation::Initial);
                 let display = create_mode(
                     kind,
                     requested,
@@ -656,7 +660,15 @@ impl VirtualDisplay {
                     creation,
                     preferred,
                     |limit, mode, product| {
-                        NativeDisplay::create(&classes, kind, product, limit, mode, serial)
+                        NativeDisplay::create(
+                            &classes,
+                            kind,
+                            product,
+                            limit,
+                            mode,
+                            serial,
+                            std::mem::take(&mut first_app_view),
+                        )
                     },
                 );
                 match display {
@@ -678,7 +690,7 @@ impl VirtualDisplay {
                                         mode,
                                     )
                                 })
-                                .and_then(|()| wait_for_mode(id, mode));
+                                .and_then(|()| wait_for_mode(id, mode, false));
                                 let _ = reply.send(actual);
                             }
                         }
@@ -873,7 +885,14 @@ impl VirtualDisplay {
 
     /// Usable Quartz bounds without the menu bar and Dock, if AppKit lists the display.
     pub fn work_area(&self) -> Result<Option<Rect>> {
-        super::work_areas(Some(self.id)).map(|areas| areas.into_iter().next())
+        self.work_area_with_timeout(Duration::from_secs(1))
+    }
+
+    /// Reads the work area within the caller's wait budget when using the main queue.
+    pub fn work_area_with_timeout(&self, timeout: Duration) -> Result<Option<Rect>> {
+        // AppKit can still be processing a display change. Stage placement can use
+        // its Quartz bounds and menu-bar inset while that inventory catches up.
+        super::work_areas(Some(self.id), timeout).map(|areas| areas.into_iter().next())
     }
 
     /// Makes this display primary, aligning it with `source` in a layout saved before creation.
@@ -1052,14 +1071,38 @@ fn read_mode(id: u32, hi_dpi: bool) -> Option<Mode> {
         .filter(|_| active_display_ids().is_ok_and(|ids| ids.contains(&id)))
 }
 
-fn wait_for_mode(id: u32, requested: Mode) -> Result<Mode> {
+fn wait_for_mode(id: u32, requested: Mode, try_other_identity_early: bool) -> Result<Mode> {
+    const SUBSTITUTE_SETTLE: Duration = Duration::from_millis(200);
     let deadline = Instant::now() + READY_TIMEOUT;
+    let mut substituted = None;
     loop {
         let actual = read_mode(id, requested.hi_dpi);
         if actual == Some(requested) {
             return Ok(requested);
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if try_other_identity_early {
+            if let Some(actual) = actual.filter(|mode| mode.points() != (1, 1)) {
+                // A stable, active mode can be a restored display setting. The alternate
+                // candidate still gets its full activation window.
+                if let Some((prior, since)) = substituted
+                    && prior == actual
+                {
+                    if now - since >= SUBSTITUTE_SETTLE {
+                        tracing::info!(
+                            display_id = id, %requested, %actual,
+                            "macOS application display settled on a substituted mode"
+                        );
+                        return Ok(actual);
+                    }
+                } else {
+                    substituted = Some((actual, now));
+                }
+            } else {
+                substituted = None;
+            }
+        }
+        if now >= deadline {
             if let Some(actual) = actual {
                 tracing::warn!(display_id = id, %requested, %actual, "macOS virtual display mode activation timed out");
                 return Ok(actual);
@@ -1263,8 +1306,7 @@ impl DisplayArrangement {
         if !app_views.contains(&display_id) {
             app_views.push(display_id);
         }
-        let positions =
-            current.app_view_positions(self, &app_views, is_kind(primary_before, Kind::Matched))?;
+        let positions = current.app_view_positions(self, &app_views, true)?;
         if !positions.is_empty() {
             configure_layout(primary_before, &positions)?;
         }
@@ -1344,7 +1386,7 @@ impl DisplayArrangement {
         let y = i64::from(y);
 
         // WindowServer can attach an application stage immediately to the left of the
-        // matched primary. Keep that placement when the desktop did not move, and keep
+        // desktop. Keep that placement when the desktop did not move, and keep
         // an existing left stage there when another stage opens or matching ends.
         let left_stage = app_views
             .iter()
@@ -1721,6 +1763,29 @@ mod tests {
         assert_eq!(positions, [(2, 0, 0), (1, 1920, 0)]);
         apply_scoped_positions(&mut current, 2, &positions);
         assert_eq!(current.displays(), [(2, matched), (1, desktop)]);
+    }
+
+    #[test]
+    fn a_new_left_stage_keeps_its_origin_when_no_desktop_display_moved() {
+        let before = DisplayArrangement {
+            displays: vec![
+                (1, screen(0, 0, 1728, 1117)),
+                (2, screen(1728, 0, 1920, 1080)),
+            ],
+        };
+        let current = DisplayArrangement {
+            displays: vec![
+                (1, before.displays[0].1),
+                (2, before.displays[1].1),
+                (3, screen(-1280, 0, 1280, 800)),
+            ],
+        };
+        assert!(
+            current
+                .app_view_positions(&before, &[3], true)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

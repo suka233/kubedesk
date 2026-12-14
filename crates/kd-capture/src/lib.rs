@@ -470,7 +470,7 @@ pub fn window_capture_supported() -> bool {
 /// Usable display rectangles in Quartz points, excluding the Dock and menu bar.
 #[cfg(all(feature = "native", target_os = "macos"))]
 pub fn macos_work_areas() -> Result<Vec<Rect>> {
-    macos::work_areas(None)
+    macos::work_areas(None, std::time::Duration::from_secs(1))
 }
 
 #[cfg(all(feature = "native", target_os = "macos"))]
@@ -494,8 +494,8 @@ pub use macos::window_preview::macos_window_previews;
 pub use macos::desktop::{
     activate_application as macos_activate_application,
     all_desktop_windows as macos_all_desktop_windows, desktop_windows as macos_desktop_windows,
-    foreground_application as macos_foreground_application, window_display as macos_window_display,
-    windows_above as macos_windows_above,
+    foreground_application as macos_foreground_application, visible_window as macos_visible_window,
+    window_display as macos_window_display, windows_above as macos_windows_above,
 };
 
 /// Tests availability of the macOS workspace display runtime.

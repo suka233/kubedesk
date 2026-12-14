@@ -62,6 +62,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(check_shared_stage(opened + closed + pixels)["first_ms"], 321.5)
         with self.assertRaisesRegex(RuntimeError, "decoder lifetime"):
             check_shared_stage(opened + pixels)
+        with self.assertRaisesRegex(ValueError, "invalid shared stage startup duration"):
+            check_shared_stage(opened + closed + pixels.replace("321.5", "NaN"))
 
     def test_sessions_stay_busy_until_their_own_end(self):
         log = self.output / "host.log"

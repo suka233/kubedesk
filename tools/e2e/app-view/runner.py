@@ -965,7 +965,10 @@ def scenario(args, latency_mode=None):
             errors.append(f"Could not check multi-app artifacts: {error}")
     elif controller_attempted and args.scenario == "shared-stage":
         try:
-            checks["shared_stage"] = check_shared_stage(read_if_present(output / "controller.log"))
+            stage = check_shared_stage(read_if_present(output / "controller.log"))
+            checks["shared_stage"] = stage
+            if stage["first_ms"] > 3000:
+                errors.append("The six application windows took more than 3000 ms to show content.")
         except (OSError, ValueError, RuntimeError) as error:
             errors.append(f"Could not check the application stage: {error}")
     elif controller_attempted and args.scenario == "window-choice":
@@ -1051,6 +1054,9 @@ def check_shared_stage(log):
     resources = list(controller_records(log, "App view video_resources "))
     if len(probes) != 1 or resources != [{"open_decoders": 1}, {"closed_decoders": 0}]:
         raise RuntimeError("Missing verified stage pixel statistics or the decoder lifetime records.")
+    first_ms = probes[0].get("first_ms")
+    if not isinstance(first_ms, (int, float)) or not math.isfinite(first_ms) or first_ms <= 0:
+        raise ValueError("An invalid shared stage startup duration was reported.")
     return dict(probes[0], decoder_counts=resources)
 
 

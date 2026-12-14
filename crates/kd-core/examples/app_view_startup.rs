@@ -211,6 +211,9 @@ mod macos {
         let first = stage_frame(session, stream, generation).await?;
         let first_ms = first.decoded_at.duration_since(started).as_secs_f64() * 1000.0;
         let opening = stage_colors(&snapshot, &first)?;
+        progress(format_args!(
+            "all six stage crops show content at {first_ms:.3} ms"
+        ));
         let codec = session.statistics().codec;
         if codec != "H265" {
             return Err("the stage did not start with HEVC".into());

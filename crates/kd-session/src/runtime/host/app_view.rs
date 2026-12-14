@@ -968,6 +968,7 @@ impl HostSession {
             tracing::warn!(%error, "could not release input for app view");
         }
         self.run_app_view_job(id, async move {
+            let started = Instant::now();
             let mut baseline = match backend.app_view_window_baseline().await {
                 Ok(windows) => Some(input::system_window_ids(&windows)),
                 Err(error) => {
@@ -975,6 +976,7 @@ impl HostSession {
                     None
                 }
             };
+            let snapshot_ready = Instant::now();
             let stage_limit = if start.seamless
                 && start.use_stage
                 && let Some(codec) = codec
@@ -986,6 +988,7 @@ impl HostSession {
             } else {
                 None
             };
+            let backend_started = Instant::now();
             let lease = match backend
                 .start(
                     start.app_id,
@@ -1006,6 +1009,15 @@ impl HostSession {
                     .get_or_insert_with(HashSet::new)
                     .extend(input::system_window_ids(&windows));
             }
+            tracing::debug!(
+                request_id = id,
+                native_display = lease.target().display,
+                baseline_ms = (snapshot_ready - started).as_millis(),
+                stage_limit_ms = (backend_started - snapshot_ready).as_millis(),
+                desktop_ms = (display_ready - backend_started).as_millis(),
+                final_baseline_ms = display_ready.elapsed().as_millis(),
+                "prepared application view capture"
+            );
             let mut active = OwnedAppView {
                 id: view_id,
                 catalog_id: start.app_id,

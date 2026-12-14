@@ -130,8 +130,18 @@ impl WindowClassification {
         &mut self,
         owner: Process,
         quartz: &[DesktopWindow],
+        retry_until: Option<Instant>,
     ) -> Outcome<Vec<AppWindow>> {
-        self.read_top_level(owner, true, quartz, true, None)
+        self.read_top_level(owner, true, quartz, true, retry_until)
+    }
+
+    pub(super) fn selectable_from_snapshot(
+        &mut self,
+        owner: Process,
+        ax: Vec<AppWindow>,
+        quartz: &[DesktopWindow],
+    ) -> Vec<AppWindow> {
+        self.candidates(owner, ax, quartz, true, true)
     }
 
     fn read_top_level(
@@ -156,6 +166,17 @@ impl WindowClassification {
             retry_ax(retry_until, || native::app_windows(owner, false))
         }
         .map_err(window_error)?;
+        Ok(self.candidates(owner, ax, quartz, seamless, include_minimized))
+    }
+
+    fn candidates(
+        &mut self,
+        owner: Process,
+        ax: Vec<AppWindow>,
+        quartz: &[DesktopWindow],
+        seamless: bool,
+        include_minimized: bool,
+    ) -> Vec<AppWindow> {
         let mut candidates = placement_candidates(owner, ax, quartz, self, include_minimized);
         if seamless {
             candidates.sort_by_key(|item| {
@@ -177,7 +198,7 @@ impl WindowClassification {
                 }),
             );
         }
-        Ok(candidates)
+        candidates
     }
 }
 
@@ -215,6 +236,7 @@ pub(super) fn selectable(
     classification.selectable(
         owner,
         &kd_capture::macos_desktop_windows().map_err(display_error)?,
+        None,
     )
 }
 

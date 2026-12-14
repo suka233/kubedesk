@@ -395,21 +395,20 @@ fn session_inventory(
     Ok(displays)
 }
 
-pub(super) fn work_areas(display: Option<u32>) -> Result<Vec<Rect>> {
+pub(super) fn work_areas(display: Option<u32>, timeout: Duration) -> Result<Vec<Rect>> {
     if let Some(main) = MainThreadMarker::new() {
         return Ok(work_areas_on_main(main, display));
     }
-    const TIMEOUT: Duration = Duration::from_secs(1);
     let started = Instant::now();
     let (tx, rx) = mpsc::sync_channel(1);
     DispatchQueue::main().exec_async(move || {
-        if started.elapsed() < TIMEOUT
+        if started.elapsed() < timeout
             && let Some(main) = MainThreadMarker::new()
         {
             let _ = tx.send(work_areas_on_main(main, display));
         }
     });
-    rx.recv_timeout(TIMEOUT)
+    rx.recv_timeout(timeout)
         .map_err(|_| CaptureError::Timeout("reading macOS work areas"))
 }
 

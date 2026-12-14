@@ -195,7 +195,16 @@ impl Stage {
     }
 
     pub(super) fn prefetch(self: &Arc<Self>) {
-        self.cache.prefetch(|request| self.submit(request));
+        self.cache.prefetch(|request| {
+            let stage = self.clone();
+            if std::thread::Builder::new()
+                .name("capture.app-view-content".into())
+                .spawn(move || crate::with_platform_context(|| stage.submit(request)))
+                .is_err()
+            {
+                self.submit(request);
+            }
+        });
     }
 
     pub(super) fn read(

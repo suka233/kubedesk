@@ -94,9 +94,10 @@ tools/e2e/app-view/run.sh window-choice \
 The fixture opens six differently colored windows. The controller checks each
 crop on the same HEVC stream, switches focus, resizes one window, and opens a
 menu with a distinct pixel marker. The pixel probes save coverage percentages.
-The scenario also records first-frame latency, video rates with zero, one, and
-six animated windows, and the live decoder counts before and after unsubscribing
-the final window.
+The scenario requires all six initial crops to show content within 3000 ms
+of the open request. It also records video rates with zero, one, and six
+animated windows and live decoder counts before and after unsubscribing the
+final window.
 
 ```sh
 cargo build --locked --release -p kd-core --example app_view_startup
@@ -129,10 +130,11 @@ tools/e2e/app-view/run.sh idle-isolation \
 ```
 
 `matched-startup` opens and closes Chromium on the same connection with
-matching active. It verifies the fixture color in each window's first decoded
-frame and records the elapsed time from each open request to the first decoded
-frame of the application. `result.json` contains every sample and the
-nearest-rank P50 and P95. The limits are 1500 ms and 3000 ms, respectively.
+matching active. It records the elapsed time from each open request to the
+first decoded frame that shows the fixture color. The fixture must appear
+within five seconds of the first decoded frame. `result.json` contains every
+sample and the nearest-rank P50 and P95. The limits are 1500 ms and 3000 ms,
+respectively.
 
 `idle-isolation` leaves Chromium and the editor open for a continuous
 400 seconds without a decoded Chromium frame. It then requests Chromium quit

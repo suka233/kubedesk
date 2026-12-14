@@ -98,6 +98,11 @@ impl HostSession {
                 total_area,
             );
             let desktop = self.desktop_video(id);
+            // App capture can obtain and retain its first frame while the encoder opens.
+            let app_stream = self
+                .displays
+                .is_app_view(id)
+                .then(|| self.app_view_stream(id));
             let (codec, encoder) = match self
                 .create_display_encoder(id, dimensions, &congestion, rate.bitrate_bps, desktop)
                 .await
@@ -113,8 +118,8 @@ impl HostSession {
                 target_fps: congestion.capture_fps(),
                 accepts_native: encoder.accepts_native(),
             };
-            let (mut frames, source, shared, app_view) = if self.displays.is_app_view(id) {
-                match self.app_view_stream(id) {
+            let (mut frames, source, shared, app_view) = if let Some(stream) = app_stream {
+                match stream {
                     Ok(stream) => (
                         VideoFrames::Local(stream.frames.subscribe()),
                         None,

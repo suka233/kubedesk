@@ -110,9 +110,7 @@ impl Region {
     fn same_crop(&self, next: &Self) -> bool {
         match (self, next) {
             (Self::Window(a), Self::Window(b)) => same_crop(a, b),
-            (Self::Stage(a), Self::Stage(b)) => {
-                a.pixels == b.pixels && a.fps == b.fps && a.generation == b.generation
-            }
+            (Self::Stage(a), Self::Stage(b)) => a.pixels == b.pixels && a.fps == b.fps,
             _ => self.pixels() == next.pixels(),
         }
     }
@@ -121,8 +119,21 @@ impl Region {
 struct Applied {
     update: Update,
     after: u64,
-    covered: Arc<BTreeSet<(u64, u32)>>,
+    covered: Arc<FilterCoverage>,
     roots: Option<Arc<BTreeSet<u64>>>,
+}
+
+#[derive(Default)]
+struct FilterCoverage {
+    windows: BTreeSet<(u64, u32)>,
+    applications: BTreeSet<u32>,
+}
+
+impl FilterCoverage {
+    fn excludes(&self, target: WindowTarget) -> bool {
+        self.applications.contains(&target.owner_pid)
+            || self.windows.contains(&(target.id, target.owner_pid))
+    }
 }
 
 #[derive(Default)]
@@ -156,6 +167,11 @@ impl Regions {
 
     fn refresh_filter(&mut self, update: &Update) {
         if self.pending.is_none() {
+            if update.generation != self.requested {
+                // A newer crop is already in flight. A sample from the old crop
+                // cannot replace it, even if its filter has missed a window.
+                return;
+            }
             self.requested += 1;
             self.pending = Some(Update {
                 generation: self.requested,
@@ -181,7 +197,7 @@ impl Regions {
         &mut self,
         update: &Update,
         after: Option<u64>,
-        covered: Arc<BTreeSet<(u64, u32)>>,
+        covered: Arc<FilterCoverage>,
         roots: Option<Arc<BTreeSet<u64>>>,
     ) {
         let previous = self.applied.as_ref().map_or(0, |applied| applied.after);
@@ -418,16 +434,19 @@ impl StageScene {
         Ok(Self { bounds, windows })
     }
 
-    fn has_unfiltered_windows(
+    fn unfiltered_window(
         &self,
         region: &Region,
         roots: Option<&BTreeSet<u64>>,
-        covered: &BTreeSet<(u64, u32)>,
-    ) -> bool {
-        self.windows.iter().any(|(window, _, layer_zero)| {
-            region.excludes(window.id, Some(window.owner_pid), *layer_zero, roots)
-                && !covered.contains(&(window.id, window.owner_pid))
-        })
+        covered: &FilterCoverage,
+    ) -> Option<WindowTarget> {
+        self.windows
+            .iter()
+            .find(|(window, _, layer_zero)| {
+                region.excludes(window.id, Some(window.owner_pid), *layer_zero, roots)
+                    && !covered.excludes(*window)
+            })
+            .map(|(window, _, _)| *window)
     }
 }
 
@@ -523,14 +542,25 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
     let Ok(scene) = StageScene::read(update.region.display()) else {
         return;
     };
-    if roots != applied_roots
-        || scene.has_unfiltered_windows(&update.region, roots.as_deref(), &covered)
-    {
+    let unfiltered = scene.unfiltered_window(&update.region, roots.as_deref(), &covered);
+    if roots != applied_roots || unfiltered.is_some() {
         let mut regions = regions.lock().expect("window capture regions");
         if regions
             .for_sample(display_time)
             .is_some_and(|current| current.update.generation == update.generation)
         {
+            if regions
+                .pending
+                .as_ref()
+                .is_none_or(|pending| !pending.refresh_filter)
+            {
+                tracing::debug!(
+                    native_display = update.region.display(),
+                    ?unfiltered,
+                    roots_changed = roots != applied_roots,
+                    "app view capture filter needs a refresh"
+                );
+            }
             regions.refresh_filter(&update);
         }
         return;
@@ -604,7 +634,7 @@ pub(super) fn publish_frame(output: &Output, regions: &Mutex<Regions>, sample: &
 
 struct StageFilter {
     native: Retained<SCContentFilter>,
-    covered: Arc<BTreeSet<(u64, u32)>>,
+    covered: Arc<FilterCoverage>,
 }
 
 fn filter_from_content(
@@ -612,7 +642,7 @@ fn filter_from_content(
     region: &Region,
     roots: Option<&BTreeSet<u64>>,
 ) -> Result<StageFilter> {
-    // SAFETY: The display and windows are retained ScreenCaptureKit objects.
+    // SAFETY: The display, applications and windows are retained ScreenCaptureKit objects.
     unsafe {
         let display = snapshot
             .content()
@@ -621,26 +651,62 @@ fn filter_from_content(
             .find(|d| d.displayID() == region.display())
             .ok_or_else(|| CaptureError::DisplayNotFound(region.display().to_string()))?;
         let windows = snapshot.content().windows();
-        let mut covered = snapshot.observed_windows.as_ref().clone();
+        let apps: Vec<_> = if let Region::Stage(stage) = region {
+            snapshot
+                .content()
+                .applications()
+                .into_iter()
+                .filter(|app| application_pid(app) != stage.pid)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut covered = FilterCoverage {
+            windows: snapshot.observed_windows.as_ref().clone(),
+            applications: apps.iter().map(|app| application_pid(app)).collect(),
+        };
         let excluded: Vec<_> = windows
             .iter()
             .filter(|window| {
                 let id = u64::from(window.windowID());
-                let pid = window.owningApplication().as_deref().map(application_pid);
+                let mut pid = window.owningApplication().as_deref().map(application_pid);
+                if pid.is_none() && !covered.applications.is_empty() {
+                    // Quartz can identify the owner when ScreenCaptureKit omits it.
+                    pid = snapshot
+                        .observed_windows
+                        .range((id, 0)..=(id, u32::MAX))
+                        .next()
+                        .map(|&(_, pid)| pid);
+                    if pid.is_none() {
+                        return false;
+                    }
+                }
                 let excluded = region.excludes(id, pid, window.windowLayer() == 0, roots);
                 if excluded {
-                    covered.insert((id, pid.unwrap_or(0)));
+                    covered.windows.insert((id, pid.unwrap_or(0)));
                 }
-                excluded
+                // An exception for an already excluded app would put its window back.
+                excluded && pid.is_none_or(|pid| !covered.applications.contains(&pid))
             })
             .collect();
         // Display inclusion filters can return complete, empty surfaces on a secondary
         // virtual screen. Capture the composited stage with the other windows removed.
-        let native = SCContentFilter::initWithDisplay_excludingWindows(
-            SCContentFilter::alloc(),
-            &display,
-            &NSArray::from_retained_slice(&excluded),
-        );
+        let excluded = NSArray::from_retained_slice(&excluded);
+        let native = if apps.is_empty() {
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &excluded,
+            )
+        } else {
+            // Exclude later surfaces from known background apps without changing the filter.
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&apps),
+                &excluded,
+            )
+        };
         if objc2::available!(macos = 14.2) {
             native.setIncludeMenuBar(false);
         }
@@ -713,7 +779,7 @@ fn request_sample(
     config: &SCStreamConfiguration,
     output: &Retained<Output>,
     regions: Arc<Mutex<Regions>>,
-    covered: Option<Arc<BTreeSet<(u64, u32)>>>,
+    covered: Option<Arc<FilterCoverage>>,
 ) -> bool {
     let Some(manager) = objc2::runtime::AnyClass::get(c"SCScreenshotManager") else {
         return false;
@@ -729,9 +795,15 @@ fn request_sample(
     let region = update.region.clone();
     let output = output.clone();
     let requested = Instant::now();
-    let completed = RcBlock::new(move |sample: *mut CMSampleBuffer, _error: *mut NSError| {
+    let completed = RcBlock::new(move |sample: *mut CMSampleBuffer, error: *mut NSError| {
         // SAFETY: ScreenCaptureKit owns the sample throughout the callback.
         let Some(sample) = (unsafe { sample.as_ref() }) else {
+            tracing::debug!(
+                native_display = region.display(), generation,
+                elapsed_ms = requested.elapsed().as_millis(),
+                error = ?unsafe { error.as_ref() }.map(ToString::to_string),
+                "application view sample returned no image"
+            );
             return;
         };
         let Ok(Some(mut frame)) = copy_frame(sample, output.ivars().format) else {
@@ -741,20 +813,33 @@ fn request_sample(
             return;
         };
         let pixels = (frame.width, frame.height);
+        let unfiltered = covered
+            .as_ref()
+            .and_then(|covered| scene.unfiltered_window(&region, None, covered));
         let layout = match (&*region, &covered) {
             (Region::Window(window), None)
                 if aligned(window, pixels, |window| live_crop(window, &scene)) =>
             {
                 0
             }
-            (Region::Stage(stage), Some(covered))
+            (Region::Stage(stage), Some(_))
                 if pixels == stage.pixels
                     && stage_aligned(stage, &scene)
-                    && !scene.has_unfiltered_windows(&region, None, covered) =>
+                    && unfiltered.is_none() =>
             {
                 stage.generation
             }
-            _ => return,
+            _ => {
+                tracing::debug!(
+                    native_display = region.display(),
+                    generation,
+                    ?pixels,
+                    ?unfiltered,
+                    elapsed_ms = requested.elapsed().as_millis(),
+                    "application view sample did not match the current capture geometry or filter"
+                );
+                return;
+            }
         };
         let mut regions = regions.lock().expect("window capture regions");
         if !regions.needs_sample(generation) || !output.is_open() {
@@ -858,24 +943,24 @@ impl MacCapturer {
             None,
         );
         // An isolated sample can use the selected window while the cropped display stream starts.
-        let early = request_window_sample(&snapshot, initial, options, &output, regions.clone());
+        let mut early =
+            request_window_sample(&snapshot, initial, options, &output, regions.clone());
         if early {
             let _ = ready.send(Ok(content_ready));
         }
         let result = (|| {
             let mut filter = filter_from_content(&snapshot, region, roots.as_deref())?;
-            if StageScene::read(region.display())?.has_unfiltered_windows(
-                region,
-                roots.as_deref(),
-                &filter.covered,
-            ) {
+            if StageScene::read(region.display())?
+                .unfiltered_window(region, roots.as_deref(), &filter.covered)
+                .is_some()
+            {
                 // Resolve windows added after prefetch before starting the display stream.
                 let (snapshot, _) = stage.read(START_CONTENT_WAIT, Some(requested_at))?;
                 filter = filter_from_content(&snapshot, region, roots.as_deref())?;
             }
             let config = configuration(region, options);
             if matches!(&**region, Region::Stage(_)) {
-                request_sample(
+                early = request_sample(
                     initial,
                     &filter.native,
                     &config,
@@ -883,6 +968,9 @@ impl MacCapturer {
                     regions.clone(),
                     Some(filter.covered.clone()),
                 );
+                if early {
+                    let _ = ready.send(Ok(content_ready));
+                }
             }
             {
                 let mut regions = regions.lock().expect("window capture regions");
@@ -894,7 +982,13 @@ impl MacCapturer {
                     roots,
                 );
             }
+            let starting = Instant::now();
             self.start_stream(&filter.native, &config, output.clone())?;
+            tracing::debug!(
+                native_display = region.display(), window_id = ?region.window_id(),
+                elapsed_ms = starting.elapsed().as_millis(),
+                "opened application view capture stream"
+            );
             self.session.as_mut().expect("started capture").app_window = Some(Capture {
                 region: region.clone(),
                 options,
@@ -930,6 +1024,24 @@ impl MacCapturer {
         }
         let window_id = region.window_id();
         let is_open = || !stopping.load(Ordering::Acquire) && session.output.is_open();
+        let resized = capture.region.pixels() != region.pixels();
+        let sample_window = || {
+            if matches!(&**region, Region::Window(window) if window.windows.len() == 1)
+                && let Ok((snapshot, _)) = capture.stage.read(Duration::ZERO, None)
+            {
+                request_window_sample(
+                    &snapshot,
+                    next,
+                    capture.options,
+                    &session.output,
+                    regions.clone(),
+                )
+            } else {
+                false
+            }
+        };
+        // A static window can finish redrawing while the native filter is still updating.
+        let early_sample = resized && sample_window();
         let mut applied_at = None;
         let roots = capture.stage.selected_roots();
         let filter = if capture.region.excluded_windows() != region.excluded_windows()
@@ -940,11 +1052,9 @@ impl MacCapturer {
             let (snapshot, requested) = capture.stage.read(UPDATE_CONTENT_WAIT, None)?;
             let mut filter = filter_from_content(&snapshot, region, roots.as_deref())?;
             if next.refresh_filter
-                && StageScene::read(region.display())?.has_unfiltered_windows(
-                    region,
-                    roots.as_deref(),
-                    &filter.covered,
-                )
+                && StageScene::read(region.display())?
+                    .unfiltered_window(region, roots.as_deref(), &filter.covered)
+                    .is_some()
             {
                 // Every stream missing windows in this snapshot can use the same refresh.
                 let (snapshot, _) = capture.stage.read(UPDATE_CONTENT_WAIT, Some(requested))?;
@@ -954,19 +1064,19 @@ impl MacCapturer {
         } else {
             None
         };
-        let config =
-            (!capture.region.same_crop(region)).then(|| configuration(region, capture.options));
+        let reconfigure = !capture.region.same_crop(region);
         let stage_changed = matches!(
             (&*capture.region, &**region),
             (Region::Stage(prior), Region::Stage(stage)) if prior.generation != stage.generation
         );
-        if stage_changed && let Some(config) = &config {
+        let config = (reconfigure || stage_changed).then(|| configuration(region, capture.options));
+        if stage_changed {
             // The completed tiles can be captured while the live stream adopts its new filter.
             let pending = filter.as_ref().unwrap_or(&capture.filter);
             request_sample(
                 next,
                 &pending.native,
-                config,
+                config.as_deref().expect("configuration for stage sample"),
                 &session.output,
                 regions.clone(),
                 Some(pending.covered.clone()),
@@ -985,8 +1095,7 @@ impl MacCapturer {
             })?);
             capture.filter = filter;
         }
-        let resized = capture.region.pixels() != region.pixels();
-        if let Some(config) = config {
+        if reconfigure && let Some(config) = config {
             regions
                 .lock()
                 .expect("window capture regions")
@@ -1015,22 +1124,10 @@ impl MacCapturer {
             }
             regions.confirm(next, applied_at, capture.filter.covered.clone(), roots);
         }
-        capture.region = region.clone();
-        // A static window can finish redrawing before ScreenCaptureKit applies the new
-        // crop. Request one current sample so the viewer receives the new size.
-        if resized
-            && let Region::Window(window) = &**region
-            && window.windows.len() == 1
-            && let Ok((snapshot, _)) = capture.stage.read(Duration::ZERO, None)
-        {
-            request_window_sample(
-                &snapshot,
-                next,
-                capture.options,
-                &session.output,
-                regions.clone(),
-            );
+        if resized && !early_sample {
+            sample_window();
         }
+        capture.region = region.clone();
         Ok(())
     }
 }
@@ -1073,6 +1170,52 @@ mod tests {
     }
 
     #[test]
+    fn retiling_a_stage_at_the_same_size_and_rate_keeps_its_capture_configuration() {
+        let original = AppStageCapture {
+            display: 7,
+            pid: 85,
+            pixels: (1280, 800),
+            generation: 1,
+            fps: 60,
+            windows: Vec::new(),
+        };
+        let retiled = AppStageCapture {
+            generation: 2,
+            ..original.clone()
+        };
+        assert!(Region::Stage(original.clone()).same_crop(&Region::Stage(retiled)));
+        let slower = AppStageCapture {
+            fps: 10,
+            ..original.clone()
+        };
+        assert!(!Region::Stage(original).same_crop(&Region::Stage(slower)));
+    }
+
+    #[test]
+    fn app_exclusions_cover_later_windows_without_excluding_other_owners() {
+        let filter = FilterCoverage {
+            windows: BTreeSet::from([(32, 7)]),
+            applications: BTreeSet::from([9]),
+        };
+        assert!(filter.excludes(WindowTarget {
+            id: 42,
+            owner_pid: 9
+        }));
+        assert!(filter.excludes(WindowTarget {
+            id: 32,
+            owner_pid: 7
+        }));
+        assert!(!filter.excludes(WindowTarget {
+            id: 42,
+            owner_pid: 7
+        }));
+        assert!(!filter.excludes(WindowTarget {
+            id: 32,
+            owner_pid: 8
+        }));
+    }
+
+    #[test]
     fn same_size_moves_reject_ambiguous_and_queued_samples() {
         let mut regions = Regions::default();
         let original = region_at(0.0, 30.0);
@@ -1108,6 +1251,28 @@ mod tests {
             regions.for_sample(31).unwrap().update.generation,
             restored.generation
         );
+    }
+
+    #[test]
+    fn refreshing_an_old_filter_does_not_replace_the_crop_in_flight() {
+        let mut regions = Regions::default();
+        regions.request(region_at(0.0, 30.0));
+        let first = regions.pending.take().unwrap();
+        regions.confirm(&first, Some(10), Arc::default(), None);
+
+        let mut resized = region_at(0.0, 30.0);
+        resized.pixels.0 += 80;
+        regions.request(resized.clone());
+        let next = regions.pending.take().unwrap();
+        regions.refresh_filter(&first);
+        assert!(regions.pending.is_none());
+        assert_eq!(regions.requested, next.generation);
+
+        regions.confirm(&next, Some(20), Arc::default(), None);
+        regions.refresh_filter(&next);
+        let refreshed = regions.pending.take().unwrap();
+        assert!(refreshed.refresh_filter);
+        assert_eq!(refreshed.region.pixels(), resized.pixels);
     }
 
     #[test]

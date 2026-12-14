@@ -389,16 +389,36 @@ fn fullscreen(element: &Element, enabled: bool) -> Result<()> {
 
 /// Leaves fullscreen before resizing and returns the normal geometry.
 pub fn exit_special(window: Window) -> Result<LogicalRect> {
-    let element = element(window)?;
-    if element
-        .attribute("AXFullScreen")?
-        .as_ref()
-        .and_then(cf_boolean)
-        == Some(true)
-    {
-        fullscreen(&element, false)?;
+    WindowGeometry::resolve(window)?.exit_fullscreen()
+}
+
+/// A resolved Accessibility window for reading and requesting its geometry.
+pub struct WindowGeometry(Element);
+
+impl WindowGeometry {
+    /// Resolves the window and verifies its owning process.
+    pub fn resolve(window: Window) -> Result<Self> {
+        element(window).map(Self)
     }
-    element.read_logical_bounds()
+
+    /// Leaves fullscreen and reads the normal window bounds.
+    pub fn exit_fullscreen(&self) -> Result<LogicalRect> {
+        if self
+            .0
+            .attribute("AXFullScreen")?
+            .as_ref()
+            .and_then(cf_boolean)
+            == Some(true)
+        {
+            fullscreen(&self.0, false)?;
+        }
+        self.0.read_logical_bounds()
+    }
+
+    /// Requests a frame without reading it back through Accessibility.
+    pub fn request_frame(&self, rect: LogicalRect, preserve_size: bool) -> Result<()> {
+        set_bounds(&self.0, rect, !preserve_size && self.0.can_resize()?)
+    }
 }
 
 trait WindowFrame {

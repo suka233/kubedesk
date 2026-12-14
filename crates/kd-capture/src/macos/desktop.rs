@@ -111,6 +111,15 @@ pub fn desktop_windows() -> Result<Vec<DesktopWindow>> {
     ))
 }
 
+/// Reads a single visible desktop window by ID and owner.
+pub fn visible_window(target: WindowTarget) -> Result<Option<DesktopWindow>> {
+    let id = CGWindowID::try_from(target.id).map_err(|_| CaptureError::WindowNotFound)?;
+    let windows = relative_window_list(CGWindowListOption::OptionIncludingWindow, id)?;
+    Ok(read_windows(windows, false, Some(target.owner_pid))
+        .into_iter()
+        .find(|window| window.id == target.id && window.visible))
+}
+
 /// Lists desktop windows including those that are hidden or on another Space.
 pub fn all_desktop_windows() -> Result<Vec<DesktopWindow>> {
     Ok(read_windows(

@@ -116,6 +116,7 @@ unsafe extern "C" fn changed(
 }
 
 /// A window identified through its owning application's accessibility tree.
+#[derive(Clone)]
 pub struct AppWindow {
     /// The native target, including process launch identity.
     pub window: Window,
@@ -282,11 +283,11 @@ fn elements(app: &Element) -> Result<Vec<Element>> {
     app.elements("AXWindows", app.count("AXWindows")?.min(256))
 }
 
-fn new_window_item(owner: Process) -> Result<Option<Element>> {
+fn new_window_item(owner: Process, timeout: f32) -> Result<Option<Element>> {
     reject_own_window(owner.pid)?;
     application(owner)?;
     let app = Element::application(owner.pid)?;
-    app.set_messaging_timeout(0.25)?;
+    app.set_messaging_timeout(timeout)?;
     let Some(menu) = element_attribute(&app, "AXMenuBar")? else {
         return Ok(None);
     };
@@ -326,7 +327,7 @@ fn new_window_item_in(menu: &Element, depth: usize) -> Option<Element> {
 
 /// Checks whether the app exposes an enabled Command-N menu item.
 pub fn can_open_app_window(owner: Process) -> Result<bool> {
-    Ok(new_window_item(owner)?.is_some())
+    Ok(new_window_item(owner, 0.25)?.is_some())
 }
 
 /// Activates the app and performs its Command-N menu item through Accessibility.
@@ -348,7 +349,21 @@ pub fn press_app_new_window(owner: Process, deadline: Instant) -> Result<Vec<Win
             thread::sleep(remaining.min(Duration::from_millis(10)));
         }
     }
-    let item = new_window_item(owner)?.ok_or(Error::Unsupported("Command-N menu item"))?;
+    let item = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::CannotComplete);
+        }
+        let timeout = remaining.min(Duration::from_millis(500)).as_secs_f32();
+        match new_window_item(owner, timeout) {
+            Err(error @ (Error::CannotComplete | Error::StaleElement)) => {
+                tracing::debug!(%error, "retrying the new window menu lookup");
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                thread::sleep(remaining.min(Duration::from_millis(100)));
+            }
+            result => break result?.ok_or(Error::Unsupported("Command-N menu item"))?,
+        }
+    };
     let element = Element::application(owner.pid)?;
     element.set_messaging_timeout(0.25)?;
     let before = elements(&element)
@@ -357,7 +372,19 @@ pub fn press_app_new_window(owner: Process, deadline: Instant) -> Result<Vec<Win
         .filter_map(id)
         .map(WindowId)
         .collect();
-    item.perform("AXPress")?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(Error::CannotComplete);
+    }
+    item.set_messaging_timeout(remaining.min(Duration::from_secs(1)).as_secs_f32())?;
+    match item.perform("AXPress") {
+        // AppKit may still open the window after this response. Let the caller check
+        // for it against the saved IDs so the command is issued only once.
+        Err(Error::CannotComplete) => {
+            tracing::debug!("waiting for a new window after AXPress did not complete");
+        }
+        result => result?,
+    }
     Ok(before)
 }
 

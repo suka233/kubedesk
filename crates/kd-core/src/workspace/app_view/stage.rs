@@ -33,6 +33,7 @@ impl Placement {
         windows: &[wire::AppViewWindow],
         growth: &mut StageGrowth,
     ) -> Outcome<bool> {
+        let started = Instant::now();
         let area = PlacementArea::read(display, true)?;
         let usable = area.work_area();
         let scale = info.scale_factor;
@@ -43,11 +44,11 @@ impl Placement {
         let right = px(area.bounds.x + area.bounds.width - usable.x - usable.width);
         let bottom = px(area.bounds.y + area.bounds.height - usable.y - usable.height);
         let limit = display.maximum_size();
-        let bounds = Rect {
+        let bounds = |(width, height): (u32, u32)| Rect {
             x: left,
             y: top,
-            width: limit.0.saturating_sub((left + right) as u32),
-            height: limit.1.saturating_sub((top + bottom) as u32),
+            width: width.saturating_sub((left + right) as u32),
+            height: height.saturating_sub((top + bottom) as u32),
         };
         let rect = |window: &wire::AppViewWindow| Rect {
             x: px(window.x_points),
@@ -75,15 +76,26 @@ impl Placement {
                 sizes.push((root.window_id, root_rect.width, root_rect.height));
             }
         }
-        let plan = shelves(bounds, sizes, &anchored);
-        let content = plan
-            .iter()
-            .map(|(_, rect)| *rect)
-            .chain(anchored)
-            .fold((0, 0), |(width, height), rect| {
-                (width.max(end_x(rect) - left), height.max(end_y(rect) - top))
-            });
-        let area = grow_stage_display(display, (point(content.0), point(content.1)), growth)?;
+        let plan = fit_shelves(
+            bounds((info.width, info.height)),
+            bounds(limit),
+            sizes,
+            &anchored,
+        );
+        let area = if plan.iter().any(|(_, tile)| {
+            end_x(*tile) > px(usable.x + usable.width - area.bounds.x)
+                || end_y(*tile) > px(usable.y + usable.height - area.bounds.y)
+        }) {
+            let content =
+                plan.iter()
+                    .map(|(_, rect)| *rect)
+                    .fold((0, 0), |(width, height), rect| {
+                        (width.max(end_x(rect) - left), height.max(end_y(rect) - top))
+                    });
+            grow_stage_display(display, area, (point(content.0), point(content.1)), growth)?
+        } else {
+            area
+        };
         let changed = (px(area.bounds.width) as u32, px(area.bounds.height) as u32)
             != (info.width, info.height);
         let usable = area.work_area();
@@ -133,6 +145,17 @@ impl Placement {
                 thread::sleep(WINDOW_POLL);
             }
         }
+        if changed || !moved.is_empty() {
+            let display_id = display.id();
+            tracing::debug!(
+                display_id,
+                tiles = self.plan.len(),
+                moved = moved.len(),
+                changed,
+                elapsed_ms = started.elapsed().as_millis(),
+                "arranged application stage windows"
+            );
+        }
         Ok(changed || !moved.is_empty())
     }
 }
@@ -153,6 +176,23 @@ fn union(a: Rect, b: Rect) -> Rect {
         y,
         width: (end_x(a).max(end_x(b)) - x) as u32,
         height: (end_y(a).max(end_y(b)) - y) as u32,
+    }
+}
+
+fn fit_shelves(
+    current: Rect,
+    limit: Rect,
+    sizes: Vec<(u64, u32, u32)>,
+    anchored: &[Rect],
+) -> Vec<(u64, Rect)> {
+    let plan = shelves(current, sizes.clone(), anchored);
+    // Keep the current mode when another row fits. A virtual display mode change also
+    // invalidates the capture geometry and can move windows that were already placed.
+    // A mode change can shift the native popup along with its stage.
+    if plan.len() == sizes.len() || current == limit || !anchored.is_empty() {
+        plan
+    } else {
+        shelves(limit, sizes, anchored)
     }
 }
 
@@ -269,5 +309,55 @@ mod tests {
         let tiles = shelves(bounds, vec![(1, 220, 160), (2, 220, 160)], &[anchor]);
         assert_eq!(tiles[0].1.y, 204);
         assert_eq!(tiles[1].1.x, 224);
+    }
+
+    #[test]
+    fn shelves_use_another_row_before_growing_the_stage() {
+        let current = Rect {
+            x: 0,
+            y: 30,
+            width: 1280,
+            height: 770,
+        };
+        let limit = Rect {
+            width: 1536,
+            ..current
+        };
+        let sizes: Vec<_> = (1..=6).map(|id| (id, 370, 258)).collect();
+        let plan = fit_shelves(current, limit, sizes.clone(), &[]);
+        assert_eq!(plan.len(), 6);
+        assert_eq!(plan[3].1.y, 292);
+        assert!(plan.iter().all(|(_, tile)| end_x(*tile) <= 1280));
+
+        let short = Rect {
+            height: 300,
+            ..current
+        };
+        let plan = fit_shelves(short, limit, sizes, &[]);
+        assert_eq!(plan.len(), 6);
+        assert!(plan.iter().any(|(_, tile)| end_x(*tile) > 1280));
+    }
+
+    #[test]
+    fn a_popup_keeps_its_stage_mode_when_other_windows_overflow() {
+        let current = Rect {
+            x: 0,
+            y: 30,
+            width: 1280,
+            height: 770,
+        };
+        let limit = Rect {
+            width: 1562,
+            ..current
+        };
+        let anchor = Rect {
+            width: 440,
+            height: 300,
+            ..current
+        };
+        let sizes = (1..=5).map(|id| (id, 370, 262)).collect();
+        let plan = fit_shelves(current, limit, sizes, &[anchor]);
+        assert_eq!(plan.len(), 4);
+        assert!(plan.iter().all(|(_, tile)| end_x(*tile) <= 1280));
     }
 }
