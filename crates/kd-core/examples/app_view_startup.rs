@@ -8,7 +8,8 @@ fn main() {
 #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    macos::run().await
+    // Sessions spawn local tasks, as they do in the apps.
+    tokio::task::LocalSet::new().run_until(macos::run()).await
 }
 
 #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
