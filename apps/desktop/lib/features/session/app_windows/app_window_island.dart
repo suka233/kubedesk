@@ -72,7 +72,7 @@ const double kAppIslandMenuWidth = 244;
 const double _otherWindowsMaxHeight = 320;
 
 /// How wide the title of an entry of that list may be: the width of the menu less the
-/// padding of the menu and of an entry (and a margin); and what the word "Current" after it
+/// padding of the menu and of an entry (and a margin); and what the words "In front" after it
 /// takes.
 const double _otherWindowLabelWidth = kAppIslandMenuWidth - 12 - 20 - 8;
 const double _otherWindowTagWidth = 52;
@@ -80,6 +80,18 @@ const double _otherWindowTagWidth = 52;
 const double _buttonSize = 28;
 const double _iconSize = 16;
 const double _dotSize = 7;
+
+/// Whether the window has a picture to show yet, for what the capsule says.
+enum AppIslandPicture {
+  /// The picture comes in; [AppWindowIsland.presence] says at which rate.
+  ready,
+
+  /// The first picture of the window has not come yet.
+  waiting,
+
+  /// The picture of the window failed, and has not come back.
+  failed,
+}
 
 /// What the keyboard can ask of an [AppWindowIsland] from outside.
 class AppWindowIslandController {
@@ -131,6 +143,7 @@ class AppWindowIsland extends StatefulWidget {
     required this.onToggleMaximize,
     required this.onClose,
     this.framesPerSecond,
+    this.picture = AppIslandPicture.ready,
     this.sizing = false,
     this.paused = false,
     this.maximized = false,
@@ -166,6 +179,10 @@ class AppWindowIsland extends StatefulWidget {
   /// connection. (The capsule says the rate [presence] is capped at.) Nothing is told where
   /// it is null, or not a number.
   final double? framesPerSecond;
+
+  /// Whether the window has a picture. Until it has, the capsule says so and not at what rate
+  /// the picture comes in, which is of no use to anybody yet.
+  final AppIslandPicture picture;
 
   /// The window's picture is not of the size of the window: the user has just changed the
   /// size and the picture is the old one stretched, until the other computer has laid the
@@ -689,6 +706,14 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
     const t = KdTokens.dark;
     if (widget.paused) {
       return _Status(_Mark.ring, t.textTertiary, t.textSecondary, l.appWindowPaused);
+    }
+    switch (widget.picture) {
+      case AppIslandPicture.waiting:
+        return _Status(_Mark.spinner, t.accent, t.textPrimary, l.appIslandStatusWaiting);
+      case AppIslandPicture.failed:
+        return _Status(_Mark.ring, t.danger, t.textPrimary, l.appIslandStatusNoPicture);
+      case AppIslandPicture.ready:
+        break;
     }
     if (widget.sizing) {
       return _Status(_Mark.spinner, t.accent, t.textPrimary, l.appViewResizing);

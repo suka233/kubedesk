@@ -1,7 +1,7 @@
 {
   "appWindowFrontmost": {
-    "en": "Current",
-    "zh": "当前",
+    "en": "In front",
+    "zh": "最前面",
     "desc": "Small label next to the title of the window of a remote app that is in front on the other computer, in the list of windows to open and in the menu of the capsule"
   },
   "appWindowUntitled": {
@@ -30,15 +30,10 @@
     "zh": "在对方电脑上新建，不动对方已有的窗口。",
     "desc": "Second line of the entry that opens a new window: it says that the windows the app already has on the other computer are not moved"
   },
-  "windowPickerExistingAfterNew": {
-    "en": "Or choose existing windows (any number)",
-    "zh": "或选择已有的窗口（可多选）",
-    "desc": "Heading above the windows the app already has, in the dialog where the first entry opens a new window instead. Choosing one of them takes the choice off the new window"
-  },
   "windowPickerExisting": {
     "en": "Windows on the other computer (any number)",
     "zh": "对方电脑上的窗口（可多选）",
-    "desc": "Heading above the windows the app already has, in the dialog where the app cannot open a new window"
+    "desc": "Heading above the windows the app already has, in the dialog that asks which windows of a remote app to open. Choosing a new window instead takes the choice off all of them"
   },
   "windowPickerRemember": {
     "en": "Remember my choice",
@@ -91,5 +86,46 @@
     "zh": "其他窗口（{count}）",
     "desc": "Menu entry of the capsule that opens a list of the windows the app has on the other computer and that are not open here. {count} is how many",
     "placeholders": {"count": "int"}
+  },
+  "appWindowOpenFailed": {
+    "en": "Could not open the window: {reason}",
+    "zh": "没能打开窗口：{reason}",
+    "desc": "Short note at the bottom of a remote app's window when asking for one more window of the app (from the menu of the capsule) did not work. {reason} says why",
+    "placeholders": {"reason": "String"}
+  },
+  "appWindowOpeningMore": {
+    "en": "Opening the window…",
+    "zh": "正在打开窗口…",
+    "desc": "Short note at the bottom of a remote app's window while the other computer is asked for one more window of the app and has not answered yet"
+  },
+  "appWindowFailNotFound": {
+    "en": "This window could not be found",
+    "zh": "找不到这个窗口",
+    "desc": "Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer no longer has the window's stream"
+  },
+  "appWindowFailCapture": {
+    "en": "The other computer cannot capture this window",
+    "zh": "对方电脑无法采集这个窗口的画面",
+    "desc": "Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer could not capture the window"
+  },
+  "appWindowFailEncode": {
+    "en": "The other computer cannot encode this window",
+    "zh": "对方电脑无法编码这个窗口的画面",
+    "desc": "Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer could not encode the window's picture"
+  },
+  "appWindowFailDecode": {
+    "en": "The picture of this window cannot be decoded here",
+    "zh": "这个窗口的画面无法解码",
+    "desc": "Reason shown in the place of the picture of a remote app's window whose picture failed: this computer could not decode it"
+  },
+  "appWindowFailTexture": {
+    "en": "The picture of this window cannot be shown",
+    "zh": "这个窗口的画面无法显示",
+    "desc": "Reason shown in the place of the picture of a remote app's window whose picture failed: this computer has no texture to draw it on"
+  },
+  "appWindowFailUnavailable": {
+    "en": "The picture of this window is not available right now",
+    "zh": "这个窗口的画面暂时不可用",
+    "desc": "Reason shown in the place of the picture of a remote app's window whose picture failed, for a failure that has no words of its own"
   }
 }

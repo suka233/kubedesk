@@ -791,7 +791,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appFilesDropFailed => '无法粘贴拖入的文件。';
 
   @override
-  String get appWindowFrontmost => '当前';
+  String get appWindowFrontmost => '最前面';
 
   @override
   String get appWindowUntitled => '未命名窗口';
@@ -809,9 +809,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get windowPickerNewWindowHint => '在对方电脑上新建，不动对方已有的窗口。';
-
-  @override
-  String get windowPickerExistingAfterNew => '或选择已有的窗口（可多选）';
 
   @override
   String get windowPickerExisting => '对方电脑上的窗口（可多选）';
@@ -851,6 +848,32 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String appWindowOpenFailed(String reason) {
+    return '没能打开窗口：$reason';
+  }
+
+  @override
+  String get appWindowOpeningMore => '正在打开窗口…';
+
+  @override
+  String get appWindowFailNotFound => '找不到这个窗口';
+
+  @override
+  String get appWindowFailCapture => '对方电脑无法采集这个窗口的画面';
+
+  @override
+  String get appWindowFailEncode => '对方电脑无法编码这个窗口的画面';
+
+  @override
+  String get appWindowFailDecode => '这个窗口的画面无法解码';
+
+  @override
+  String get appWindowFailTexture => '这个窗口的画面无法显示';
+
+  @override
+  String get appWindowFailUnavailable => '这个窗口的画面暂时不可用';
+
+  @override
   String get appIslandLabel => '窗口控制';
 
   @override
@@ -867,6 +890,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String appIslandStatusHidden(int fps) {
     return '$fps 帧 · 隐藏';
   }
+
+  @override
+  String get appIslandStatusWaiting => '等待画面';
+
+  @override
+  String get appIslandStatusNoPicture => '没有画面';
 
   @override
   String get appIslandMore => '更多';
@@ -5338,7 +5367,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get appViewOpeningHint => '对方电脑正在把应用的窗口搬到单独的屏幕上，可能要几秒。';
+  String get appViewOpeningHint => '对方电脑正在准备应用的窗口，可能要几秒。';
 
   @override
   String get appViewOpeningToolbarHint => '打开后，把鼠标停在窗口顶部中间，或按 Ctrl+Alt+Shift+T，可以呼出它的控制按钮和菜单。';
@@ -5473,7 +5502,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get appViewEndedBody => '应用的窗口已经回到对方电脑的屏幕上。';
+  String get appViewEndedBody => '带过来的窗口已经回到对方电脑上原来的位置。';
 
   @override
   String get appViewEndedDisconnected => '连接已断开，远程应用也随之结束';

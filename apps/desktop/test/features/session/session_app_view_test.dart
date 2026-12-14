@@ -444,6 +444,91 @@ void main() {
     }
   });
 
+  group('asking which windows to open, from the display menu', () {
+    const pickerOpen = ValueKey('window-picker-open');
+
+    Future<void> chooseChrome(WidgetTester tester) async {
+      await _openDisplayMenu(tester);
+      await tester.tap(find.byKey(_entry));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('app-picker-row-2')));
+      await tester.pumpAndSettle();
+    }
+
+    appTest('an app with several windows asks, with the window in front chosen', (tester) async {
+      final s = _ChoiceMac();
+      final (_, controls) = await _pumpMain(tester, session: s);
+      await chooseChrome(tester);
+      expect(find.text('Choose windows to open'), findsOneWidget);
+      expect(find.byKey(pickerOpen), findsOneWidget);
+      expect(controls.appViewWindows, isEmpty, reason: 'nothing opens before it is answered');
+      Checkbox box(String row) => tester.widget<Checkbox>(
+        find.descendant(of: find.byKey(ValueKey(row)), matching: find.byType(Checkbox)),
+      );
+      expect(box('window-picker-new').value, isFalse);
+      expect(box('window-picker-row-41').value, isTrue);
+      expect(box('window-picker-row-42').value, isFalse);
+
+      await tester.tap(find.byKey(const ValueKey('window-picker-row-42')));
+      await tester.tap(find.byKey(pickerOpen));
+      await tester.pumpAndSettle();
+      expect(controls.appViewWindows.single.$2, 'Google Chrome · Remote');
+      await _openWindow(tester, s, controls);
+      expect(s.selections.single.windowIds, [41, 42]);
+      expect(s.selections.single.newWindow, isFalse);
+    });
+
+    appTest('a new window can be asked for instead, and the choice is remembered if asked', (
+      tester,
+    ) async {
+      final s = _ChoiceMac();
+      final memory = AppViewMemory.instance = AppViewMemory();
+      final (_, controls) = await _pumpMain(tester, session: s);
+      await chooseChrome(tester);
+      await tester.tap(find.byKey(const ValueKey('window-picker-new')));
+      await tester.tap(find.byKey(const ValueKey('window-picker-remember')));
+      await tester.tap(find.byKey(pickerOpen));
+      await tester.pumpAndSettle();
+      await _openWindow(tester, s, controls);
+      expect(s.selections.single.newWindow, isTrue);
+      expect(memory.openChoice(s.peerId, _browser.identifier!), RememberedAppOpen.newWindow);
+    });
+
+    appTest('what was remembered is not asked again', (tester) async {
+      final s = _ChoiceMac();
+      AppViewMemory.instance = AppViewMemory()
+        ..rememberOpenChoice(s.peerId, _browser.identifier!, RememberedAppOpen.frontmost);
+      final (_, controls) = await _pumpMain(tester, session: s);
+      await chooseChrome(tester);
+      expect(find.byKey(pickerOpen), findsNothing);
+      expect(controls.appViewWindows.single.$2, 'Google Chrome · Remote');
+    });
+
+    appTest('giving up at the question opens nothing', (tester) async {
+      final s = _ChoiceMac();
+      final (_, controls) = await _pumpMain(tester, session: s);
+      await chooseChrome(tester);
+      await tester.tap(find.byKey(const ValueKey('window-picker-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(pickerOpen), findsNothing);
+      expect(controls.appViewWindows, isEmpty);
+      expect(s.selections, isEmpty);
+      expect(s.started, isEmpty);
+    });
+
+    appTest('an app with one window is not asked about', (tester) async {
+      final s = _ChoiceMac()
+        ..catalog = const AppViewWindowCatalog(
+          canOpenNewWindow: true,
+          windows: [AppViewWindowChoice(windowId: 41, title: 'Only window', frontmost: true)],
+        );
+      final (_, controls) = await _pumpMain(tester, session: s);
+      await chooseChrome(tester);
+      expect(find.byKey(pickerOpen), findsNothing);
+      expect(controls.appViewWindows.single.$2, 'Google Chrome · Remote');
+    });
+  });
+
   group('the entry in the display menu', () {
     appTest('is there next to matching the window, and says what it does', (tester) async {
       await _pumpMain(tester);

@@ -69,17 +69,35 @@ bool _checked(WidgetTester tester, Key row) {
 
 void main() {
   group('what is chosen to begin with', () {
-    testWidgets('the new window, where the app can open one', (tester) async {
-      final opened = await _show(tester, windows: plainWindows(['A', 'B', 'C']));
+    testWidgets('the window in front, with the new window there but not chosen', (tester) async {
+      final opened = await _show(tester, windows: plainWindows(['A', 'B', 'C'], front: 1));
+      expect(find.byKey(_new), findsOneWidget);
+      expect(_checked(tester, _new), isFalse);
+      expect(_checked(tester, _row(10)), isFalse);
+      expect(_checked(tester, _row(11)), isTrue);
+      expect(_checked(tester, _row(12)), isFalse);
+      await tester.tap(find.byKey(_open));
+      await tester.pumpAndSettle();
+      expect(opened.choice!.newWindow, isFalse);
+      expect(opened.choice!.windowIds, [11]);
+      expect(opened.choice!.remember, isFalse);
+    });
+
+    testWidgets('the new window is the first row, above the windows', (tester) async {
+      await _show(tester, windows: plainWindows(['A', 'B']));
+      expect(
+        tester.getRect(find.byKey(_new)).bottom,
+        lessThanOrEqualTo(tester.getRect(find.byKey(_row(10))).top),
+      );
+    });
+
+    testWidgets('the new window alone, where the app has no window', (tester) async {
+      final opened = await _show(tester, windows: const []);
       expect(_checked(tester, _new), isTrue);
-      for (final id in [10, 11, 12]) {
-        expect(_checked(tester, _row(id)), isFalse);
-      }
       await tester.tap(find.byKey(_open));
       await tester.pumpAndSettle();
       expect(opened.choice!.newWindow, isTrue);
       expect(opened.choice!.windowIds, isEmpty);
-      expect(opened.choice!.remember, isFalse);
     });
 
     testWidgets('the window in front, where it cannot', (tester) async {
@@ -115,16 +133,12 @@ void main() {
   });
 
   group('choosing', () {
-    testWidgets('windows are added to each other; the new window gives way to them', (
-      tester,
-    ) async {
+    testWidgets('windows are added to each other', (tester) async {
       final opened = await _show(tester, windows: plainWindows(['A', 'B', 'C']));
       await tester.tap(find.byKey(_row(12)));
       await tester.pump();
-      expect(_checked(tester, _new), isFalse, reason: 'a window takes the choice off the new one');
-      await tester.tap(find.byKey(_row(10)));
-      await tester.pump();
-      expect(_checked(tester, _row(10)), isTrue);
+      expect(_checked(tester, _new), isFalse);
+      expect(_checked(tester, _row(10)), isTrue, reason: 'the one in front stays chosen');
       expect(_checked(tester, _row(12)), isTrue);
       await tester.tap(find.byKey(_open));
       await tester.pumpAndSettle();
@@ -166,6 +180,7 @@ void main() {
       tester,
     ) async {
       var opened = await _show(tester, windows: plainWindows(['A']));
+      await tester.tap(find.byKey(_new));
       await tester.tap(find.byKey(_remember));
       await tester.pump();
       await tester.tap(find.byKey(_open));
@@ -174,7 +189,6 @@ void main() {
       expect(opened.choice!.remember, isTrue);
 
       opened = await _show(tester, windows: plainWindows(['A']));
-      await tester.tap(find.byKey(_row(10)));
       await tester.tap(find.byKey(_remember));
       await tester.pump();
       await tester.tap(find.byKey(_open));
@@ -201,48 +215,61 @@ void main() {
   group('the keyboard', () {
     testWidgets('Down and Space choose windows, Enter opens', (tester) async {
       final opened = await _show(tester, windows: plainWindows(['A', 'B', 'C']));
-      // The cursor is on the new window; Down goes to the first window and Space chooses
-      // it, which takes the choice off the new window.
+      // The cursor is on the window in front, which is chosen; two Downs and Space add the
+      // last window to it.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.pump();
       expect(_checked(tester, _new), isFalse);
       expect(_checked(tester, _row(10)), isTrue);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.sendKeyEvent(LogicalKeyboardKey.space);
-      await tester.pump();
       expect(_checked(tester, _row(12)), isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(opened.choice!.windowIds, [10, 12]);
     });
 
-    testWidgets('Up from the top goes round to the last window', (tester) async {
+    testWidgets('Up from the new window goes round to the last window', (tester) async {
       final opened = await _show(tester, windows: plainWindows(['A', 'B', 'C']));
+      // Up once reaches the new window, and again the last window.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(opened.choice!.windowIds, [12]);
+      expect(opened.choice!.windowIds, [10, 12]);
     });
 
-    testWidgets('the cursor begins on the window in front when there is no new window', (
-      tester,
-    ) async {
-      final opened = await _show(
-        tester,
-        windows: plainWindows(['A', 'B', 'C'], front: 1),
-        canOpenNewWindow: false,
-      );
-      // Space on the window the cursor is on unchooses the one in front; Down then Space
-      // chooses the one after it.
+    testWidgets('Space on the new window chooses it and takes the windows off', (tester) async {
+      final opened = await _show(tester, windows: plainWindows(['A', 'B', 'C']));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(_checked(tester, _new), isTrue);
+      expect(_checked(tester, _row(10)), isFalse);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(opened.choice!.windowIds, [12]);
+      expect(opened.choice!.newWindow, isTrue);
+    });
+
+    testWidgets('the cursor begins on the window in front, with or without a new window', (
+      tester,
+    ) async {
+      for (final withNew in [true, false]) {
+        final opened = await _show(
+          tester,
+          windows: plainWindows(['A', 'B', 'C'], front: 1),
+          canOpenNewWindow: withNew,
+        );
+        // Space on the window the cursor is on unchooses the one in front; Down then Space
+        // chooses the one after it.
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(opened.choice!.windowIds, [12], reason: 'with a new window: $withNew');
+      }
     });
 
     testWidgets('Esc cancels', (tester) async {
@@ -257,24 +284,24 @@ void main() {
       tester,
     ) async {
       final opened = await _show(tester, windows: plainWindows(['A', 'B', 'C']));
-      await tester.tap(find.byKey(_row(10)));
+      await tester.tap(find.byKey(_row(11)));
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(opened.choice!.windowIds, [10, 11]);
+      expect(opened.choice!.windowIds, [10, 11, 12]);
     });
   });
 
   group('what is shown', () {
-    testWidgets('titles, "Current" on the window in front, and "Untitled window"', (tester) async {
+    testWidgets('titles, "In front" on the window in front, and "Untitled window"', (tester) async {
       await _show(tester, windows: plainWindows(['Meeting notes', '', '   '], front: 0));
       expect(find.text('Meeting notes'), findsOneWidget);
       expect(find.text('Untitled window'), findsNWidgets(2));
       expect(find.byKey(const ValueKey('window-frontmost')), findsOneWidget);
       expect(
-        find.descendant(of: find.byKey(_row(10)), matching: find.text('Current')),
+        find.descendant(of: find.byKey(_row(10)), matching: find.text('In front')),
         findsOneWidget,
       );
       expect(find.text('Open a new window'), findsOneWidget);
@@ -291,7 +318,7 @@ void main() {
       expect(find.text('新开一个窗口'), findsOneWidget);
       expect(find.text('在对方电脑上新建，不动对方已有的窗口。'), findsOneWidget);
       expect(find.text('未命名窗口'), findsOneWidget);
-      expect(find.text('当前'), findsOneWidget);
+      expect(find.text('最前面'), findsOneWidget);
       expect(find.text('记住我的选择'), findsOneWidget);
       expect(find.text('打开'), findsOneWidget);
       expect(find.text('取消'), findsOneWidget);
@@ -349,17 +376,16 @@ void main() {
       final opened = await _show(tester, windows: const []);
       expect(find.byKey(_new), findsOneWidget);
       expect(find.text('Windows on the other computer (any number)'), findsNothing);
-      expect(find.text('Or choose existing windows (any number)'), findsNothing);
       await tester.tap(find.byKey(_open));
       await tester.pumpAndSettle();
       expect(opened.choice!.newWindow, isTrue);
     });
 
-    testWidgets('the heading over the windows tells that they are the other way', (
+    testWidgets('the same heading is over the windows, with a new window and without', (
       tester,
     ) async {
       await _show(tester, windows: plainWindows(['A']));
-      expect(find.text('Or choose existing windows (any number)'), findsOneWidget);
+      expect(find.text('Windows on the other computer (any number)'), findsOneWidget);
       Navigator.of(tester.element(find.byType(Dialog))).pop();
       await tester.pumpAndSettle();
       await _show(tester, windows: plainWindows(['A']), canOpenNewWindow: false);
@@ -380,6 +406,8 @@ void main() {
         greaterThan(tester.getRect(list).bottom),
         reason: 'the last window is below what the list shows',
       );
+      // The cursor is on the window in front, under the new window: Up twice goes round.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -390,7 +418,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(opened.choice!.windowIds, [49]);
+      expect(opened.choice!.windowIds, [10, 49]);
     });
 
     for (final locale in [const Locale('en'), const Locale('zh')]) {

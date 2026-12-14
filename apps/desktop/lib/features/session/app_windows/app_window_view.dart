@@ -17,6 +17,7 @@ import '../app_shell/app_shortcut_button.dart';
 import '../app_shell/app_target.dart';
 import '../app_shell/remote_app_shell.dart';
 import '../app_view_cards.dart';
+import '../app_view_text.dart';
 import '../native_cursor.dart';
 import '../session_app_view.dart';
 import '../session_assist.dart';
@@ -26,9 +27,12 @@ import '../session_state_overlay.dart';
 import '../session_streams.dart';
 import '../session_view_state.dart';
 import 'app_file_target.dart';
+import 'app_window_first_picture.dart';
 import 'app_window_geometry.dart';
 import 'app_window_island.dart';
 import 'app_window_keys.dart';
+import 'app_window_note.dart';
+import 'app_window_opening_cover.dart';
 import 'app_window_picture.dart';
 import 'app_window_picture_wait.dart';
 import 'app_window_plate.dart';
@@ -117,6 +121,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   late final _AppWindowControls _controls;
   final AppWindowIslandController _island = AppWindowIslandController();
   final AppWindowPictureWait _pictureWait = AppWindowPictureWait();
+  late final AppWindowFirstPicture _first;
   final FocusNode _focus = FocusNode(debugLabel: 'remote app window');
   final GlobalKey _surface = GlobalKey();
   final NativeCursorSync _cursor = NativeCursorSync();
@@ -130,6 +135,11 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
 
   /// Where the island sits where there is nowhere to remember it.
   AppIslandDock _dockHere = AppIslandDock.center;
+
+  // What the window says of asking for one more window of the app.
+  AppWindowNoteContent? _note;
+  Timer? _noteTimer;
+  int _asking = 0;
 
   SessionAppWindows get _windows => widget.windows;
   AppLocalWindow get _window => widget.window;
@@ -158,6 +168,9 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _windows.addListener(_rebuild);
     _pictureWait.addListener(_rebuild);
     _watchPicture();
+    _first = AppWindowFirstPicture(session: _session, stats: _live.stats)
+      ..follow(_stream)
+      ..addListener(_rebuild);
     _live.stats.addListener(_onStats);
     _app.addListener(_onAppChanged);
     AppViewMemory.instance?.addListener(_rebuild);
@@ -186,6 +199,10 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _pictureWait
       ..removeListener(_rebuild)
       ..dispose();
+    _first
+      ..removeListener(_rebuild)
+      ..dispose();
+    _noteTimer?.cancel();
     _app.removeListener(_onAppChanged);
     AppViewMemory.instance?.removeListener(_rebuild);
     _inputBlock
@@ -231,6 +248,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
       _focus.requestFocus();
     }
     _watchPicture();
+    _first.follow(_stream);
     _syncLive();
     _introduceIsland();
     _rebuild();
@@ -580,12 +598,71 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     }
   }
 
+  /// More windows of the app, from the menu of the island: the other computer brings them,
+  /// and each comes up as a window of its own. A request that takes a moment says it is under
+  /// way, and one that did not work says why, here where the person asked.
+  Future<void> _askForWindow(Future<void> Function() ask) async {
+    _asking++;
+    if (_note == null) {
+      _noteTimer?.cancel();
+      _noteTimer = Timer(kAppWindowNoteDelay, () => _setNote(const AppWindowNoteContent.busy()));
+    }
+    String? failure;
+    var failed = false;
+    try {
+      await ask();
+    } on Object catch (error) {
+      failed = true;
+      failure = error is KdError ? error.code : null;
+    }
+    _asking--;
+    if (!mounted) return;
+    _noteTimer?.cancel();
+    if (!failed) {
+      if (_asking == 0) _setNote(null);
+      return;
+    }
+    final l = context.l10n;
+    _setNote(AppWindowNoteContent.failed(l.appWindowOpenFailed(appViewReasonText(l, failure))));
+    _noteTimer = Timer(kAppWindowNoteTime, () => _setNote(null));
+  }
+
+  void _setNote(AppWindowNoteContent? note) {
+    if (mounted) setState(() => _note = note);
+  }
+
   /// Where the left-docked island begins: past the plate over the sharing badge, or past
   /// where the badge would be if the window has no plate.
   double _clearLeft(AppWindowPlateLayout? plate) {
     if (plate != null) return plate.plate.right + 8;
     final k = _window.info.pixelsPerPoint / _ratio;
     return (kAppBadgeExtent.right + kAppBadgeMargin) * k + 8;
+  }
+
+  /// The window has no picture yet, and there is none to wait for where it is paused.
+  bool get _awaitingPicture => !_first.shown && !_window.paused;
+
+  void _refreshPicture() {
+    _first.retry();
+    _windows.refreshPicture(_window);
+  }
+
+  /// What stands over the window until its first picture has come (or says why it did not).
+  Widget _openingCover(BuildContext context) {
+    final l = context.l10n;
+    final failure = _first.failure;
+    final name = _app.appName ?? _window.info.title;
+    final title = _window.info.title.trim();
+    return Positioned.fill(
+      child: AppWindowOpeningCover(
+        appName: name,
+        appIcon: _window.icon ?? _app.launch?.icon,
+        windowTitle: title.toLowerCase() == name.trim().toLowerCase() ? null : title,
+        pictureShown: !_awaitingPicture,
+        failure: failure == null ? null : appWindowFailureText(l, failure),
+        onRetry: _refreshPicture,
+      ),
+    );
   }
 
   Widget _islandOf(BuildContext context, AppWindowPlateLayout? plate, Offset stretch) {
@@ -604,6 +681,11 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
         controller: _island,
         presence: _window.presence,
         framesPerSecond: _window.framesPerSecond,
+        picture: _first.failure != null
+            ? AppIslandPicture.failed
+            : _awaitingPicture
+            ? AppIslandPicture.waiting
+            : AppIslandPicture.ready,
         // The size is being changed, or the picture is not of the window's size: stretched to
         // it (the view is larger or smaller than the picture), or the old one, until the new
         // one comes.
@@ -623,13 +705,17 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
         fullscreen: fullscreen,
         quality: _session.quality,
         extraMenuItems: [?shortcuts],
+        otherWindows: _app.otherWindows,
+        canOpenNewWindow: _app.canOpenNewWindow,
+        onOpenWindow: (windowId) => unawaited(_askForWindow(() => _app.openWindow(windowId))),
+        onOpenNewWindow: () => unawaited(_askForWindow(_app.openNewWindow)),
         onDragStart: () => _windows.startNativeDrag(_window),
         onMinimize: () => unawaited(_windows.minimize(_window)),
         onToggleMaximize: () => _windows.toggleMaximized(_window),
         onClose: () => unawaited(_windows.closeLocal(_window)),
         onQuit: () => unawaited(_windows.quitApplication()),
         onCloseAll: _windows.windows.length > 1 ? _closeAll : null,
-        onRefresh: () => _windows.refreshPicture(_window),
+        onRefresh: _refreshPicture,
         onFullDesktop: () => unawaited(_app.showFullDesktop(_controls)),
         onToggleFullscreen: () => unawaited(_controls.setFullscreen(!fullscreen)),
         onKeyMappingChanged: (on) => unawaited(_app.setKeyMapping(on)),
@@ -723,6 +809,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                       region: windowRegionInPicture(info),
                       pixelRatio: _ratio,
                     ),
+                  _openingCover(context),
                   if (!_connected)
                     Positioned.fill(
                       child: SessionStateOverlay(
@@ -759,6 +846,23 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                         ),
                       ),
                     ),
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    bottom: 16,
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: AnimatedSwitcher(
+                        duration: KdTokens.fast,
+                        child: _note == null
+                            ? const SizedBox.shrink(key: ValueKey('app-window-no-note'))
+                            : AppWindowNote(
+                                key: ValueKey('app-window-note-${_note!.busy}'),
+                                content: _note!,
+                              ),
+                      ),
+                    ),
+                  ),
                 ],
               );
             },

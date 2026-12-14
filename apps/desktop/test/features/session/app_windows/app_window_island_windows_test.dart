@@ -127,12 +127,12 @@ void main() {
       expect(find.text('Untitled window'), findsOneWidget);
       expect(find.text('Shopping list'), findsOneWidget);
       expect(
-        find.descendant(of: find.byKey(_entry(21)), matching: find.text('Current')),
+        find.descendant(of: find.byKey(_entry(21)), matching: find.text('In front')),
         findsOneWidget,
         reason: 'the window in front is told',
       );
       expect(
-        find.descendant(of: find.byKey(_entry(23)), matching: find.text('Current')),
+        find.descendant(of: find.byKey(_entry(23)), matching: find.text('In front')),
         findsNothing,
       );
 
@@ -195,7 +195,7 @@ void main() {
       expect(find.text('新开一个窗口'), findsOneWidget);
       await _choose(tester, _others);
       expect(find.text('未命名窗口'), findsOneWidget);
-      expect(find.text('当前'), findsOneWidget);
+      expect(find.text('最前面'), findsOneWidget);
     });
 
     testWidgets('many windows scroll in the submenu, with long titles cut short', (

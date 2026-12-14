@@ -1578,7 +1578,7 @@ abstract class AppLocalizations {
   /// Small label next to the title of the window of a remote app that is in front on the other computer, in the list of windows to open and in the menu of the capsule
   ///
   /// In en, this message translates to:
-  /// **'Current'**
+  /// **'In front'**
   String get appWindowFrontmost;
 
   /// Stands in the place of the title of a window of a remote app that has none
@@ -1611,13 +1611,7 @@ abstract class AppLocalizations {
   /// **'Created on the other computer. The windows it already has stay where they are.'**
   String get windowPickerNewWindowHint;
 
-  /// Heading above the windows the app already has, in the dialog where the first entry opens a new window instead. Choosing one of them takes the choice off the new window
-  ///
-  /// In en, this message translates to:
-  /// **'Or choose existing windows (any number)'**
-  String get windowPickerExistingAfterNew;
-
-  /// Heading above the windows the app already has, in the dialog where the app cannot open a new window
+  /// Heading above the windows the app already has, in the dialog that asks which windows of a remote app to open. Choosing a new window instead takes the choice off all of them
   ///
   /// In en, this message translates to:
   /// **'Windows on the other computer (any number)'**
@@ -1683,6 +1677,54 @@ abstract class AppLocalizations {
   /// **'Other windows ({count})'**
   String appIslandOtherWindows(int count);
 
+  /// Short note at the bottom of a remote app's window when asking for one more window of the app (from the menu of the capsule) did not work. {reason} says why
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the window: {reason}'**
+  String appWindowOpenFailed(String reason);
+
+  /// Short note at the bottom of a remote app's window while the other computer is asked for one more window of the app and has not answered yet
+  ///
+  /// In en, this message translates to:
+  /// **'Opening the window…'**
+  String get appWindowOpeningMore;
+
+  /// Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer no longer has the window's stream
+  ///
+  /// In en, this message translates to:
+  /// **'This window could not be found'**
+  String get appWindowFailNotFound;
+
+  /// Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer could not capture the window
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer cannot capture this window'**
+  String get appWindowFailCapture;
+
+  /// Reason shown in the place of the picture of a remote app's window whose picture failed: the other computer could not encode the window's picture
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer cannot encode this window'**
+  String get appWindowFailEncode;
+
+  /// Reason shown in the place of the picture of a remote app's window whose picture failed: this computer could not decode it
+  ///
+  /// In en, this message translates to:
+  /// **'The picture of this window cannot be decoded here'**
+  String get appWindowFailDecode;
+
+  /// Reason shown in the place of the picture of a remote app's window whose picture failed: this computer has no texture to draw it on
+  ///
+  /// In en, this message translates to:
+  /// **'The picture of this window cannot be shown'**
+  String get appWindowFailTexture;
+
+  /// Reason shown in the place of the picture of a remote app's window whose picture failed, for a failure that has no words of its own
+  ///
+  /// In en, this message translates to:
+  /// **'The picture of this window is not available right now'**
+  String get appWindowFailUnavailable;
+
   /// Accessible name of the small black capsule at the top of a remote app's window: it says how the picture is coming in, and holds the buttons to minimize, maximize, close the window and open its menu
   ///
   /// In en, this message translates to:
@@ -1706,6 +1748,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{fps} fps · Hidden'**
   String appIslandStatusHidden(int fps);
+
+  /// Status in the capsule of a remote app's window that has not had its first picture yet: it says so instead of the rate the pictures come in at
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for picture'**
+  String get appIslandStatusWaiting;
+
+  /// Status in the capsule of a remote app's window whose picture failed on the way and has not come back
+  ///
+  /// In en, this message translates to:
+  /// **'No picture'**
+  String get appIslandStatusNoPicture;
 
   /// Name of the button of the capsule that opens its menu
   ///
@@ -9582,7 +9636,7 @@ abstract class AppLocalizations {
   /// No description provided for @appViewOpeningHint.
   ///
   /// In en, this message translates to:
-  /// **'The other computer moves the app\'s windows onto a screen of its own. This can take a few seconds.'**
+  /// **'The other computer is getting the app\'s windows ready. This can take a few seconds.'**
   String get appViewOpeningHint;
 
   /// Second line of the card shown while a remote app opens: where the controls of its windows are (the small island at the top of a window, or the toolbar where the app is in the session's window), as they are tucked away by default
@@ -9792,7 +9846,7 @@ abstract class AppLocalizations {
   /// No description provided for @appViewEndedBody.
   ///
   /// In en, this message translates to:
-  /// **'The app\'s windows were put back on the other computer\'s screen.'**
+  /// **'The windows that were brought over are back where they were on the other computer.'**
   String get appViewEndedBody;
 
   /// No description provided for @appViewEndedDisconnected.

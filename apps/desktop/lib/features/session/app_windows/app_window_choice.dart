@@ -48,8 +48,8 @@ class RemoteAppOpenChoice {
 
 /// Shows the window picker. Returns null when cancelled.
 ///
-/// With [canOpenNewWindow] the first entry opens a new window, and it is the one that is
-/// chosen to begin with; without it the window that is in front is.
+/// The window that is in front is chosen to begin with. With [canOpenNewWindow] the first
+/// entry opens a new window instead; it is there to be chosen, not chosen already.
 Future<RemoteAppOpenChoice?> showRemoteAppWindowPicker(
   BuildContext context, {
   required String appName,
@@ -106,15 +106,18 @@ class _RemoteAppWindowPickerDialogState extends State<RemoteAppWindowPickerDialo
   @override
   void initState() {
     super.initState();
-    _newWindow = widget.canOpenNewWindow;
     _selected = {};
-    if (!_newWindow && widget.windows.isNotEmpty) {
-      // The window that is in front; the first one where the other computer did not say.
-      final front = widget.windows.indexWhere((w) => w.frontmost);
-      final chosen = widget.windows[front < 0 ? 0 : front];
-      _selected.add(chosen.windowId);
-      _cursor = front < 0 ? 0 : front;
+    if (widget.windows.isEmpty) {
+      // Nothing else to choose: a new window, where the app can make one.
+      _newWindow = widget.canOpenNewWindow;
+      return;
     }
+    _newWindow = false;
+    // The window that is in front; the first one where the other computer did not say.
+    final front = widget.windows.indexWhere((w) => w.frontmost);
+    final at = front < 0 ? 0 : front;
+    _selected.add(widget.windows[at].windowId);
+    _cursor = at + (widget.canOpenNewWindow ? 1 : 0);
   }
 
   @override
@@ -337,10 +340,7 @@ class _RemoteAppWindowPickerDialogState extends State<RemoteAppWindowPickerDialo
                   leading: const _NewWindowSlot(),
                   body: const _NewWindowText(),
                 ),
-              if (widget.windows.isNotEmpty)
-                _Header(
-                  label: withNew ? l.windowPickerExistingAfterNew : l.windowPickerExisting,
-                ),
+              if (widget.windows.isNotEmpty) _Header(label: l.windowPickerExisting),
               for (var i = 0; i < widget.windows.length; i++)
                 _windowRow(l, i + (withNew ? 1 : 0), widget.windows[i]),
             ],
@@ -576,7 +576,7 @@ class _WindowThumb extends StatelessWidget {
   }
 }
 
-/// The title of a window, and "Current" under it where it is the one in front.
+/// The title of a window, and "In front" under it where it is the one in front.
 class _WindowTitle extends StatelessWidget {
   const _WindowTitle({required this.title, required this.frontmost});
 

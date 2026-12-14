@@ -20,6 +20,7 @@ import '../collaboration/participant_style.dart';
 import '../voice/voice_live.dart';
 import 'app_view_menu.dart';
 import 'app_view_picker.dart';
+import 'app_windows/app_window_open.dart';
 import 'display_names.dart';
 import 'display_text.dart';
 import 'match_occupant_line.dart';
@@ -596,6 +597,11 @@ class _SessionToolbarState extends State<SessionToolbar> {
         title: _appWindowTitle,
         takeOver: takeOver,
         view: view,
+        // Where the app has more than one window and nothing was chosen before, the
+        // person is asked which to open here.
+        chooseWindows: (plan) => mounted
+            ? askWhichWindows(context, chosen, plan)
+            : Future.value(frontWindowChoice(plan)),
       );
     }
     widget.onActionDone();
