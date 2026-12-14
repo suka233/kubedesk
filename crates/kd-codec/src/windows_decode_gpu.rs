@@ -8,13 +8,16 @@ use std::{
     ffi::c_void,
     mem::ManuallyDrop,
     slice,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
-        Foundation::{HMODULE, LUID, RECT},
+        Foundation::{E_OUTOFMEMORY, HMODULE, LUID, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
@@ -63,6 +66,7 @@ struct Graphics {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     converter: Mutex<Option<Converter>>,
+    cpu_requested: AtomicBool,
 }
 
 impl DecodeDevice {
@@ -122,10 +126,15 @@ impl DecodeDevice {
                     device,
                     context,
                     converter: Mutex::new(None),
+                    cpu_requested: AtomicBool::new(false),
                 }),
                 completion: GpuCompletion::new(),
             })
         }
+    }
+
+    pub(super) fn cpu_requested(&self) -> bool {
+        self.graphics.cpu_requested.load(Ordering::Relaxed)
     }
 
     pub(super) fn set_manager(&self, transform: &IMFTransform) -> HRESULT {
@@ -318,6 +327,11 @@ impl SharedBgra {
 }
 
 impl D3dDecodedSurface {
+    /// Asks the decoder that produced this surface to switch to CPU output.
+    pub fn request_cpu_output(&self) {
+        self.graphics.cpu_requested.store(true, Ordering::Relaxed);
+    }
+
     /// Get the converted texture and its renderer share handle.
     pub fn shared_bgra(&self) -> std::result::Result<&SharedBgra, &Error> {
         self.shared.as_ref()
@@ -596,12 +610,8 @@ impl Graphics {
     fn texture(&self, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
         let mut texture = None;
         // SAFETY: descriptor is initialized and the texture has no CPU initial data.
-        unsafe {
-            mf(
-                "allocate decoder texture",
-                self.device.CreateTexture2D(desc, None, Some(&mut texture)),
-            )?
-        };
+        let allocation = unsafe { self.device.CreateTexture2D(desc, None, Some(&mut texture)) };
+        decoder_texture_allocation(allocation)?;
         output(texture, "allocate decoder texture")
     }
 
@@ -660,6 +670,27 @@ impl Graphics {
         })?;
         Ok(complete)
     }
+}
+
+fn decoder_texture_allocation(result: windows::core::Result<()>) -> Result<()> {
+    result.map_err(|reason| {
+        let exhausted = reason.code() == E_OUTOFMEMORY;
+        let failure = error("allocate decoder texture", reason);
+        if exhausted {
+            Error::NativeDecode(Box::new(failure))
+        } else {
+            failure
+        }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn video_memory_exhaustion_signals_native_decoder_fallback() {
+    let exhausted = decoder_texture_allocation(Err(E_OUTOFMEMORY.into()));
+    assert!(matches!(exhausted, Err(Error::NativeDecode(_))));
+    let invalid = decoder_texture_allocation(Err(windows::Win32::Foundation::E_INVALIDARG.into()));
+    assert!(matches!(invalid, Err(Error::Codec { .. })));
 }
 
 fn output<T>(value: Option<T>, operation: &'static str) -> Result<T> {

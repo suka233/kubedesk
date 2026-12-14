@@ -4325,8 +4325,9 @@ async fn session_loop(
     let match_releases = Rc::new(tokio::sync::Mutex::new(()));
     let (match_presented, mut match_frames) = watch::channel(0);
     let mut output =
-        display_controls::Output::new(texture_id, &id, timing, match_presented.clone());
+        display_controls::Output::new(texture_id, &id, timing, match_presented.clone(), None);
     let mut textures = display_controls::Textures::new(match_presented.clone());
+    let mut texture_changes = textures.changes();
     let mut session_events = session.events();
     let watch_game_mode = |game: Option<&GameModeControl>| {
         game.map(GameModeControl::changes)
@@ -4535,6 +4536,7 @@ async fn session_loop(
                                 game_mode = watch_game_mode(game_control.as_ref());
                                 presentation = next_presentation;
                                 textures.clear().await;
+                                textures.log_resources(&id, true);
                                 output = output.restart(&id, timing, match_presented.clone()).await;
                                 if let Some(actor) = sessions.borrow_mut().get_mut(&id) {
                                     actor.switch = session.switch_initiator();
@@ -4666,11 +4668,18 @@ async fn session_loop(
                 let result: Result<String, BridgeError> = until_close!(async {
                     match request {
                         Request::SubscribeDisplays { ids } => {
-                            release(&session, &mut keys, &mut buttons).await?;
+                            let previous = session.subscribed_displays();
+                            if previous.first() != ids.first() {
+                                release(&session, &mut keys, &mut buttons).await?;
+                            }
                             session.subscribe_displays(ids).await?;
                             if session.supports_multiple_displays() { textures.enable(); }
-                            active_display = session.subscribed_displays().first().copied().unwrap_or_default();
+                            let subscribed = session.subscribed_displays();
+                            active_display = subscribed.first().copied().unwrap_or_default();
                             reconcile = true;
+                            for display_id in subscribed.into_iter().filter(|id| !previous.contains(id)) {
+                                session.request_app_view_keyframe(display_id).await?;
+                            }
                             Ok("null".into())
                         }
                         Request::AddVirtualDisplay { width, height } =>
@@ -4687,11 +4696,13 @@ async fn session_loop(
                         }
                         Request::StartAppView { app_id, size, seamless } => {
                             release(&session, &mut keys, &mut buttons).await?;
+                            let before = session.subscribed_displays();
                             let display = if seamless {
                                 session.start_app_view_windows(app_id, size.into()).await?
                             } else {
                                 session.start_app_view(app_id, size.into()).await?
                             };
+                            display_controls::restore_desktop_displays(&session, &before).await;
                             Ok(serde_json::json!(display).to_string())
                         }
                         Request::ResizeAppView { size, app_view_id } => {
@@ -4745,10 +4756,30 @@ async fn session_loop(
                             Ok("null".into())
                         }
                         Request::SetAppViewWindowsSubscribed { app_view_id, window_ids, subscribed } => {
+                            let app_view_id = app_view_id.unwrap_or_default();
+                            let removed: Vec<_> = if subscribed || !session.supports_multiple_displays() {
+                                Vec::new()
+                            } else {
+                                app_windows.borrow().get(&app_view_id).into_iter()
+                                    .flat_map(|snapshot| &snapshot.windows)
+                                    .filter(|window| window.parent_window_id.is_none() && window_ids.contains(&window.window_id))
+                                    .filter_map(|window| window.stream_id).collect()
+                            };
                             session.set_app_view_windows_subscribed(kd_sdk::AppViewWindowSubscription {
-                                app_view_id: app_view_id.unwrap_or_default(), window_ids, subscribed,
+                                app_view_id, window_ids, subscribed,
                             }).await?;
                             reconcile = true;
+                            if !removed.is_empty() {
+                                let mut kept = session.subscribed_displays();
+                                let before = kept.len();
+                                kept.retain(|id| !removed.contains(id));
+                                if kept.len() != before {
+                                    // A window subscription reply is sent by the host later.
+                                    // Retire our video stream as soon as this window closes.
+                                    session.subscribe_displays(kept).await?;
+                                }
+                            }
+                            active_display = session.subscribed_displays().first().copied().unwrap_or_default();
                             Ok("null".into())
                         }
                         Request::RefreshAppViewWindow { stream_id } => {
@@ -5080,6 +5111,9 @@ async fn session_loop(
             }
             () = textures.present_next(&output, (!match_gate.blocked.get()).then_some(active_display), match_display),
                 if textures.enabled && (!match_gate.blocked.get() || match_transition.as_ref().is_some_and(|transition| transition.previous.is_some())) => {}
+            Ok(()) = texture_changes.changed(), if !match_gate.blocked.get() => {
+                textures.publish(&id, match_gate.current());
+            }
             _ = tick.tick() => {
                 emit_health(&id, session.link_status(), session.host_input_status(), session.macos_screen_locked());
                 let inventory = session.displays().now_or_never().and_then(Result::ok).map(displays);
@@ -5181,6 +5215,7 @@ async fn session_loop(
     assistance.emit(&id);
     textures.clear().await;
     output.close().await;
+    textures.log_resources(&id, false);
     sessions.borrow_mut().remove(&id);
     features.borrow_mut().remove(&id);
     emit(NativeEvent {
@@ -5892,6 +5927,9 @@ mod tests {
     static HASH: AtomicU64 = AtomicU64::new(0);
     static CHANGED: AtomicBool = AtomicBool::new(false);
     static NEXT_TEXTURE: AtomicU64 = AtomicU64::new(7);
+    static REGISTERED_TEXTURES: std::sync::Mutex<BTreeSet<i64>> =
+        std::sync::Mutex::new(BTreeSet::new());
+    static EXHAUSTED_TEXTURE: AtomicU64 = AtomicU64::new(0);
     static CAMERA_SUBMITTED: AtomicUsize = AtomicUsize::new(0);
     static CAMERA_UNREGISTERED: AtomicBool = AtomicBool::new(false);
 
@@ -6030,7 +6068,9 @@ mod tests {
     }
 
     unsafe extern "C" fn register() -> i64 {
-        NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed) as i64
+        let id = NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed) as i64;
+        assert!(REGISTERED_TEXTURES.lock().unwrap().insert(id));
+        id
     }
     unsafe extern "C" fn submit(
         id: i64,
@@ -6040,6 +6080,10 @@ mod tests {
         height: u32,
         stride: usize,
     ) -> bool {
+        assert!(REGISTERED_TEXTURES.lock().unwrap().contains(&id));
+        if EXHAUSTED_TEXTURE.load(Ordering::Relaxed) == id as u64 {
+            return false;
+        }
         assert_eq!(stride, width as usize * 4);
         assert_eq!(length, stride * height as usize);
         // SAFETY: the bridge retains the complete BGRA allocation for this call.
@@ -6091,6 +6135,7 @@ mod tests {
         true
     }
     unsafe extern "C" fn unregister(id: i64) {
+        assert!(REGISTERED_TEXTURES.lock().unwrap().remove(&id));
         if id == 10 {
             SECOND_DISPLAY_UNREGISTERED.store(true, Ordering::Relaxed);
             return;
@@ -6107,6 +6152,26 @@ mod tests {
         }
         assert_eq!(id, 7);
         UNREGISTERED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    unsafe extern "C" fn test_texture_backend(id: i64, _: *mut u64) -> u32 {
+        if EXHAUSTED_TEXTURE.load(Ordering::Relaxed) == id as u64 {
+            2
+        } else {
+            0
+        }
+    }
+
+    unsafe extern "C" fn test_dxgi_submit(
+        _: i64,
+        _: *const std::ffi::c_void,
+        _: usize,
+        _: u64,
+        _: u32,
+        _: u32,
+        _: texture::SubmissionGuard,
+    ) -> bool {
+        false
     }
     fn command(kind: &str) -> SessionCommand {
         SessionCommand {
@@ -6319,6 +6384,45 @@ mod tests {
                 let submitted = SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 assert_eq!(SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed), submitted);
+
+                let callbacks = texture::TextureSurfaceCallbacks {
+                    abi_version: 1,
+                    struct_size: size_of::<texture::TextureSurfaceCallbacks>(),
+                    register_video: None,
+                    backend: Some(test_texture_backend),
+                    submit_bgra: None,
+                    submit_macos: None,
+                    submit_dxgi: Some(test_dxgi_submit),
+                };
+                // SAFETY: both test callbacks remain valid through texture shutdown.
+                assert!(unsafe { texture::kd_flutter_set_texture_surface_callbacks(&callbacks) });
+                let baseline = REGISTERED_TEXTURES.lock().unwrap().clone();
+                let desktop_frames = SUBMITTED.load(Ordering::Relaxed);
+                for index in 0..8 {
+                    let texture_id = NEXT_TEXTURE.load(Ordering::Relaxed);
+                    let exhaust = index == 0;
+                    if exhaust {
+                        EXHAUSTED_TEXTURE.store(texture_id, Ordering::Relaxed);
+                    }
+                    subscribe(vec![first, second]).await;
+                    // The failing stream gets a CPU texture. Its sibling keeps its registration.
+                    let usable = (texture_id + u64::from(exhaust)) as i64;
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        while first_frames(usable).is_empty() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .expect("the secondary stream did not present");
+                    EXHAUSTED_TEXTURE.store(0, Ordering::Relaxed);
+                    let mut open = baseline.clone();
+                    open.insert(usable);
+                    assert_eq!(*REGISTERED_TEXTURES.lock().unwrap(), open);
+                    assert_eq!(first_frames(usable), [second]);
+                    subscribe(vec![first]).await;
+                    assert_eq!(*REGISTERED_TEXTURES.lock().unwrap(), baseline);
+                }
+                assert!(SUBMITTED.load(Ordering::Relaxed) > desktop_frames);
             }
             tokio::time::timeout(
                 MATCH_CHANGE_LIMIT + Duration::from_secs(5),
@@ -6455,6 +6559,7 @@ mod tests {
             assert!(sessions.borrow().is_empty());
             assert!(features.borrow().is_empty());
             assert_eq!(UNREGISTERED.load(Ordering::Relaxed), 1);
+            assert!(REGISTERED_TEXTURES.lock().unwrap().is_empty());
             let count = SUBMITTED.load(Ordering::Relaxed);
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert_eq!(SUBMITTED.load(Ordering::Relaxed), count);

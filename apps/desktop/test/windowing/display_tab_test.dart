@@ -12,13 +12,14 @@ import 'fake_window_host.dart';
 import 'pump.dart';
 import 'test_session.dart';
 
-MockRemoteSession _mac(String id) => MockRemoteSession(
-  options: const MockOptions.test(),
-  sessionId: id,
-  peerId: 'mac-$id',
-  peerName: 'Office Mac',
-  peerPlatform: DevicePlatform.macos,
-);
+MockRemoteSession _mac(String id, {MockOptions options = const MockOptions.test()}) =>
+    MockRemoteSession(
+      options: options,
+      sessionId: id,
+      peerId: 'mac-$id',
+      peerName: 'Office Mac',
+      peerPlatform: DevicePlatform.macos,
+    );
 
 void main() {
   late FakeWindowHost host;
@@ -33,6 +34,7 @@ void main() {
   });
 
   List<String> ids(WindowState w) => w.tabs.map((t) => t.id).toList();
+  Future<void> settleSubscriptions() => Future<void>.delayed(Duration.zero);
 
   Future<TabState> openDisplay(
     RemoteSession session,
@@ -60,19 +62,23 @@ void main() {
         final controls = ws.mainWindow.controls;
         const title = 'Office Mac · Display 2';
         expect(await views.openTab(2, controls: controls, title: title), isTrue);
+        await settleSubscriptions();
         final tab = ws.mainWindow.activeTab!;
         expect(tab.session, same(a));
         expect(tab.displayId, 2);
-        expect(a.subscribedDisplayIds, [1, 2]);
+        expect(a.subscribedDisplayIds, [2]);
         expect(ws.windows, hasLength(1));
 
         expect(await views.openWindow(2, controls: controls, title: title), isTrue);
+        await settleSubscriptions();
         expect(ws.windows, hasLength(2));
         expect(ws.windows.last.tabs, [tab]);
+        expect(a.subscribedDisplayIds, [1, 2]);
         expect(await views.openTab(2, controls: controls, title: title), isTrue);
+        await settleSubscriptions();
         expect(ws.windows, hasLength(1));
         expect(ws.mainWindow.activeTab, same(tab));
-        expect(a.subscribedDisplayIds, [1, 2]);
+        expect(a.subscribedDisplayIds, [2]);
       },
     );
 
@@ -95,7 +101,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(ws.mainWindow.activeTab, same(main));
         expect(ws.windows, hasLength(1));
-        expect(session.subscribedDisplayIds, enabled ? [1, 2] : [1]);
+        expect(session.subscribedDisplayIds, [1]);
         expect(main.title, enabled ? 'Office Mac · Display 1' : 'Office Mac');
         final second = ws.tabById(Workspace.displayTabId(session, 2));
         if (enabled) {
@@ -104,6 +110,9 @@ void main() {
           await ws.closeTab(main.id);
           await Future<void>.delayed(Duration.zero);
           expect(session.currentState.isClosed, isFalse);
+          expect(session.subscribedDisplayIds, isEmpty);
+          ws.activateTab(second.id);
+          await settleSubscriptions();
           expect(session.subscribedDisplayIds, [2]);
           await ws.closeTab(second.id);
         } else {
@@ -321,11 +330,47 @@ void main() {
   });
 
   group('with the displays of the session', () {
+    test('only visible desktop tabs keep their streams beside a remote app', () async {
+      final s = _mac('m', options: const MockOptions.test(remoteVirtualDisplays: true));
+      addTearDown(s.close);
+      final desktop = ws.openSession(s);
+      final views = SessionDisplayViews.of(s)!;
+      final app = await s.startAppView(
+        (await s.listAppViewApps()).first.id,
+        const MatchWindowSize(
+          width: 800,
+          height: 600,
+          hiDpi: false,
+          maxWidth: 1920,
+          maxHeight: 1080,
+        ),
+      );
+      await settleSubscriptions();
+      expect(s.subscribedDisplayIds, [1, app.id]);
+
+      await views.openWindow(2, controls: ws.mainWindow.controls, title: 'Display 2');
+      await settleSubscriptions();
+      expect(s.subscribedDisplayIds, [1, 2, app.id]);
+      ws.activateTab(homeTabId);
+      await settleSubscriptions();
+      expect(s.subscribedDisplayIds, [2, app.id]);
+      ws.activateTab(desktop.id);
+      await settleSubscriptions();
+      expect(s.subscribedDisplayIds, [1, 2, app.id]);
+
+      host.emit(WindowVisibilityChanged(ws.mainWindow.viewId, false));
+      await settleSubscriptions();
+      expect(s.subscribedDisplayIds, [2, app.id]);
+      host.emit(WindowVisibilityChanged(ws.mainWindow.viewId, true));
+      await settleSubscriptions();
+      expect(s.subscribedDisplayIds, [1, 2, app.id]);
+    });
+
     test('a window subscribes its display, and closing it lets go again', () async {
       final s = _mac('m');
       addTearDown(s.close);
       ws.openSession(s);
-      final views = SessionDisplayViews.of(s)!..attachMain();
+      final views = SessionDisplayViews.of(s)!;
       expect(
         await views.openWindow(2, controls: ws.mainWindow.controls, title: 'Mac · Display 2'),
         isTrue,
@@ -344,10 +389,8 @@ void main() {
       () async {
         final s = _mac('n');
         ws.openSession(s);
-        final views = SessionDisplayViews.of(s)!..attachMain();
+        final views = SessionDisplayViews.of(s)!;
         await views.openWindow(2, controls: ws.mainWindow.controls, title: 'Mac · Display 2');
-        // The tab of the session goes (its page lets go), the window stays.
-        views.detachMain();
         await ws.closeTab('tab-n');
         await Future<void>.delayed(Duration.zero);
         expect(s.isClosed, isFalse);

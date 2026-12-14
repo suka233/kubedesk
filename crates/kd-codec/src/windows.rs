@@ -652,6 +652,16 @@ impl RunningCodec {
             }
             Command::Decode(packet) => {
                 let d3d11 = transform.decode_device.is_some();
+                if transform
+                    .decode_device
+                    .as_ref()
+                    .is_some_and(DecodeDevice::cpu_requested)
+                {
+                    return Err(Error::NativeDecode(Box::new(error(
+                        "present decoder texture",
+                        "the renderer requested CPU output",
+                    ))));
+                }
                 match packet {
                     Some(packet) => self.decode(&packet),
                     None => transform.poll_decoder(Duration::ZERO),
@@ -661,7 +671,9 @@ impl RunningCodec {
                     if d3d11
                         && !matches!(
                             error,
-                            Error::InvalidPacket(_) | Error::DecodeOutputTimedOut { .. }
+                            Error::InvalidPacket(_)
+                                | Error::DecodeOutputTimedOut { .. }
+                                | Error::NativeDecode(_)
                         )
                     {
                         Error::NativeDecode(Box::new(error))

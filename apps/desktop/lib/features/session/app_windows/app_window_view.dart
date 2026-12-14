@@ -226,7 +226,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     if (!_window.focused) {
       _press.cancel();
       _held = 0;
-    } else if (!_focus.hasFocus && !_island.menuOpen) {
+    } else if (!_window.closing && !_focus.hasFocus && !_island.menuOpen) {
       // (Not while the menu of the island has the keyboard: this runs all the time.)
       _focus.requestFocus();
     }
@@ -278,7 +278,11 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   bool get _connected => _live.connected;
 
   bool get _inputAllowed =>
-      _connected && _inputBlock.value == InputBlock.none && _stream != null && !_window.paused;
+      _connected &&
+      !_window.closing &&
+      _inputBlock.value == InputBlock.none &&
+      _stream != null &&
+      !_window.paused;
 
   bool get _viewOnly => _inputBlock.value == InputBlock.viewOnly;
 

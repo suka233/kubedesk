@@ -1,5 +1,7 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -9,12 +11,15 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::FutureExt;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 use kd_sdk::unstable_internal::internal::kd_codec::DecodeTarget;
 use kd_sdk::unstable_internal::{
     SessionDiagnostics,
-    internal::kd_session::runtime::{
-        DisplayPresentationReceiver, PresentationFrame, VideoMeasurement, VideoPresentation,
+    internal::{
+        kd_proto::v1::DisplayKind,
+        kd_session::runtime::{
+            DisplayPresentationReceiver, MAX_SUBSCRIBED_DISPLAYS, PresentationFrame,
+            VideoMeasurement, VideoPresentation,
+        },
     },
 };
 use kd_sdk::{
@@ -282,6 +287,8 @@ pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
         | "set_app_view_key_mapping"
         | "app_view_window_operation"
         | "report_app_view_window_visibility"
+        | "set_app_view_windows_subscribed"
+        | "refresh_app_view_window"
         | "probe_app_view_drag"
         | "send_app_view_pointer"
         | "set_preferred_video_codec" => Some(
@@ -290,6 +297,21 @@ pub(crate) fn request(payload: &str) -> Option<Result<Request, BridgeError>> {
         ),
         _ => None,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn app_window_video_requests_use_the_display_actor() {
+    assert!(matches!(
+        request(r#"{"kind":"set_app_view_windows_subscribed","app_view_id":4,"window_ids":[8],"subscribed":false}"#),
+        Some(Ok(Request::SetAppViewWindowsSubscribed {
+            app_view_id: Some(4), window_ids, subscribed: false,
+        })) if window_ids == [8]
+    ));
+    assert!(matches!(
+        request(r#"{"kind":"refresh_app_view_window","stream_id":6}"#),
+        Some(Ok(Request::RefreshAppViewWindow { stream_id: 6 }))
+    ));
 }
 
 pub(crate) fn video_codec_name(codec: VideoCodec) -> Option<&'static str> {
@@ -320,6 +342,102 @@ pub(crate) fn emit_failure(id: &str, display: u64, code: &str) {
         text: json!({ "id": display, "code": code }).to_string(),
         ..Default::default()
     });
+}
+
+/// Restore the desktop displays that were subscribed before the host opened an app.
+pub(crate) async fn restore_desktop_displays(session: &RemoteSession, before: &[u64]) {
+    if before.is_empty() || !session.supports_multiple_displays() {
+        return;
+    }
+    let current = session.subscribed_displays();
+    if before.iter().all(|id| current.contains(id)) {
+        return;
+    }
+    let Some(Ok(inventory)) = session.displays().now_or_never() else {
+        return;
+    };
+    let wanted = desktop_with_app_streams(before, &current, &inventory);
+    if wanted != current {
+        if let Err(error) = session.subscribe_displays(wanted.clone()).await {
+            tracing::debug!(session_id = session.session_id(), %error, "could not restore viewer desktop subscription");
+            return;
+        }
+        for id in wanted.into_iter().filter(|id| !current.contains(id)) {
+            let _ = session.request_app_view_keyframe(id).await;
+        }
+    }
+}
+
+fn desktop_with_app_streams(
+    before: &[u64],
+    current: &[u64],
+    inventory: &kd_sdk::DisplayList,
+) -> Vec<u64> {
+    let kind = |id| {
+        inventory
+            .displays
+            .iter()
+            .find(|display| display.id == id)
+            .map(|display| display.kind())
+    };
+    let occupied = current
+        .iter()
+        .filter(|&&id| kind(id) != Some(DisplayKind::AppViewWindow))
+        .count();
+    let mut free = MAX_SUBSCRIBED_DISPLAYS.saturating_sub(occupied);
+    let mut restored = Vec::new();
+    for &id in before {
+        if !matches!(
+            kind(id),
+            Some(DisplayKind::AppView | DisplayKind::AppViewWindow) | None
+        ) {
+            if current.contains(&id) {
+                restored.push(id);
+            } else if free > 0 {
+                restored.push(id);
+                free -= 1;
+            }
+        }
+    }
+    if restored.iter().all(|id| current.contains(id)) {
+        return current.to_vec();
+    }
+    for &id in current {
+        if !restored.contains(&id) {
+            restored.push(id);
+        }
+    }
+    restored
+}
+
+#[cfg(test)]
+#[test]
+fn app_start_restores_the_previous_desktop_within_the_display_limit() {
+    let inventory = kd_sdk::DisplayList {
+        displays: (1..=8)
+            .map(
+                |id| kd_sdk::unstable_internal::internal::kd_proto::v1::Display {
+                    id,
+                    kind: (match id {
+                        1..=4 => DisplayKind::Physical,
+                        5..=6 => DisplayKind::AppView,
+                        _ => DisplayKind::AppViewWindow,
+                    }) as i32,
+                    ..Default::default()
+                },
+            )
+            .collect(),
+        ..Default::default()
+    };
+    assert_eq!(
+        desktop_with_app_streams(&[2, 1, 3, 4, 8], &[6, 5, 7], &inventory),
+        [2, 1, 6, 5, 7]
+    );
+    assert_eq!(desktop_with_app_streams(&[7], &[7], &inventory), [7]);
+    assert_eq!(
+        desktop_with_app_streams(&[2, 1], &[2, 5, 7], &inventory),
+        [2, 1, 5, 7]
+    );
 }
 
 pub(crate) fn emit_recovery(id: &str, display: u64) {
@@ -558,11 +676,30 @@ pub(crate) struct Presentation {
 }
 
 pub(crate) struct Output {
-    texture_id: i64,
+    registration: Rc<OutputRegistration>,
+    initial_texture_id: i64,
     frames: watch::Sender<Option<Arc<TextureFrame>>>,
     worker: JoinHandle<()>,
     metrics: Arc<Mutex<Presentation>>,
     logged_frames: u64,
+}
+
+struct OutputRegistration {
+    id: Cell<i64>,
+    changes: Option<watch::Sender<()>>,
+}
+
+impl OutputRegistration {
+    async fn switch_to_cpu(&self) -> Option<i64> {
+        let changes = self.changes.as_ref()?;
+        if !matches!(texture::target(self.id.get()), DecodeTarget::D3d11(_)) {
+            return None;
+        }
+        let id = texture::register().await.ok()?;
+        texture::unregister(self.id.replace(id));
+        changes.send_replace(());
+        Some(id)
+    }
 }
 
 struct TextureFrame {
@@ -672,6 +809,19 @@ fn mark_submitted(frame: &PresentationFrame, timing: Option<&VideoMeasurement>) 
     }
 }
 
+fn request_cpu_output(frame: &PresentationFrame) {
+    #[cfg(target_os = "windows")]
+    if let Some(kd_sdk::unstable_internal::internal::kd_codec::NativeDecodedFrame {
+        surface: kd_sdk::unstable_internal::internal::kd_codec::DecodedSurface::D3d11(surface),
+        ..
+    }) = frame.native()
+    {
+        surface.request_cpu_output();
+    }
+    #[cfg(not(target_os = "windows"))]
+    frame.request_cpu_output();
+}
+
 async fn submit_cpu(
     texture_id: i64,
     next: Arc<TextureFrame>,
@@ -689,7 +839,7 @@ async fn submit_cpu(
             Ok(pixels) => pixels,
             Err(error) => {
                 if frame.native().is_some() {
-                    frame.request_cpu_output();
+                    request_cpu_output(frame);
                 }
                 return Err(("bgra_conversion", Some(error.to_string())));
             }
@@ -757,8 +907,14 @@ impl Output {
         session_id: &str,
         timing: Option<VideoMeasurement>,
         match_presented: watch::Sender<u64>,
+        texture_changes: Option<watch::Sender<()>>,
     ) -> Self {
         let (frames, mut received) = watch::channel::<Option<Arc<TextureFrame>>>(None);
+        let registration = Rc::new(OutputRegistration {
+            id: Cell::new(texture_id),
+            changes: texture_changes,
+        });
+        let worker_registration = registration.clone();
         let metrics = Arc::new(Mutex::new(Presentation::default()));
         let worker_metrics = metrics.clone();
         let started = Instant::now();
@@ -786,14 +942,16 @@ impl Output {
                     .match_generation
                     .as_ref()
                     .map(|(generation, _)| *generation);
+                let mut texture_id = worker_registration.id.get();
+                let original_texture = texture_id;
                 let mut log_drop = |reason, error: Option<&str>| {
                     if generation.is_some() {
                         if frame_drop_log_due(&mut match_dropped, reason) {
-                            tracing::info!(%session_id, display_id, texture_id, generation, reason, error,
+                            tracing::info!(%session_id, display_id, texture_id = original_texture, generation, reason, error,
                                 "video frame skipped before texture presentation");
                         }
                     } else if frame_drop_log_due(&mut dropped, reason) {
-                        tracing::debug!(%session_id, display_id, texture_id, generation, reason, error,
+                        tracing::debug!(%session_id, display_id, texture_id = original_texture, generation, reason, error,
                             "video frame skipped before texture presentation");
                     }
                 };
@@ -830,7 +988,10 @@ impl Output {
                             // A CPU texture can read back native frames without changing
                             // the decoder target shared with the main video texture.
                             if texture::target(texture_id) != DecodeTarget::Cpu {
-                                next.frame.request_cpu_output();
+                                request_cpu_output(&next.frame);
+                            }
+                            if let Some(id) = worker_registration.switch_to_cpu().await {
+                                texture_id = id;
                             }
                             tracing::info!(target: "kd_codec", %session_id, display_id, texture_id, path = "cpu", %error,
                                 "native texture submission switched to CPU pixels");
@@ -845,16 +1006,41 @@ impl Output {
                 let submission = match native {
                     Some(submission) => Ok(submission),
                     None => {
-                        submit_cpu(
+                        let submission = submit_cpu(
                             texture_id,
                             next.clone(),
                             received.clone(),
                             timing.clone(),
                             needs_frame,
                         )
-                        .await
+                        .await;
+                        if matches!(submission, Err(("cpu_texture_rejected", _)))
+                            && next.stale_reason(&received, needs_frame).is_none()
+                            && let Some(id) = worker_registration.switch_to_cpu().await
+                        {
+                            texture_id = id;
+                            if next.frame.native().is_some() {
+                                request_cpu_output(&next.frame);
+                            }
+                            submit_cpu(
+                                texture_id,
+                                next.clone(),
+                                received.clone(),
+                                timing.clone(),
+                                true,
+                            )
+                            .await
+                        } else {
+                            submission
+                        }
                     }
                 };
+                if texture_id != original_texture {
+                    presented_geometry = None;
+                    tracing::info!(target: "kd_codec", event = "texture_cpu_fallback", %session_id,
+                        display_id, texture_id, previous_texture_id = original_texture,
+                        "display switched to a CPU pixel buffer");
+                }
                 let submission = match submission {
                     Ok(submission) => submission,
                     Err((reason, error)) => {
@@ -913,7 +1099,8 @@ impl Output {
             }
         });
         Self {
-            texture_id,
+            registration,
+            initial_texture_id: texture_id,
             frames,
             worker,
             metrics,
@@ -944,6 +1131,12 @@ impl Output {
         *self.metrics.lock().expect("presentation metrics poisoned")
     }
 
+    fn can_mirror(&self) -> bool {
+        // After CPU fallback, the desktop uses this display's texture. Do not
+        // keep trying to upload its frames to the original GPU texture.
+        self.registration.id.get() == self.initial_texture_id
+    }
+
     pub(crate) fn log_presentation(
         &mut self,
         session_id: &str,
@@ -959,7 +1152,7 @@ impl Output {
         tracing::info!(
             session = %session_id,
             display_id,
-            texture_id = self.texture_id,
+            texture_id = self.registration.id.get(),
             submitted_frames = metrics.frames,
             native_fps,
             session_decoded_fps = stats.fps,
@@ -991,7 +1184,7 @@ impl Output {
     async fn stop(self) -> i64 {
         drop(self.frames);
         let _ = self.worker.await;
-        self.texture_id
+        self.registration.id.get()
     }
 
     /// Starts counting frames again on the same texture after reconnecting.
@@ -1001,7 +1194,7 @@ impl Output {
         timing: Option<VideoMeasurement>,
         match_presented: watch::Sender<u64>,
     ) -> Self {
-        Self::new(self.stop().await, session_id, timing, match_presented)
+        Self::new(self.stop().await, session_id, timing, match_presented, None)
     }
 
     pub(crate) async fn close(self) {
@@ -1013,7 +1206,10 @@ pub(crate) struct Textures {
     pub(crate) enabled: bool,
     ids: Vec<u64>,
     streams: BTreeMap<u64, (DisplayPresentationReceiver, Output)>,
+    primary_desktop: Option<u64>,
     match_presented: watch::Sender<u64>,
+    changes: watch::Sender<()>,
+    logged_resources: Option<(usize, usize)>,
 }
 
 impl Textures {
@@ -1022,8 +1218,15 @@ impl Textures {
             enabled: false,
             ids: Vec::new(),
             streams: BTreeMap::new(),
+            primary_desktop: None,
             match_presented,
+            changes: watch::channel(()).0,
+            logged_resources: None,
         }
+    }
+
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
     }
 
     pub(crate) fn output_for(&self, id: u64) -> Option<&Output> {
@@ -1042,7 +1245,13 @@ impl Textures {
                 Ok(texture_id) => {
                     entry.insert((
                         presentation.for_display(id),
-                        Output::new(texture_id, session_id, None, self.match_presented.clone()),
+                        Output::new(
+                            texture_id,
+                            session_id,
+                            None,
+                            self.match_presented.clone(),
+                            Some(self.changes.clone()),
+                        ),
                     ));
                 }
                 Err(error) => {
@@ -1062,6 +1271,7 @@ impl Textures {
     ) {
         let ids = session.subscribed_displays();
         if ids == self.ids && self.streams.keys().all(|id| ids.contains(id)) {
+            self.log_resources(session_id, true);
             return;
         }
         if self.enabled {
@@ -1080,13 +1290,49 @@ impl Textures {
                 self.prepare_output(id, presentation, session_id).await;
             }
         }
+        // The session texture is only used by the desktop or workspace. An
+        // app window uses its own registration, even if it is first in the
+        // subscription while the desktop is hidden.
+        self.primary_desktop = ids.first().copied().filter(|id| {
+            session
+                .displays()
+                .now_or_never()
+                .and_then(Result::ok)
+                .is_some_and(|list| {
+                    list.displays.iter().any(|display| {
+                        display.id == *id
+                            && !matches!(
+                                display.kind(),
+                                DisplayKind::AppView | DisplayKind::AppViewWindow
+                            )
+                    })
+                })
+        });
         self.ids = ids;
         tracing::info!(target: "kd_flutter::app_view", event = "stream_subscription", %session_id,
             display_ids = ?self.ids, per_display_textures = self.enabled);
+        self.log_resources(session_id, true);
+        self.publish(session_id, generation);
+    }
+
+    pub(crate) fn log_resources(&mut self, session_id: &str, has_main_texture: bool) {
+        let counts = (
+            self.ids.len(),
+            self.streams.len() + usize::from(has_main_texture),
+        );
+        if self.logged_resources.replace(counts) != Some(counts) {
+            tracing::info!(target: "kd_flutter::app_view", event = "video_resources", %session_id,
+                subscribed_streams = counts.0, texture_count = counts.1,
+                "viewer video resources changed");
+        }
+    }
+
+    pub(crate) fn publish(&self, session_id: &str, generation: u64) {
         let textures: BTreeMap<_, _> = self
             .streams
             .iter()
-            .map(|(&id, (_, output))| (id, output.texture_id))
+            .filter(|(id, _)| self.ids.contains(id))
+            .map(|(&id, (_, output))| (id, output.registration.id.get()))
             .collect();
         emit(NativeEvent {
             kind: "display_textures".into(),
@@ -1121,7 +1367,7 @@ impl Textures {
         let Some(frame) = frame else {
             return std::future::pending().await;
         };
-        if Some(id) == main_id {
+        if Some(id) == main_id && Some(id) == self.primary_desktop && output.can_mirror() {
             main.present(frame.clone());
         }
         output.present(frame);
@@ -1130,7 +1376,7 @@ impl Textures {
     pub(crate) fn present(&mut self, main: &Output, main_id: Option<u64>) {
         for (&id, (frames, output)) in &mut self.streams {
             if let Some(Some(frame)) = frames.recv().now_or_never() {
-                if Some(id) == main_id {
+                if Some(id) == main_id && Some(id) == self.primary_desktop && output.can_mirror() {
                     main.present(frame.clone());
                 }
                 output.present(frame);
@@ -1164,5 +1410,6 @@ impl Textures {
         }
         self.enabled = false;
         self.ids.clear();
+        self.primary_desktop = None;
     }
 }

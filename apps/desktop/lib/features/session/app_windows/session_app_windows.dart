@@ -84,6 +84,9 @@ class AppLocalWindow extends ChangeNotifier {
 
   AppViewWindow get info => _info;
 
+  /// The local view no longer accepts input while its native window closes.
+  bool get closing => _closing;
+
   /// How much of this window is visible and whether it has keyboard focus.
   AppWindowPresence get presence {
     if (state == RemoteAppWindowState.minimized || _visible == false) {
@@ -495,6 +498,7 @@ class SessionAppWindows extends ChangeNotifier {
   }) async {
     window._closing = true;
     window._resizeTimer?.cancel();
+    window.touch();
     _windows.remove(window.id);
     appView.forgetFocus(window);
     final viewId = window.viewId;

@@ -154,6 +154,18 @@ std::shared_ptr<Texture> FindTexture(const std::shared_ptr<Shared>& shared, int6
   return shared->active && entry != shared->textures.end() ? entry->second : nullptr;
 }
 
+void UnregisterTexture(Shared& shared, int64_t id, std::shared_ptr<Texture> texture) {
+  {
+    std::lock_guard<std::mutex> lock(texture->mutex);
+    texture->latest.reset();
+  }
+  // The engine may still call into this texture until its raster task runs.
+  // Frames already handed to the rasterizer have leases of their own.
+  auto* retained = new std::shared_ptr<Texture>(std::move(texture));
+  FlutterDesktopTextureRegistrarUnregisterExternalTexture(shared.registrar, id,
+      [](void* value) { delete static_cast<std::shared_ptr<Texture>*>(value); }, retained);
+}
+
 bool Publish(Shared& shared, int64_t id, const std::shared_ptr<Texture>& expected,
              std::shared_ptr<Frame> frame, KdTextureSubmissionGuard guard) {
   std::lock_guard<std::mutex> lock(shared.mutex);
@@ -448,10 +460,8 @@ class KdTexturePlugin : public flutter::Plugin {
     if (shutdown_) shutdown_();
     std::lock_guard<std::mutex> lock(shared_->mutex);
     shared_->active = false;
-    for (auto& entry : shared_->textures) {
-      auto* retained = new std::shared_ptr<Texture>(entry.second);
-      FlutterDesktopTextureRegistrarUnregisterExternalTexture(shared_->registrar, entry.first,
-          [](void* value) { delete static_cast<std::shared_ptr<Texture>*>(value); }, retained);
+    for (auto& [id, texture] : shared_->textures) {
+      UnregisterTexture(*shared_, id, std::move(texture));
     }
     shared_->textures.clear();
     { std::lock_guard<std::mutex> global_lock(global_mutex); current.reset(); }
@@ -593,10 +603,9 @@ void kd_texture_unregister(int64_t id) {
   std::lock_guard<std::mutex> lock(shared->mutex);
   auto entry = shared->textures.find(id);
   if (!shared->active || entry == shared->textures.end()) return;
-  auto* retained = new std::shared_ptr<Texture>(entry->second);
+  auto texture = std::move(entry->second);
   shared->textures.erase(entry);
-  FlutterDesktopTextureRegistrarUnregisterExternalTexture(shared->registrar, id,
-      [](void* value) { delete static_cast<std::shared_ptr<Texture>*>(value); }, retained);
+  UnregisterTexture(*shared, id, std::move(texture));
 }
 void KdTexturePluginCApiRegisterWithRegistrar(FlutterDesktopPluginRegistrarRef registrar) {
   auto* wrapped = flutter::PluginRegistrarManager::GetInstance()->GetRegistrar<flutter::PluginRegistrarWindows>(registrar);

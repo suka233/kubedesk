@@ -104,21 +104,25 @@ void main() {
       expect(ws.mainWindow.activeTab, same(main));
       expect(ws.mainWindow.tabs.skip(1), [main, second]);
       expect(second.session, same(session));
-      expect(session.displayAccess!.subscribedDisplayIds, [1, 2]);
+      expect(session.displayAccess!.subscribedDisplayIds, [1]);
 
       await ws.closeTab(main.id);
       await tester.pumpAndSettle();
       expect(session.currentState.isClosed, isFalse);
-      expect(session.displayAccess!.subscribedDisplayIds, [2]);
+      expect(session.displayAccess!.subscribedDisplayIds, isEmpty);
       ws.activateTab(second.id);
       await tester.pumpAndSettle();
+      expect(session.displayAccess!.subscribedDisplayIds, [2]);
       await _rightClick(tester, second.title);
       await tester.tap(_entry('openAllDisplays'));
       await settleMenu(tester);
       final first = ws.tabById(Workspace.displayTabId(session, 1))!;
       expect(ws.mainWindow.tabs.skip(1), [second, first]);
       expect(ws.mainWindow.activeTab, same(second));
-      expect(session.displayAccess!.subscribedDisplayIds, unorderedEquals([1, 2]));
+      expect(session.displayAccess!.subscribedDisplayIds, [2]);
+      ws.activateTab(first.id);
+      await tester.pumpAndSettle();
+      expect(session.displayAccess!.subscribedDisplayIds, [1]);
     });
 
     testWidgets('a connected session: every item, grouped by how often it is used', (tester) async {

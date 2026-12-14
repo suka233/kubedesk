@@ -139,6 +139,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   String? _recordingPath;
   late SessionViewState _view;
   SessionDisplayViews? _views;
+  bool _standaloneMain = false;
   SessionMatchWindow? _match;
   StreamSubscription<MatchWindowNotice>? _matchNotices;
   SessionAppView? _app;
@@ -246,7 +247,6 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     );
     _view = SessionViewState.of(widget.session);
     _views = SessionDisplayViews.of(widget.session)?..addListener(_onViewChanged);
-    if (!_secondary) _views?.attachMain();
     if (!_secondary) {
       // Matching the window is the session's, so it outlives this page.
       _match = SessionMatchWindow.of(widget.session)?..addListener(_onMatchChanged);
@@ -328,7 +328,10 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   }
 
   void _detach() {
-    if (!_secondary) _views?.detachMain();
+    if (_standaloneMain) {
+      _views?.detachMain();
+      _standaloneMain = false;
+    }
     _views?.removeListener(_onViewChanged);
     _views = null;
     _match?.removeListener(_onMatchChanged);
@@ -410,6 +413,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         old.appCatalogId != widget.appCatalogId) {
       _detach();
       _attach();
+      _reportStandaloneDisplay();
       // What the page is for changed: where its picture is drawn is asked again.
       _scheduleAreaReport();
     }
@@ -418,6 +422,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _reportStandaloneDisplay();
     final focused = WindowScope.of(context).focused;
     if (!identical(focused, _windowFocused)) {
       _windowFocused?.removeListener(_onWindowFocus);
@@ -429,6 +434,19 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       _windowFullscreen = fullscreen..addListener(_onFullscreenChanged);
     }
     _reportFocus();
+  }
+
+  void _reportStandaloneDisplay() {
+    // The workspace tracks views even while their tab contents are offstage.
+    final visible = !_secondary && TabScope.maybeOf(context) == null;
+    if (visible == _standaloneMain) return;
+    _standaloneMain = visible;
+    if (visible) {
+      _views?.attachMain();
+    } else {
+      _views?.detachMain();
+    }
+    _collab?.follow.reevaluate();
   }
 
   @override
@@ -546,10 +564,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final focused = (_windowFocused?.value ?? true) && TabScope.isActive(context);
     final id = widget.appView
         ? app.display?.id
-        : widget.displayId ??
-              (_views?.desktopPaused(null) == true
-                  ? _views?.mainDisplayId
-                  : _live.currentDisplay?.id);
+        : widget.displayId ?? _views?.mainDisplayId ?? _live.currentDisplay?.id;
     app.reportFocus(this, focused: focused, displayId: id);
   }
 
@@ -1565,18 +1580,6 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                   action: FilledButton(
                     onPressed: _closeTabAction(context),
                     child: Text(context.l10n.sessionDisplayGoneClose),
-                  ),
-                )
-              : _views?.desktopPaused(widget.displayId) == true
-              ? ColoredBox(
-                  color: context.kd.videoBackdrop,
-                  child: Center(
-                    child: FilledButton.icon(
-                      key: const ValueKey('app-view-resume-desktop'),
-                      onPressed: _showFullDesktop,
-                      icon: const Icon(Icons.desktop_windows_outlined),
-                      label: Text(context.l10n.appViewFullDesktopAction),
-                    ),
                   ),
                 )
               : RemoteVideoView(

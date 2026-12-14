@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 
+import 'session_displays.dart';
 import 'session_streams.dart';
 
 /// Whether a picture has come yet, for the loading screen of a session.
@@ -138,7 +139,13 @@ class SessionLoadWatch extends ChangeNotifier {
     if (_picture || !_connected) return;
     final stats = live.stats.value;
     final id = displayId;
-    final signalled = _presentation?.hasPresentedFrame(displayId: id);
+    final views = SessionDisplayViews.of(session);
+    final presentationId =
+        id ?? (views?.usesDesktopDisplayTexture == true ? views?.mainDisplayId : null);
+    final displayed = _presentation?.hasPresentedFrame(displayId: presentationId);
+    final signalled = id == null && presentationId != null && displayed == false
+        ? _presentation?.hasPresentedFrame()
+        : displayed;
     final decoded = id == null
         ? stats.fps > 0 || stats.decodeMs > 0 || stats.codec.isNotEmpty
         : (stats.displayFps[id] ?? 0) > 0 || stats.displayFrameSizes.containsKey(id);
