@@ -1,7 +1,7 @@
 name: kubedesk_desktop
 description: KubeDesk desktop application.
 publish_to: none
-version: 0.1.4+5
+version: 0.2.0+6
 resolution: workspace
 
 environment:
