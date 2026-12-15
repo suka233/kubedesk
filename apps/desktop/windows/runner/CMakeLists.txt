@@ -61,6 +61,12 @@ add_executable(window_shutdown_test EXCLUDE_FROM_ALL
 set_target_properties(window_shutdown_test PROPERTIES WIN32_EXECUTABLE FALSE)
 configure_runner(window_shutdown_test "window_shutdown_test")
 
+add_executable(remote_app_activation_test EXCLUDE_FROM_ALL
+  ${RUNNER_SOURCES}
+  "tests/remote_app_activation_test.cpp"
+)
+configure_runner(remote_app_activation_test "remote_app_activation_test")
+
 add_executable(app_file_drop_test EXCLUDE_FROM_ALL
   "tests/app_file_drop_test.cpp"
   "utils.cpp"
