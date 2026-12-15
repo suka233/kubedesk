@@ -226,7 +226,9 @@ void main() {
         final w = (await ws.detachTab('tab-b'))!;
         await ws.requestCloseWindow(w.viewId);
         expect(w.closeRequested, isTrue);
+        expect(host.userClosedWindows, isEmpty);
         await ws.closeWindowNow(w.viewId);
+        expect(host.userClosedWindows, [w.viewId]);
         expect(b.closed, isTrue);
         expect(a.closed, isFalse);
         expect(ws.windows, hasLength(1));

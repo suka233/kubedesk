@@ -116,11 +116,13 @@ void main() {
     await windows.startNativeDrag(26);
     await windows.activate(26);
     await windows.close(26);
+    await windows.close(27, userInitiated: true);
     await windows.quitIfNoWindows();
     expect(calls.map((call) => call.$1), [
       ...List.filled(4, 'setRemoteAppWindowState'),
       'startWindowDrag',
       'focusWindow',
+      'closeWindow',
       'closeWindow',
       'quitIfNoWindows',
     ]);
@@ -128,6 +130,7 @@ void main() {
       for (final state in ['normal', 'minimized', 'maximized', 'fullscreen'])
         {'viewId': 26, 'state': state},
       ...List.filled(3, {'viewId': 26}),
+      {'viewId': 27, 'userInitiated': true},
       <String, Object>{},
     ]);
   });

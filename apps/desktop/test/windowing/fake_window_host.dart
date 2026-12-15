@@ -21,6 +21,7 @@ class FakeWindowHost implements WindowHost {
   int _nextViewId;
 
   final List<String> calls = [];
+  final List<int> userClosedWindows = [];
   int emptyQuitChecks = 0;
   bool ghostVisible = false;
   final Map<int, String> titles = {};
@@ -101,7 +102,8 @@ class FakeWindowHost implements WindowHost {
   }
 
   @override
-  Future<void> closeWindow(int viewId) async {
+  Future<void> closeWindow(int viewId, {bool userInitiated = false}) async {
+    if (userInitiated) userClosedWindows.add(viewId);
     if (remoteAppSpecs.remove(viewId) != null) {
       for (final child in [
         for (final entry in remoteAppSpecs.entries)

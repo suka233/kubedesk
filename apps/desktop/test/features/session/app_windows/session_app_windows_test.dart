@@ -624,7 +624,9 @@ void main() {
       final rig = SeamlessRig.create();
       await rig.open(tester);
       await rig.list(tester, [window(1)]);
+      final viewId = rig.view(1);
       await rig.windows.closeLocal(rig.windows.windowById(1)!);
+      expect(rig.host.userClosedWindows, [viewId]);
       expect(rig.session.appViewWindows!.byId(1), isNotNull);
       expect(rig.session.subscribedDisplayIds, isEmpty);
       expect(rig.session.ended, 0);

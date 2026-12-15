@@ -1067,11 +1067,11 @@ class Workspace extends ChangeNotifier {
     return ended;
   }
 
-  Future<void> _destroyWindow(WindowState w) async {
+  Future<void> _destroyWindow(WindowState w, {bool userInitiated = false}) async {
     w._forgetDesktops();
     windows.remove(w);
     notifyListeners();
-    await host.closeWindow(w.viewId);
+    await host.closeWindow(w.viewId, userInitiated: userInitiated);
   }
 
   // Window closing -----------------------------------------------------------
@@ -1103,12 +1103,12 @@ class Workspace extends ChangeNotifier {
   /// [WindowState.closeRequested]) when sessions would be ended.
   Future<void> requestCloseWindow(int viewId) async {
     if (auxWindows.containsKey(viewId)) {
-      closeAuxWindow(viewId);
+      closeAuxWindow(viewId, userInitiated: true);
       return;
     }
     final w = windowByView(viewId);
     if (w == null) {
-      await host.closeWindow(viewId);
+      await host.closeWindow(viewId, userInitiated: true);
       return;
     }
     if (w.isMain && _quitting != null) {
@@ -1142,7 +1142,7 @@ class Workspace extends ChangeNotifier {
     final gone = [...w.tabs.where((t) => !t.isHome)];
     final ended = _endTabs(gone);
     w.tabs.clear();
-    await _destroyWindow(w);
+    await _destroyWindow(w, userInitiated: true);
     for (final session in ended) {
       await _closeCameraTabsOf(session);
     }
@@ -1218,11 +1218,11 @@ class Workspace extends ChangeNotifier {
   }
 
   /// Closes a window opened with [openAuxWindow].
-  void closeAuxWindow(int viewId) {
+  void closeAuxWindow(int viewId, {bool userInitiated = false}) {
     final aux = auxWindows.remove(viewId);
     if (aux == null) return;
     notifyListeners();
-    unawaited(host.closeWindow(viewId));
+    unawaited(host.closeWindow(viewId, userInitiated: userInitiated));
     aux.onClosed?.call();
   }
 

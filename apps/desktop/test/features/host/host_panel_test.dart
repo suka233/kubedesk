@@ -140,11 +140,17 @@ void main() {
       _controller(env).start();
       final info = env.client.simulateHostSession();
       await _flush(tester);
-      expect(env.workspace.auxWindows, hasLength(1));
+      final panelId = env.workspace.auxWindows.keys.single;
+      // The main view can be off screen while this machine is being controlled.
+      env.host.windows.removeWhere((window) => window.kind == WindowKind.main);
+      expect(env.host.windows.single.viewId, panelId);
 
       await env.client.disconnectHostSession(info.sessionId);
       await _flush(tester);
       expect(env.workspace.auxWindows, isEmpty);
+      expect(env.host.windows, isEmpty);
+      expect(env.host.calls, contains('close:$panelId'));
+      expect(env.host.userClosedWindows, isEmpty);
 
       env.client.simulateHostSession();
       await _flush(tester);
@@ -164,6 +170,7 @@ void main() {
       env.host.emit(WindowCloseRequested(id));
       await _flush(tester);
       expect(env.workspace.auxWindows, isEmpty);
+      expect(env.host.userClosedWindows, [id]);
       expect(c.dismissed, isTrue);
       expect(env.client.currentHostSessions, hasLength(1));
 

@@ -271,16 +271,23 @@ final class WindowManager: NSObject, NSWindowDelegate {
         if e.kind == .remoteApp { setRemoteState(state, entry: e) }
       }
       result(nil)
-    case "quitIfNoWindows":
-      DispatchQueue.main.async { [weak self] in self?.requestQuitIfNoWindows() }
-      result(nil)
     case "closeWindow":
       if let id = viewId(), let e = entries[id], !e.closing {
         if e.kind == .main && DesktopShell.shared.keepInTray {
           e.window.orderOut(nil)
           sendVisibility(e.window)
+        } else {
+          // Decide while closing this window, before any other cleanup can leave the app empty.
+          let shouldQuit = e.kind != .main && e.kind != .remoteAppPopup &&
+            Self.shouldQuitAfterClosingWindow(
+              userInitiated: args["userInitiated"] as? Bool == true,
+              keepInTray: DesktopShell.shared.keepInTray,
+              hasOtherOpenWindow: hasOpenWindow(excluding: id))
+          e.window.close()
+          if shouldQuit {
+            DispatchQueue.main.async { [weak self] in self?.requestQuitIfNoWindows() }
+          }
         }
-        else { e.window.close() }
       }
       result(nil)
     case "focusWindow":
@@ -864,16 +871,24 @@ final class WindowManager: NSObject, NSWindowDelegate {
       guard let self else { return }
       self.entries.removeValue(forKey: id)
       window.contentViewController = nil
-      // Remote app views allow another window to open before their session ends.
-      if entry.kind != .main && !entry.kind.isRemoteApp { self.requestQuitIfNoWindows() }
+    }
+  }
+
+  static func shouldQuitAfterClosingWindow(
+    userInitiated: Bool, keepInTray: Bool, hasOtherOpenWindow: @autoclosure () -> Bool
+  ) -> Bool {
+    userInitiated && !keepInTray && !hasOtherOpenWindow()
+  }
+
+  private func hasOpenWindow(excluding viewId: Int64? = nil) -> Bool {
+    entries.contains { id, entry in
+      id != viewId && entry.kind != .remoteAppPopup && !entry.closing &&
+        (entry.window.isVisible || entry.window.isMiniaturized)
     }
   }
 
   private func requestQuitIfNoWindows() {
-    if !DesktopShell.shared.keepInTray, entries[mainViewId] != nil,
-       !entries.values.contains(where: {
-         $0.kind != .remoteAppPopup && ($0.closing || $0.window.isVisible || $0.window.isMiniaturized)
-       }) {
+    if !DesktopShell.shared.keepInTray, entries[mainViewId] != nil, !hasOpenWindow() {
       send("quitRequested", [:])
     }
   }

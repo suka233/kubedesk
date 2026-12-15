@@ -267,7 +267,9 @@ abstract class WindowHost {
 
   /// Creates a window hosting a new Flutter view and returns the view id.
   Future<int> createWindow(CreateWindowSpec spec);
-  Future<void> closeWindow(int viewId);
+
+  /// [userInitiated] allows macOS to quit if the user is closing the last window.
+  Future<void> closeWindow(int viewId, {bool userInitiated = false});
   Future<void> quitIfNoWindows();
   Future<void> focusWindow(int viewId);
   Future<void> setTitle(int viewId, String title);
@@ -454,14 +456,14 @@ class NativeWindowHost implements WindowHost {
   }
 
   @override
-  Future<void> closeWindow(int viewId) async {
+  Future<void> closeWindow(int viewId, {bool userInitiated = false}) async {
     final binding = WidgetsBinding.instance;
     if (binding.framesEnabled && binding.platformDispatcher.views.any((v) => v.viewId == viewId)) {
       // The caller removed the view's content. Let it dispose its text input
       // connection while the platform can still address the Flutter view.
       await binding.endOfFrame;
     }
-    await _call('closeWindow', {'viewId': viewId});
+    await _call('closeWindow', {'viewId': viewId, if (userInitiated) 'userInitiated': true});
   }
 
   @override

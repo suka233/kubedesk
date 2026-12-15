@@ -5,6 +5,23 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testClosingTheLastWindowAutomaticallyDoesNotRequestQuit() {
+    XCTAssertFalse(WindowManager.shouldQuitAfterClosingWindow(
+      userInitiated: false, keepInTray: false, hasOtherOpenWindow: false))
+  }
+
+  func testClosingTheLastWindowManuallyRequestsQuitUnlessKeptInTray() {
+    XCTAssertTrue(WindowManager.shouldQuitAfterClosingWindow(
+      userInitiated: true, keepInTray: false, hasOtherOpenWindow: false))
+    XCTAssertFalse(WindowManager.shouldQuitAfterClosingWindow(
+      userInitiated: true, keepInTray: true, hasOtherOpenWindow: false))
+  }
+
+  func testClosingOneOfSeveralWindowsManuallyDoesNotRequestQuit() {
+    XCTAssertFalse(WindowManager.shouldQuitAfterClosingWindow(
+      userInitiated: true, keepInTray: false, hasOtherOpenWindow: true))
+  }
+
   @available(macOS 13.0, *)
   func testRegistersWhenServiceIsNotFoundOrNotRegistered() throws {
     for initial in [SMAppService.Status.notFound, .notRegistered] {

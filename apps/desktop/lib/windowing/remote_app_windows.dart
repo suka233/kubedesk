@@ -123,9 +123,9 @@ abstract class RemoteAppWindows {
   /// Maximized, minimized and fullscreen windows keep their OS-managed bounds.
   Future<void> update(int viewId, RemoteAppWindowSpec spec);
 
-  Future<void> close(int viewId);
+  Future<void> close(int viewId, {bool userInitiated = false});
 
-  /// Checks whether the controller can quit after the remote app view ends.
+  /// On Windows, checks whether the controller can quit after the remote app view ends.
   Future<void> quitIfNoWindows();
 
   Future<void> setState(int viewId, RemoteAppWindowState state);
@@ -153,7 +153,8 @@ class _HostedRemoteAppWindows implements RemoteAppWindows {
       _host.updateRemoteAppWindow(viewId, spec._toHostSpec());
 
   @override
-  Future<void> close(int viewId) => _host.closeWindow(viewId);
+  Future<void> close(int viewId, {bool userInitiated = false}) =>
+      _host.closeWindow(viewId, userInitiated: userInitiated);
 
   @override
   Future<void> quitIfNoWindows() => _host.quitIfNoWindows();

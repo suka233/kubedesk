@@ -509,6 +509,7 @@ class SessionAppWindows extends ChangeNotifier {
     RemoteAppWindows host,
     AppLocalWindow window, {
     bool nativeClosed = false,
+    bool userInitiated = false,
   }) async {
     window._closing = true;
     window._resizeTimer?.cancel();
@@ -524,7 +525,9 @@ class SessionAppWindows extends ChangeNotifier {
     for (final popup in _popups.values.where((p) => p.parent.windowId == window.id).toList()) {
       await _closePopup(host, popup);
     }
-    if (viewId != null && !nativeClosed) await _safe(host.close(viewId));
+    if (viewId != null && !nativeClosed) {
+      await _safe(host.close(viewId, userInitiated: userInitiated));
+    }
   }
 
   Future<void> _safe(Future<void> work) async {
@@ -805,7 +808,12 @@ class SessionAppWindows extends ChangeNotifier {
     final host = _host;
     if (host == null || window._closing) return;
     _locallyClosed[window.id] = null;
-    final closing = _closeWindow(host, window, nativeClosed: nativeClosed);
+    final closing = _closeWindow(
+      host,
+      window,
+      nativeClosed: nativeClosed,
+      userInitiated: !nativeClosed,
+    );
     final unsubscribe = _safe(
       access.setAppViewWindowsSubscribed(
         [window.id],
