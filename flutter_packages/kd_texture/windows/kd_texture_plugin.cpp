@@ -144,8 +144,8 @@ struct Shared {
       if (upload_fence->GetCompletedValue() < upload_sequence) return false;
     } else {
       BOOL ready = FALSE;
-      const HRESULT status = upload_context->GetData(
-          upload_complete.Get(), &ready, sizeof(ready), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+      // Some drivers only report completion when GetData may flush.
+      const HRESULT status = upload_context->GetData(upload_complete.Get(), &ready, sizeof(ready), 0);
       if (status != S_OK || !ready) return false;
     }
     if (FAILED(upload_device->GetDeviceRemovedReason())) return false;

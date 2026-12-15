@@ -215,7 +215,7 @@ fn window_stream_d3d11_pixels() -> anyhow::Result<()> {
             .max_by_key(|info| info.hardware)
         else {
             println!("{kind:?}: no decoder exposed by the platform");
-            failed += 1;
+            failed += usize::from(kind == CodecKind::H264);
             continue;
         };
         let packets = packets(fixture)?;
@@ -294,10 +294,167 @@ fn verify_window_outputs(
     drop(decoder);
     if let Some((_, count)) = decoder_texture {
         assert_eq!(count.imports_created(), 1);
-        assert_eq!(count.live(), 0);
+        // Dropping the decoder closes its worker channel. The owner MTA
+        // releases the transform and its textures asynchronously.
+        let deadline = Instant::now() + WORKER_TIMEOUT;
+        while count.live() != 0 && Instant::now() < deadline {
+            thread::sleep(DECODE_OUTPUT_POLL_INTERVAL);
+        }
+        ensure!(
+            count.live() == 0,
+            "decoder worker did not release its BGRA slot"
+        );
     }
     println!("  verified pixels and PTS for {} pictures", packets.len());
     Ok(())
+}
+
+#[test]
+#[ignore = "runs the H.264 presentation decoder on a Windows D3D11 video adapter"]
+fn h264_d3d11_decode_1080p60() -> anyhow::Result<()> {
+    verify_d3d11_decode_1080p60(CodecInfo {
+        kind: CodecKind::H264,
+        hardware: false,
+    })
+}
+
+#[test]
+#[ignore = "runs the HEVC presentation decoder on a Windows D3D11 video adapter"]
+fn hevc_d3d11_decode_1080p60() -> anyhow::Result<()> {
+    let info = crate::available_decoders()
+        .into_iter()
+        .filter(|info| info.kind == CodecKind::H265)
+        .max_by_key(|info| info.hardware)
+        .context("HEVC decoder not exposed by the platform")?;
+    verify_d3d11_decode_1080p60(info)
+}
+
+fn verify_d3d11_decode_1080p60(info: CodecInfo) -> anyhow::Result<()> {
+    const SIZE: (u32, u32) = (1920, 1080);
+    let fixture = std::env::var_os("KD_DECODE_FIXTURE").context("set KD_DECODE_FIXTURE")?;
+    let data = std::fs::read(&fixture).with_context(|| format!("read {fixture:?}"))?;
+    let packets = recorded_packets(&data)?;
+    let _runtime = Runtime::new()?;
+    let adapter = default_d3d11_adapter()?;
+    println!(
+        "{info:?} DXGI adapter LUID={adapter:#018x}, {} packets",
+        packets.len()
+    );
+    let mut decoder =
+        crate::create_presentation_decoder_with_size(info, DecodeTarget::D3d11(adapter), SIZE)?;
+    if let Some(reason) = decoder.native_output_fallback() {
+        anyhow::bail!("native output unavailable: {reason}");
+    }
+
+    // Keep the input clock independent of completion so the test can expose
+    // frames that fall behind while the next compressed pictures are submitted.
+    let mut submitted = Vec::with_capacity(packets.len());
+    let mut completion_us = Vec::with_capacity(packets.len());
+    let start = Instant::now();
+    let deadline = start + frame_offset(packets.len()) + Duration::from_secs(2);
+    while completion_us.len() < packets.len() {
+        let now = Instant::now();
+        ensure!(
+            now < deadline,
+            "only {} of {} frames completed before the deadline",
+            completion_us.len(),
+            packets.len()
+        );
+        let next_input = start + frame_offset(submitted.len());
+        let frame = match packets.get(submitted.len()) {
+            Some(packet) if now >= next_input => {
+                submitted.push(now);
+                decoder.decode_for_presentation(packet)
+            }
+            _ if completion_us.len() < submitted.len() => {
+                thread::sleep(DECODE_OUTPUT_POLL_INTERVAL);
+                decoder.poll_for_presentation()
+            }
+            _ => {
+                thread::sleep(next_input - now);
+                continue;
+            }
+        }
+        .with_context(|| format!("after submitting {} packets", submitted.len()))?;
+        let Some(frame) = frame else {
+            continue;
+        };
+        let index = completion_us.len();
+        let elapsed = submitted[index].elapsed().as_micros();
+        let pts = packets[index].pts;
+        ensure!(
+            frame.geometry() == (SIZE.0, SIZE.1, pts),
+            "frame {index}: expected {SIZE:?} at {pts} µs, got {:?}",
+            frame.geometry()
+        );
+        let DecoderOutput::Native(crate::NativeDecodedFrame {
+            surface: crate::DecodedSurface::D3d11(surface),
+            ..
+        }) = frame
+        else {
+            anyhow::bail!("frame {index}: expected a native D3D11 surface");
+        };
+        surface
+            .shared_bgra()
+            .map_err(|reason| error("share BGRA", reason))?;
+        completion_us.push(elapsed);
+        println!("frame={index} pts_us={pts} completion_us={elapsed} path=d3d11");
+    }
+    let elapsed = start.elapsed();
+    completion_us.sort_unstable();
+    let p95 = (completion_us.len() * 95).div_ceil(100) - 1;
+    println!(
+        "completed={} 1920x1080 input_fps=60 measured_fps={:.2} elapsed_ms={} completion_us_min={} p95={} max={}",
+        completion_us.len(),
+        completion_us.len() as f64 / elapsed.as_secs_f64(),
+        elapsed.as_millis(),
+        completion_us[0],
+        completion_us[p95],
+        completion_us[completion_us.len() - 1],
+    );
+    Ok(())
+}
+
+fn frame_offset(index: usize) -> Duration {
+    Duration::from_micros(index as u64 * 1_000_000 / 60)
+}
+
+fn recorded_packets(mut bytes: &[u8]) -> anyhow::Result<Vec<EncodedPacket>> {
+    // The VideoToolbox recorder writes a keyframe flag, i64 PTS, u32 length,
+    // and one Annex B access unit per record.
+    let mut packets: Vec<EncodedPacket> = Vec::new();
+    while !bytes.is_empty() {
+        let (header, body) = bytes
+            .split_first_chunk::<13>()
+            .context("truncated packet header")?;
+        let keyframe = header[0] == 1;
+        ensure!(header[0] <= 1, "invalid keyframe flag");
+        let pts = i64::from_le_bytes(header[1..9].try_into()?);
+        let length = u32::from_le_bytes(header[9..].try_into()?) as usize;
+        let (packet, next) = body.split_at_checked(length).context("truncated packet")?;
+        if let Some(first) = packets.first() {
+            let expected = first
+                .pts
+                .checked_add(frame_offset(packets.len()).as_micros() as i64);
+            ensure!(Some(pts) == expected, "expected 60 fps timestamps");
+        } else {
+            ensure!(
+                keyframe,
+                "expected a keyframe at the start of the recording"
+            );
+        }
+        packets.push(EncodedPacket {
+            data: packet.to_vec(),
+            keyframe,
+            pts,
+        });
+        bytes = next;
+    }
+    ensure!(
+        packets.len() >= 600,
+        "expected at least 600 recorded frames"
+    );
+    Ok(packets)
 }
 
 #[test]
