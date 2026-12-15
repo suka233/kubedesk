@@ -1,0 +1,14 @@
+{
+  "app": "desktop",
+  "variants": [["zh", "light"], ["en", "light"]],
+  "formats": ["webp", "gif", "png"],
+  "website": {
+    "slot": "remote-app-short",
+    "ratio": "16:10",
+    "width": 1600,
+    "height": 1000,
+    "fit": "crop"
+  },
+  "gif": { "min_fps": 15, "max_width": 800, "max_bytes": 3000000 },
+  "readme": ["webp"]
+}

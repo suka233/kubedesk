@@ -209,8 +209,7 @@ class SplitStageModel extends ChangeNotifier {
   final lines = <({Duration at, String text, bool strong})>[];
 
   /// Puts a new line at the bottom from now on.
-  void say(String text, {bool strong = false}) =>
-      lines.add((at: _now, text: text, strong: strong));
+  void say(String text, {bool strong = false}) => lines.add((at: _now, text: text, strong: strong));
 
   /// The window and the screen have the same size.
   bool get inSync => matched != null && matched == _window;
@@ -344,7 +343,7 @@ class SplitStage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final palette = _Palette(dark);
+    final palette = StagePalette(dark);
     return Material(
       type: MaterialType.transparency,
       child: Stack(
@@ -357,13 +356,13 @@ class SplitStage extends StatelessWidget {
               child: CustomPaint(painter: _HostPainter(model, palette, words)),
             ),
           ),
-          _Heading(
+          StageHeading(
             origin: kWindowOrigin,
             title: words.windowTitle,
             role: words.windowRole,
             palette: palette,
           ),
-          _Heading(
+          StageHeading(
             origin: kHostOrigin,
             title: words.hostTitle,
             role: words.hostRole,
@@ -438,8 +437,8 @@ class _ShellBoxState extends State<_ShellBox> {
   );
 }
 
-class _Palette {
-  _Palette(this.dark)
+class StagePalette {
+  StagePalette(this.dark)
     : ink = dark ? const Color(0xFFEEF3FF) : const Color(0xFF12214A),
       inkSoft = dark ? const Color(0xB3EEF3FF) : const Color(0xB312214A),
       chip = dark ? const Color(0x38FFFFFF) : const Color(0xE6FFFFFF),
@@ -466,7 +465,7 @@ class _Palette {
   final Color bezel;
 }
 
-TextStyle _style(
+TextStyle stageText(
   BuildContext context,
   double size,
   Color color, {
@@ -481,29 +480,34 @@ TextStyle _style(
 );
 
 /// A title above one side, with the role of that side beside it.
-class _Heading extends StatelessWidget {
-  const _Heading({
+class StageHeading extends StatelessWidget {
+  const StageHeading({
+    super.key,
     required this.origin,
     required this.title,
     required this.role,
     required this.palette,
+    this.top = 58,
   });
 
   final Offset origin;
   final String title;
   final String role;
-  final _Palette palette;
+  final StagePalette palette;
+
+  /// Where the line of the heading starts, from the top of the stage.
+  final double top;
 
   @override
   Widget build(BuildContext context) => Positioned(
     left: origin.dx,
-    top: 58,
+    top: top,
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Text(
           title,
-          style: _style(context, 22, palette.ink, weight: FontWeight.w700),
+          style: stageText(context, 22, palette.ink, weight: FontWeight.w700),
         ),
         const SizedBox(width: 10),
         DecoratedBox(
@@ -515,7 +519,7 @@ class _Heading extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
             child: Text(
               role,
-              style: _style(
+              style: stageText(
                 context,
                 13,
                 palette.dark ? palette.ink : Colors.white,
@@ -540,7 +544,7 @@ class _Labels extends StatelessWidget {
 
   final SplitStageModel model;
   final SplitWords words;
-  final _Palette palette;
+  final StagePalette palette;
 
   @override
   Widget build(BuildContext context) {
@@ -585,7 +589,7 @@ class _Labels extends StatelessWidget {
             child: Text(
               words.follow,
               textAlign: TextAlign.center,
-              style: _style(context, 12.5, palette.amberInk, weight: FontWeight.w600),
+              style: stageText(context, 12.5, palette.amberInk, weight: FontWeight.w600),
             ),
           ),
         Positioned(
@@ -615,7 +619,7 @@ class _Labels extends StatelessWidget {
                 children: [
                   Text(
                     '${words.physical} ${model.physical.width.round()}×${model.physical.height.round()}',
-                    style: _style(
+                    style: stageText(
                       context,
                       14,
                       palette.ink,
@@ -625,7 +629,7 @@ class _Labels extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     words.moved,
-                    style: _style(context, 12.5, palette.inkSoft),
+                    style: stageText(context, 12.5, palette.inkSoft),
                   ),
                 ],
               ),
@@ -672,7 +676,12 @@ extension on _Labels {
               padding: EdgeInsets.symmetric(horizontal: line.strong ? 26 : 22, vertical: 10),
               child: Text(
                 line.text,
-                style: _style(context, line.strong ? 24 : 19, Colors.white, weight: FontWeight.w600),
+                style: stageText(
+                  context,
+                  line.strong ? 24 : 19,
+                  Colors.white,
+                  weight: FontWeight.w600,
+                ),
               ),
             ),
           ),
@@ -710,7 +719,7 @@ extension on _Labels {
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
               child: Text(
                 words.blackBar,
-                style: _style(context, 12.5, Colors.white, weight: FontWeight.w700),
+                style: stageText(context, 12.5, Colors.white, weight: FontWeight.w700),
               ),
             ),
           ),
@@ -739,7 +748,7 @@ class _SizeChip extends StatelessWidget {
   final Size size;
   final Color dot;
   final Color ink;
-  final _Palette palette;
+  final StagePalette palette;
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
@@ -768,7 +777,7 @@ class _SizeChip extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             label,
-            style: _style(
+            style: stageText(
               context,
               15,
               palette.dark ? palette.inkSoft : const Color(0xFF3A4660),
@@ -777,7 +786,7 @@ class _SizeChip extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             '${size.width.round()}×${size.height.round()}',
-            style: _style(context, 16, ink, weight: FontWeight.w700),
+            style: stageText(context, 16, ink, weight: FontWeight.w700),
           ),
         ],
       ),
@@ -798,7 +807,7 @@ class _LinkPainter extends CustomPainter {
   final bool sync;
   final double pause;
   final double pulse;
-  final _Palette palette;
+  final StagePalette palette;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -867,7 +876,7 @@ class _HostPainter extends CustomPainter {
   _HostPainter(this.model, this.palette, this.words) : super(repaint: model);
 
   final SplitStageModel model;
-  final _Palette palette;
+  final StagePalette palette;
   final SplitWords words;
 
   static const _thumbnail = Rect.fromLTWH(970, 548, 100, 62.5);

@@ -4,7 +4,9 @@
 
 KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-end encryption. Control other computers, let others control yours, and run the server yourself.
 
-> **Next up: RemoteApp for the Mac.** While using SuperMemo, I spent some time with Windows RemoteApp. The next version is planned to follow that idea on the Mac: use apps on a remote Mac right on your own desktop, as if they were local, such as WeChat, a browser or Claude Code signed in on that Mac.
+> **Remote apps are here (preview).** On Windows or on a Mac, use an app of another Mac as a window of your own, like Windows RemoteApp but for the apps of a Mac, such as WeChat, a browser or Claude Code signed in on that Mac. Each window opens on your desktop, so you can move it, resize it and put it next to your other windows, and the Mac's own screen stays as it was. The controlled computer must be a Mac (macOS 14 or later), and it has to allow virtual displays first, under Settings › Host security.
+
+![Remote apps: a Windows PC on the left and the Mac it controls on the right. A browser is opened as a second remote app, and its window appears on Windows next to the Notes window, while on the Mac both apps sit on hidden stage screens that are not on its own display.](docs/media/remote-app-short.en.webp)
 
 <!-- Badges: add the CI, release and license badges here once the repository is public. -->
 
@@ -83,17 +85,17 @@ This is a real recording, not an interface mock-up. On the left is the web contr
 
 | Platform | Control other computers | Be controlled |
 | --- | --- | --- |
-| Windows | Desktop app | Desktop app |
-| macOS (Apple silicon) | Desktop app | Desktop app; virtual displays and window matching are experimental |
+| Windows | Desktop app; remote apps of a Mac (preview) | Desktop app |
+| macOS (Apple silicon and Intel) | Desktop app; remote apps of another Mac (preview) | Desktop app; virtual displays and window matching are experimental, remote apps are a preview |
 | Android | App | Experimental |
 | iOS | Coming soon | No |
-| Linux desktop app (x86_64) | Desktop app, in X11 and Wayland sessions | X11 sessions, experimental; not in Wayland sessions |
+| Linux desktop app (x86_64, arm64) | Desktop app, on X11 and Wayland desktops | GNOME Wayland (through the desktop's remote desktop permission) and X11 desktops; background service with the `.deb` |
 | Linux command line | Command line | X11 desktops, and the command line |
 | Browser | Web controller, nothing to install | No |
 
 ## Download
 
-Get the installers for Windows, macOS and Android from the [download page](https://desk.usekube.com/en/download/) on the website. Check the SHA-256 value shown there before you install.
+Get the installers for Windows, macOS, Android and Linux from the [download page](https://desk.usekube.com/en/download/) on the website. Check the SHA-256 value shown there before you install.
 
 If you use desktop version 0.1.0, install 0.1.1 manually to enable automatic update checks.
 
@@ -101,12 +103,12 @@ If you use desktop version 0.1.0, install 0.1.1 manually to enable automatic upd
 
 ### Linux desktop app
 
-Download one of these from the [GitHub Releases](https://github.com/suka233/kubedesk/releases) page, where `<version>` is the release number:
+Download one of these from the [GitHub Releases](https://github.com/suka233/kubedesk/releases) page, where `<version>` is the release number. Each comes for two CPU architectures, `x86_64` (Intel, AMD) and `aarch64` (arm64); run `uname -m` if you are not sure:
 
-- `KubeDesk-<version>-linux-x86_64.deb`
-- `KubeDesk-<version>-linux-x86_64.AppImage`
+- `KubeDesk-<version>-linux-x86_64.deb` and `KubeDesk-<version>-linux-aarch64.deb`: for Debian, Ubuntu and derivatives, with the background service
+- `KubeDesk-<version>-linux-x86_64.AppImage` and `KubeDesk-<version>-linux-aarch64.AppImage`: for other distributions, the app only
 
-Check the SHA-256 value against `SHA256SUMS` in the same release, then install:
+Check the SHA-256 value against `SHA256SUMS.txt` in the same release, then install (on arm64, use `aarch64` in the file name):
 
 ```bash
 # .deb package
@@ -117,11 +119,13 @@ chmod +x KubeDesk-<version>-linux-x86_64.AppImage
 ./KubeDesk-<version>-linux-x86_64.AppImage
 ```
 
-It runs on x86_64 with Ubuntu 22.04 or later, deepin 25, and other recent distributions.
+It runs on Ubuntu 22.04 or later, deepin 25, and other recent distributions (glibc 2.35 or newer).
 
-- **Control other computers:** works in both X11 and Wayland sessions.
-- **Be controlled (experimental):** works in X11 sessions. Others can connect only while the app is open, and unattended access, the lock screen and the login screen are not supported.
-- **Wayland sessions:** this computer cannot be controlled yet, and the app says so on its home screen. To be controlled, sign out and choose the X11 (Xorg) session on the login screen. Some newer distributions no longer offer one; there the app can only control other computers.
+- **Control other computers:** works on X11 and Wayland desktops.
+- **Be controlled:** GNOME Wayland goes through the desktop's remote desktop permission. The first time someone connects, GNOME shows a "Remote Desktop" box: allow remote interaction and click "Share", and it does not ask again. X11 desktops such as deepin work directly.
+- **Background service (`.deb` only):** it starts with the computer and accepts connections while the app is closed. With a fixed password it supports unattended access, and you can connect and sign in at an X11 login screen. The AppImage has no service, so others can connect only while the app is open.
+- **Login screen and lock screen (experimental, off by default):** a setting turns on capture through DRM for the Wayland login screen and the GNOME lock screen.
+- **Known limits:** on GNOME Wayland, characters missing from the current keyboard layout, such as Chinese, cannot be typed; there is no sound at the login screen.
 - **Updates:** the Linux app does not install updates itself. When a new version is out, it tells you and opens the download page in your browser; install the new package the same way as the first one.
 
 The Linux command line is a separate program, `kubedesk`; see the [command line README](crates/kd-cli/README.md).
