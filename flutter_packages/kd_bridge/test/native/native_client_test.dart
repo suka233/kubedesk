@@ -617,7 +617,6 @@ void main() {
     final failures = <DisplayStreamFailure>[];
     addTearDown(displays.displayTextureChanges.listen(maps.add).cancel);
     addTearDown(displays.displayFailures.listen(failures.add).cancel);
-    final recoveries = expectLater(displays.displayRecoveries, emitsInOrder([10, emitsDone]));
     expect(displays.subscribedDisplayIds, isEmpty);
     expect(displays.textureIdForDisplay(9), isNull);
     expect(displays.textureIdForDisplay(10), isNull);
@@ -633,12 +632,49 @@ void main() {
     ]);
     expect(failures.map((failure) => (failure.displayId, failure.code)), [(10, 'capture_failed')]);
 
+    final stage = session as AppViewStagePresentation;
+    final stageChanges = <int?>[];
+    addTearDown(
+      stage.appStageFrameChanges.listen((_) {
+        stageChanges.add(stage.appStageFrame(10)?.generation);
+      }).cancel,
+    );
+    api.emit(
+      'app_stage_frame',
+      '{"display_id":10,"texture_id":43,"layout_generation":3,'
+          '"width":160,"height":90,"crops":{"41":[5,10,80,40],"42":[90,3,30,20]}}',
+      sessionId: 'viewer',
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(stageChanges, [3]);
+    expect(stage.appStageFrame(10)?.textureId, 43);
+    expect(stage.appStageFrame(10)?.size, const Size(160, 90));
+    expect(stage.appStageFrame(10)?.crops, {
+      41: const Rect.fromLTWH(5, 10, 80, 40),
+      42: const Rect.fromLTWH(90, 3, 30, 20),
+    });
+
+    final recoveries = expectLater(displays.displayRecoveries, emitsInOrder([10, emitsDone]));
     api.emit('display_recovered', '{"id":10}', sessionId: 'viewer');
     api.emit('display_textures', '{"ids":[9],"textures":{"9":42}}', sessionId: 'viewer');
     await Future<void>.delayed(Duration.zero);
     expect(displays.subscribedDisplayIds, [9]);
     expect(maps.last, {9: 42});
     expect(displays.textureIdForDisplay(10), isNull);
+    expect(stageChanges, [3, null]);
+
+    final presentation = session as SessionFramePresentation;
+    api.emit('first_frame', '{"display_id":9,"texture_id":42}', sessionId: 'viewer');
+    api.emit('display_textures', '{"ids":[],"textures":{"9":42}}', sessionId: 'viewer');
+    await Future<void>.delayed(Duration.zero);
+    expect(displays.subscribedDisplayIds, isEmpty);
+    expect(displays.textureIdForDisplay(9), 42);
+    expect(presentation.hasPresentedFrame(displayId: 9), isTrue);
+    api.emit('display_textures', '{"ids":[9],"textures":{"9":42}}', sessionId: 'viewer');
+    await Future<void>.delayed(Duration.zero);
+    expect(displays.subscribedDisplayIds, [9]);
+    expect(presentation.hasPresentedFrame(displayId: 9), isTrue);
+
     api.emit('closed', 'normal', sessionId: 'viewer');
     await recoveries;
   });

@@ -32,7 +32,7 @@ class SessionLoadWatch extends ChangeNotifier {
     live.frames.addListener(_onFrame);
     if (session case final SessionFramePresentation presentation when usePresentation) {
       _presentation = presentation;
-      _subscriptions.add(presentation.framePresentationChanges.listen((_) => _onPresentation()));
+      _subscriptions.add(presentation.framePresentationChanges.listen((_) => _onPicture()));
       if (session.displayAccess case final access?) {
         _subscriptions.addAll([
           access.displayFailures.listen((failure) {
@@ -125,13 +125,6 @@ class SessionLoadWatch extends ChangeNotifier {
     if (_picture) return;
     _look();
     if (_picture) notifyListeners();
-  }
-
-  void _onPresentation() {
-    final previouslyShown = _picture;
-    _picture = false;
-    _look();
-    if (_picture != previouslyShown) notifyListeners();
   }
 
   /// Takes stock of what the session shows now.

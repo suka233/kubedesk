@@ -21,6 +21,25 @@ MockRemoteSession _mac(String id, {MockOptions options = const MockOptions.test(
       peerPlatform: DevicePlatform.macos,
     );
 
+class _RetainingMac extends MockRemoteSession implements SessionDisplayTextureRetention {
+  _RetainingMac()
+    : super(
+        options: const MockOptions.test(),
+        sessionId: 'retaining',
+        peerId: 'example-mac',
+        peerName: 'Office Mac',
+        peerPlatform: DevicePlatform.macos,
+      );
+
+  final requests = <(List<int>, Set<int>?)>[];
+
+  @override
+  Future<void> subscribeDisplays(List<int> displayIds, {Set<int>? retainTextures}) async {
+    requests.add((displayIds, retainTextures));
+    await super.subscribeDisplays(displayIds);
+  }
+}
+
 void main() {
   late FakeWindowHost host;
   late Workspace ws;
@@ -66,7 +85,7 @@ void main() {
         final tab = ws.mainWindow.activeTab!;
         expect(tab.session, same(a));
         expect(tab.displayId, 2);
-        expect(a.subscribedDisplayIds, [2]);
+        expect(a.subscribedDisplayIds, [1, 2]);
         expect(ws.windows, hasLength(1));
 
         expect(await views.openWindow(2, controls: controls, title: title), isTrue);
@@ -78,7 +97,7 @@ void main() {
         await settleSubscriptions();
         expect(ws.windows, hasLength(1));
         expect(ws.mainWindow.activeTab, same(tab));
-        expect(a.subscribedDisplayIds, [2]);
+        expect(a.subscribedDisplayIds, [1, 2]);
       },
     );
 
@@ -101,7 +120,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(ws.mainWindow.activeTab, same(main));
         expect(ws.windows, hasLength(1));
-        expect(session.subscribedDisplayIds, [1]);
+        expect(session.subscribedDisplayIds, enabled ? [1, 2] : [1]);
         expect(main.title, enabled ? 'Office Mac · Display 1' : 'Office Mac');
         final second = ws.tabById(Workspace.displayTabId(session, 2));
         if (enabled) {
@@ -110,7 +129,7 @@ void main() {
           await ws.closeTab(main.id);
           await Future<void>.delayed(Duration.zero);
           expect(session.currentState.isClosed, isFalse);
-          expect(session.subscribedDisplayIds, isEmpty);
+          expect(session.subscribedDisplayIds, [2]);
           ws.activateTab(second.id);
           await settleSubscriptions();
           expect(session.subscribedDisplayIds, [2]);
@@ -330,7 +349,7 @@ void main() {
   });
 
   group('with the displays of the session', () {
-    test('only visible desktop tabs keep their streams beside a remote app', () async {
+    test('desktop tabs keep their streams until the window minimizes or closes', () async {
       final s = _mac('m', options: const MockOptions.test(remoteVirtualDisplays: true));
       addTearDown(s.close);
       final desktop = ws.openSession(s);
@@ -348,22 +367,30 @@ void main() {
       await settleSubscriptions();
       expect(s.subscribedDisplayIds, [1, app.id]);
 
-      await views.openWindow(2, controls: ws.mainWindow.controls, title: 'Display 2');
+      await views.openTab(2, controls: ws.mainWindow.controls, title: 'Display 2', activate: false);
       await settleSubscriptions();
       expect(s.subscribedDisplayIds, [1, 2, app.id]);
+      final displayTab = Workspace.displayTabId(s, 2);
+      final subscriptions = <List<int>>[];
+      addTearDown(s.displaySubscriptionChanges.listen(subscriptions.add).cancel);
+      ws.activateTab(displayTab);
+      await settleSubscriptions();
       ws.activateTab(homeTabId);
       await settleSubscriptions();
-      expect(s.subscribedDisplayIds, [2, app.id]);
       ws.activateTab(desktop.id);
       await settleSubscriptions();
+      expect(subscriptions, isEmpty);
       expect(s.subscribedDisplayIds, [1, 2, app.id]);
 
       host.emit(WindowVisibilityChanged(ws.mainWindow.viewId, false));
       await settleSubscriptions();
-      expect(s.subscribedDisplayIds, [2, app.id]);
+      expect(s.subscribedDisplayIds, [app.id]);
       host.emit(WindowVisibilityChanged(ws.mainWindow.viewId, true));
       await settleSubscriptions();
       expect(s.subscribedDisplayIds, [1, 2, app.id]);
+      await ws.closeTab(displayTab);
+      await settleSubscriptions();
+      expect(s.subscribedDisplayIds, [1, app.id]);
     });
 
     test('a window subscribes its display, and closing it lets go again', () async {
@@ -381,6 +408,29 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(views.windowDisplays, isEmpty);
       expect(s.subscribedDisplayIds, [1]);
+      expect(s.isClosed, isFalse);
+    });
+
+    test('closing a minimized window releases its frozen texture', () async {
+      final s = _RetainingMac();
+      addTearDown(s.close);
+      ws.openSession(s);
+      await SessionDisplayViews.of(s)!.openWindow(
+        2,
+        controls: ws.mainWindow.controls,
+        title: 'Display 2',
+      );
+      final window = ws.windowOfTab(Workspace.displayTabId(s, 2))!;
+
+      host.emit(WindowVisibilityChanged(window.viewId, false));
+      await settleSubscriptions();
+      expect(s.requests.last.$1, [1]);
+      expect(s.requests.last.$2, {2});
+
+      await ws.closeWindowNow(window.viewId);
+      await settleSubscriptions();
+      expect(s.requests.last.$1, [1]);
+      expect(s.requests.last.$2, isEmpty);
       expect(s.isClosed, isFalse);
     });
 

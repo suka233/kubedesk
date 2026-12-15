@@ -17,7 +17,8 @@ use kd_sdk::unstable_internal::{
     internal::{
         kd_proto::v1::DisplayKind,
         kd_session::runtime::{
-            DisplayPresentationReceiver, PresentationFrame, VideoMeasurement, VideoPresentation,
+            AppViewStageLayout, DisplayPresentationReceiver, PresentationFrame, VideoMeasurement,
+            VideoPresentation,
         },
     },
 };
@@ -41,6 +42,7 @@ use crate::{
 pub(crate) enum Request {
     SubscribeDisplays {
         ids: Vec<u64>,
+        retain_textures: Option<BTreeSet<u64>>,
     },
     AddVirtualDisplay {
         width: u32,
@@ -451,6 +453,55 @@ pub(crate) fn app_view_window(window: &kd_sdk::AppViewWindow) -> serde_json::Val
     })
 }
 
+pub(crate) fn closed_app_window_streams(
+    snapshot: &kd_sdk::AppViewWindows,
+    window_ids: &[u64],
+) -> BTreeSet<u64> {
+    let mut closed = BTreeSet::new();
+    let mut open = BTreeSet::new();
+    for window in &snapshot.windows {
+        if window.parent_window_id.is_none()
+            && let Some(stream_id) = window.stream_id
+        {
+            if window_ids.contains(&window.window_id) {
+                closed.insert(stream_id);
+            } else {
+                open.insert(stream_id);
+            }
+        }
+    }
+    closed.retain(|id| !open.contains(id));
+    closed
+}
+
+#[cfg(test)]
+#[test]
+fn closing_app_windows_releases_only_streams_without_an_open_window() {
+    let window = |window_id, stream_id, parent_window_id| kd_sdk::AppViewWindow {
+        window_id,
+        stream_id: Some(stream_id),
+        parent_window_id,
+        ..Default::default()
+    };
+    let snapshot = kd_sdk::AppViewWindows {
+        windows: vec![
+            window(41, 7, None),
+            window(42, 7, None),
+            window(43, 9, None),
+            window(44, 7, Some(41)),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        closed_app_window_streams(&snapshot, &[41, 43]),
+        BTreeSet::from([9])
+    );
+    assert_eq!(
+        closed_app_window_streams(&snapshot, &[41, 42]),
+        BTreeSet::from([7])
+    );
+}
+
 fn app_view_windows(snapshot: &kd_sdk::AppViewWindows, send_icon: bool) -> serde_json::Value {
     let windows: Vec<_> = snapshot.windows.iter().map(app_view_window).collect();
     let mut payload = json!({
@@ -645,19 +696,28 @@ pub(crate) struct Output {
 
 struct OutputRegistration {
     id: Cell<i64>,
+    pending_cpu: Cell<Option<i64>>,
     changes: Option<watch::Sender<()>>,
 }
 
 impl OutputRegistration {
-    async fn switch_to_cpu(&self) -> Option<i64> {
-        let changes = self.changes.as_ref()?;
+    async fn prepare_cpu(&self) -> Option<i64> {
+        self.changes.as_ref()?;
         if !matches!(texture::target(self.id.get()), DecodeTarget::D3d11(_)) {
             return None;
         }
         let id = texture::register().await.ok()?;
-        texture::unregister(self.id.replace(id));
-        changes.send_replace(());
+        self.pending_cpu.set(Some(id));
         Some(id)
+    }
+
+    fn publish_cpu(&self, id: i64) {
+        self.pending_cpu.set(None);
+        texture::unregister(self.id.replace(id));
+        self.changes
+            .as_ref()
+            .expect("display texture changes")
+            .send_replace(());
     }
 }
 
@@ -760,6 +820,103 @@ struct Submission {
     path: &'static str,
     conversion_ms: f64,
     submit_ms: f64,
+}
+
+impl Submission {
+    fn stage_event(
+        &self,
+        session_id: &str,
+        (display_id, width, height): (u64, u32, u32),
+        texture_id: i64,
+        layout: Option<&AppViewStageLayout>,
+        last: &mut Option<(u64, i64, u64)>,
+    ) -> Option<NativeEvent> {
+        let layout = layout?;
+        let key = (display_id, texture_id, layout.generation);
+        if last.replace(key) == Some(key) {
+            return None;
+        }
+        let crops: BTreeMap<_, _> = layout
+            .crops
+            .iter()
+            .map(|(&id, crop)| (id, [crop.x, crop.y, crop.width, crop.height]))
+            .collect();
+        tracing::info!(target: "kd_flutter::app_view", event = "app_stage_frame", %session_id,
+            display_id, texture_id, layout_generation = layout.generation, crop_count = crops.len(),
+            path = self.path, "shared app stage frame submitted");
+        Some(NativeEvent {
+            kind: "app_stage_frame".into(),
+            session_id: session_id.into(),
+            text: json!({
+                "display_id": display_id, "texture_id": texture_id,
+                "layout_generation": layout.generation,
+                "width": width, "height": height, "crops": crops,
+            })
+            .to_string(),
+            ..Default::default()
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn windows_texture_submissions_report_their_stage_layout() {
+    use kd_sdk::unstable_internal::internal::kd_proto::v1::AppViewStageRect;
+
+    let mut layout = AppViewStageLayout {
+        generation: 3,
+        crops: BTreeMap::from([(
+            41,
+            AppViewStageRect {
+                x: 5,
+                y: 10,
+                width: 80,
+                height: 40,
+                layout_generation: 3,
+            },
+        )]),
+    };
+    let mut last = None;
+    let geometry = (7, 160, 90);
+    for (path, texture_id) in [("dxgi_shared", 12), ("cpu", 13)] {
+        let submission = Submission {
+            path,
+            submit_ms: 0.0,
+            conversion_ms: 0.0,
+        };
+        assert!(
+            submission
+                .stage_event("session", geometry, texture_id, None, &mut last)
+                .is_none()
+        );
+        let event = submission
+            .stage_event("session", geometry, texture_id, Some(&layout), &mut last)
+            .unwrap();
+        assert_eq!(event.kind, "app_stage_frame");
+        assert_eq!(event.session_id, "session");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&event.text).unwrap(),
+            json!({
+                "display_id": 7, "texture_id": texture_id, "layout_generation": 3,
+                "width": 160, "height": 90, "crops": {"41": [5, 10, 80, 40]},
+            })
+        );
+        assert!(
+            submission
+                .stage_event("session", geometry, texture_id, Some(&layout), &mut last)
+                .is_none()
+        );
+    }
+    layout.generation = 4;
+    let cpu = Submission {
+        path: "cpu",
+        submit_ms: 0.0,
+        conversion_ms: 0.0,
+    };
+    assert!(
+        cpu.stage_event("session", geometry, 13, Some(&layout), &mut last)
+            .is_some()
+    );
 }
 
 fn mark_submitted(frame: &PresentationFrame, timing: Option<&VideoMeasurement>) {
@@ -871,6 +1028,7 @@ impl Output {
         let (frames, mut received) = watch::channel::<Option<Arc<TextureFrame>>>(None);
         let registration = Rc::new(OutputRegistration {
             id: Cell::new(texture_id),
+            pending_cpu: Cell::new(None),
             changes: texture_changes,
         });
         let worker_registration = registration.clone();
@@ -902,8 +1060,11 @@ impl Output {
                     .match_generation
                     .as_ref()
                     .map(|(generation, _)| *generation);
-                let mut texture_id = worker_registration.id.get();
-                let original_texture = texture_id;
+                let original_texture = worker_registration.id.get();
+                let mut texture_id = worker_registration
+                    .pending_cpu
+                    .get()
+                    .unwrap_or(original_texture);
                 let mut log_drop = |reason, error: Option<&str>| {
                     if generation.is_some() {
                         if frame_drop_log_due(&mut match_dropped, reason) {
@@ -918,14 +1079,22 @@ impl Output {
                 // Coalesce on receive, while letting a stalled texture publish
                 // even when the decoder outpaces conversion or GPU import.
                 let geometry = (display_id, width, height);
-                let needs_frame = presented_geometry != Some(geometry)
+                let stage = next.frame.stage_layout();
+                let needs_frame = texture_id != original_texture
+                    || presented_geometry != Some(geometry)
+                    || stage.is_some_and(|layout| {
+                        presented_stage != Some((display_id, texture_id, layout.generation))
+                    })
                     || last_presented.elapsed() >= MAX_SUPERSESSION_WAIT;
                 if let Some(reason) = next.stale_reason(&received, needs_frame) {
                     log_drop(reason, None);
                     continue;
                 }
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
-                let native = if !cpu_fallback && next.frame.native().is_some() {
+                let native = if !cpu_fallback
+                    && texture_id == original_texture
+                    && next.frame.native().is_some()
+                {
                     match submit_native(
                         texture_id,
                         next.clone(),
@@ -950,7 +1119,7 @@ impl Output {
                             if texture::target(texture_id) != DecodeTarget::Cpu {
                                 request_cpu_output(&next.frame);
                             }
-                            if let Some(id) = worker_registration.switch_to_cpu().await {
+                            if let Some(id) = worker_registration.prepare_cpu().await {
                                 texture_id = id;
                             }
                             tracing::info!(target: "kd_codec", %session_id, display_id, texture_id, path = "cpu", %error,
@@ -975,8 +1144,9 @@ impl Output {
                         )
                         .await;
                         if matches!(submission, Err(("cpu_texture_rejected", _)))
+                            && texture_id == original_texture
                             && next.stale_reason(&received, needs_frame).is_none()
-                            && let Some(id) = worker_registration.switch_to_cpu().await
+                            && let Some(id) = worker_registration.prepare_cpu().await
                         {
                             texture_id = id;
                             if next.frame.native().is_some() {
@@ -995,12 +1165,6 @@ impl Output {
                         }
                     }
                 };
-                if texture_id != original_texture {
-                    presented_geometry = None;
-                    tracing::info!(target: "kd_codec", event = "texture_cpu_fallback", %session_id,
-                        display_id, texture_id, previous_texture_id = original_texture,
-                        "display switched to a CPU pixel buffer");
-                }
                 let submission = match submission {
                     Ok(submission) => submission,
                     Err((reason, error)) => {
@@ -1008,6 +1172,14 @@ impl Output {
                         continue;
                     }
                 };
+                if texture_id != original_texture {
+                    // Leave the last picture registered until its replacement accepts a frame.
+                    worker_registration.publish_cpu(texture_id);
+                    presented_geometry = None;
+                    tracing::info!(target: "kd_codec", event = "texture_cpu_fallback", %session_id,
+                        display_id, texture_id, previous_texture_id = original_texture,
+                        "display switched to a CPU pixel buffer");
+                }
                 last_presented = Instant::now();
                 {
                     let mut metrics = worker_metrics
@@ -1028,26 +1200,14 @@ impl Output {
                 {
                     continue;
                 }
-                if let Some(layout) = next.frame.stage_layout()
-                    && presented_stage.replace((display_id, texture_id, layout.generation))
-                        != Some((display_id, texture_id, layout.generation))
-                {
-                    let crops: BTreeMap<_, _> = layout
-                        .crops
-                        .iter()
-                        .map(|(&id, crop)| (id, [crop.x, crop.y, crop.width, crop.height]))
-                        .collect();
-                    emit(NativeEvent {
-                        kind: "app_stage_frame".into(),
-                        session_id: session_id.to_string(),
-                        text: json!({
-                            "display_id": display_id, "texture_id": texture_id,
-                            "layout_generation": layout.generation,
-                            "width": width, "height": height, "crops": crops,
-                        })
-                        .to_string(),
-                        ..Default::default()
-                    });
+                if let Some(event) = submission.stage_event(
+                    &session_id,
+                    geometry,
+                    texture_id,
+                    stage,
+                    &mut presented_stage,
+                ) {
+                    emit(event);
                 }
                 let new_match = generation.is_some_and(|generation| generation != presented_match);
                 let old_geometry = presented_geometry.replace(geometry);
@@ -1165,6 +1325,9 @@ impl Output {
     async fn stop(self) -> i64 {
         drop(self.frames);
         let _ = self.worker.await;
+        if let Some(id) = self.registration.pending_cpu.take() {
+            texture::unregister(id);
+        }
         self.registration.id.get()
     }
 
@@ -1187,10 +1350,13 @@ pub(crate) struct Textures {
     pub(crate) enabled: bool,
     ids: Vec<u64>,
     streams: BTreeMap<u64, (DisplayPresentationReceiver, Output)>,
+    keep_textures: BTreeSet<u64>,
+    // A minimized display only needs the registration holding the last picture.
+    frozen: BTreeMap<u64, i64>,
     primary_desktop: Option<u64>,
     match_presented: watch::Sender<u64>,
     changes: watch::Sender<()>,
-    logged_resources: Option<(usize, usize)>,
+    logged_resources: Option<(usize, usize, usize)>,
 }
 
 impl Textures {
@@ -1199,6 +1365,8 @@ impl Textures {
             enabled: false,
             ids: Vec::new(),
             streams: BTreeMap::new(),
+            keep_textures: BTreeSet::new(),
+            frozen: BTreeMap::new(),
             primary_desktop: None,
             match_presented,
             changes: watch::channel(()).0,
@@ -1214,6 +1382,10 @@ impl Textures {
         self.streams.get(&id).map(|(_, output)| output)
     }
 
+    pub(crate) fn retain_textures(&mut self, ids: BTreeSet<u64>) {
+        self.keep_textures = ids;
+    }
+
     /// Registers a display texture before publishing the new subscription.
     pub(crate) async fn prepare_output(
         &mut self,
@@ -1222,7 +1394,11 @@ impl Textures {
         session_id: &str,
     ) {
         if let std::collections::btree_map::Entry::Vacant(entry) = self.streams.entry(id) {
-            match texture::register_video().await {
+            let registration = match self.frozen.remove(&id) {
+                Some(texture_id) => Ok(texture_id),
+                None => texture::register_video().await,
+            };
+            match registration {
                 Ok(texture_id) => {
                     entry.insert((
                         presentation.for_display(id),
@@ -1251,9 +1427,27 @@ impl Textures {
         generation: u64,
     ) {
         let ids = session.subscribed_displays();
-        if ids == self.ids && self.streams.keys().all(|id| ids.contains(id)) {
+        if ids == self.ids
+            && self.streams.keys().all(|id| ids.contains(id))
+            && self.frozen.keys().all(|id| self.keep_textures.contains(id))
+        {
             self.log_resources(session_id, true);
             return;
+        }
+        let displays = session.displays().now_or_never().and_then(Result::ok);
+        let is_desktop = |id| {
+            displays.as_ref().is_some_and(|list| {
+                list.displays.iter().any(|display| {
+                    display.id == id
+                        && !matches!(
+                            display.kind(),
+                            DisplayKind::AppView | DisplayKind::AppViewWindow
+                        )
+                })
+            })
+        };
+        if displays.is_some() {
+            self.keep_textures.retain(|&id| is_desktop(id));
         }
         if self.enabled {
             let removed: Vec<_> = self
@@ -1264,34 +1458,35 @@ impl Textures {
                 .collect();
             for id in removed {
                 if let Some((_, output)) = self.streams.remove(&id) {
-                    output.close().await;
+                    let texture_id = output.stop().await;
+                    if self.keep_textures.contains(&id) {
+                        self.frozen.insert(id, texture_id);
+                    } else {
+                        texture::unregister(texture_id);
+                    }
                 }
             }
             for &id in &ids {
                 self.prepare_output(id, presentation, session_id).await;
             }
+            self.frozen.retain(|id, texture_id| {
+                let keep = self.keep_textures.contains(id);
+                if !keep {
+                    texture::unregister(*texture_id);
+                }
+                keep
+            });
         }
         // The session texture is only used by the desktop or workspace. An
         // app window uses its own registration, even if it is first in the
         // subscription while the desktop is hidden.
-        self.primary_desktop = ids.first().copied().filter(|id| {
-            session
-                .displays()
-                .now_or_never()
-                .and_then(Result::ok)
-                .is_some_and(|list| {
-                    list.displays.iter().any(|display| {
-                        display.id == *id
-                            && !matches!(
-                                display.kind(),
-                                DisplayKind::AppView | DisplayKind::AppViewWindow
-                            )
-                    })
-                })
-        });
+        self.primary_desktop = ids.first().copied().filter(|&id| is_desktop(id));
+        let changed = ids != self.ids;
         self.ids = ids;
-        tracing::info!(target: "kd_flutter::app_view", event = "stream_subscription", %session_id,
-            display_ids = ?self.ids, per_display_textures = self.enabled);
+        if changed {
+            tracing::info!(target: "kd_flutter::app_view", event = "stream_subscription", %session_id,
+                display_ids = ?self.ids, per_display_textures = self.enabled);
+        }
         self.log_resources(session_id, true);
         self.publish(session_id, generation);
     }
@@ -1299,22 +1494,24 @@ impl Textures {
     pub(crate) fn log_resources(&mut self, session_id: &str, has_main_texture: bool) {
         let counts = (
             self.ids.len(),
-            self.streams.len() + usize::from(has_main_texture),
+            self.streams.len() + self.frozen.len() + usize::from(has_main_texture),
+            self.frozen.len(),
         );
         if self.logged_resources.replace(counts) != Some(counts) {
             tracing::info!(target: "kd_flutter::app_view", event = "video_resources", %session_id,
-                subscribed_streams = counts.0, texture_count = counts.1,
+                subscribed_streams = counts.0, texture_count = counts.1, frozen_textures = counts.2,
                 "viewer video resources changed");
         }
     }
 
     pub(crate) fn publish(&self, session_id: &str, generation: u64) {
-        let textures: BTreeMap<_, _> = self
-            .streams
-            .iter()
-            .filter(|(id, _)| self.ids.contains(id))
-            .map(|(&id, (_, output))| (id, output.registration.id.get()))
-            .collect();
+        let mut textures = self.frozen.clone();
+        textures.extend(
+            self.streams
+                .iter()
+                .filter(|(id, _)| self.ids.contains(id))
+                .map(|(&id, (_, output))| (id, output.registration.id.get())),
+        );
         emit(NativeEvent {
             kind: "display_textures".into(),
             session_id: session_id.into(),
@@ -1389,8 +1586,12 @@ impl Textures {
         for (_, (_, output)) in std::mem::take(&mut self.streams) {
             output.close().await;
         }
+        for (_, texture_id) in std::mem::take(&mut self.frozen) {
+            texture::unregister(texture_id);
+        }
         self.enabled = false;
         self.ids.clear();
+        self.keep_textures.clear();
         self.primary_desktop = None;
     }
 }
