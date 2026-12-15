@@ -1,57 +1,60 @@
-use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use crate::{Error, Result};
 
-const MAX_CONSECUTIVE_TIMEOUTS: u8 = 3;
 pub(crate) const WAIT_OPERATION: &str = "wait for decoder GPU completion";
+const STALL_LIMIT: Duration = Duration::from_millis(120);
+const INPUTS_PER_BATCH: u8 = 4;
 
-#[derive(Clone)]
-pub(crate) struct GpuCompletion<T> {
-    consecutive_timeouts: u8,
-    pending: VecDeque<T>,
+pub(crate) struct GpuCompletion<S, T> {
+    pub(crate) latest: Option<S>,
+    pending: Option<(Instant, T)>,
+    inputs: u8,
 }
 
-impl<T> GpuCompletion<T> {
+impl<S, T> GpuCompletion<S, T> {
     pub(crate) fn new() -> Self {
         Self {
-            consecutive_timeouts: 0,
-            pending: VecDeque::new(),
+            latest: None,
+            pending: None,
+            inputs: 0,
         }
     }
 
-    pub(crate) fn finish(&mut self, frame: T, pts: i64, completed: Result<bool>) -> Result<()> {
-        if let Ok(true) = completed {
-            // An event on the immediate context also covers earlier conversions.
-            self.pending.clear();
-            self.consecutive_timeouts = 0;
-            return Ok(());
-        }
+    pub(crate) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
 
-        // Keep the input sample alive until the GPU finishes reading its slice.
-        self.pending.push_back(frame);
-        completed?;
-        self.consecutive_timeouts = self.consecutive_timeouts.saturating_add(1);
-        if self.consecutive_timeouts < MAX_CONSECUTIVE_TIMEOUTS {
-            Err(Error::DecodeOutputTimedOut { pts })
-        } else {
-            Err(Error::Codec {
+    pub(crate) fn input_budget_used(&self) -> bool {
+        self.inputs == INPUTS_PER_BATCH
+    }
+
+    pub(crate) fn accepted_input(&mut self) {
+        debug_assert!(!self.input_budget_used());
+        self.inputs += 1;
+    }
+
+    pub(crate) fn start(&mut self, frame: T, now: Instant) {
+        assert!(!self.pending());
+        self.pending = Some((now, frame));
+        self.inputs = 0;
+    }
+
+    pub(crate) fn poll(&mut self, now: Instant, ready: bool) -> Result<Option<(Duration, T)>> {
+        let Some((started, _)) = self.pending.as_ref() else {
+            return Ok(None);
+        };
+        let elapsed = now.saturating_duration_since(*started);
+        if ready {
+            return Ok(self.pending.take().map(|(_, frame)| (elapsed, frame)));
+        }
+        if elapsed >= STALL_LIMIT {
+            // The caller tears down the transform before releasing the input sample.
+            return Err(Error::WorkerTimedOut {
                 operation: WAIT_OPERATION,
-                message: format!("{MAX_CONSECUTIVE_TIMEOUTS} consecutive timeouts"),
-            })
+            });
         }
-    }
-
-    pub(crate) fn release_completed(
-        &mut self,
-        mut completed: impl FnMut(&T) -> Result<bool>,
-    ) -> Result<()> {
-        while let Some(frame) = self.pending.front() {
-            if !completed(frame)? {
-                break;
-            }
-            self.pending.pop_front();
-        }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -60,53 +63,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn occasional_gpu_completion_timeouts_drop_frames_without_fallback() {
+    fn busy_gpu_keeps_only_the_latest_unsubmitted_picture() {
         let mut completion = GpuCompletion::new();
-        let queries = [false, true, false, false, true, false];
-        for (pts, ready) in (1..).zip(queries) {
-            let result = completion.finish(pts, pts, Ok(ready));
-            if ready {
-                result.unwrap();
-                assert!(completion.pending.is_empty());
-            } else {
-                assert!(
-                    matches!(result, Err(Error::DecodeOutputTimedOut { pts: dropped }) if dropped == pts)
-                );
-                assert_eq!(completion.pending.back(), Some(&pts));
-            }
+        let now = Instant::now();
+        completion.start(1, now);
+        for pts in 2..=6 {
+            completion.latest = Some(pts);
+            assert!(completion.poll(now, false).unwrap().is_none());
         }
+        assert_eq!(completion.poll(now, true).unwrap().unwrap().1, 1);
+        assert!(!completion.pending());
+        assert_eq!(completion.latest.take(), Some(6));
+        assert!(completion.poll(now, true).unwrap().is_none());
     }
 
     #[test]
-    fn three_consecutive_gpu_completion_timeouts_trigger_fallback() {
-        let mut completion = GpuCompletion::new();
-        for pts in 1..=2 {
-            assert!(matches!(
-                completion.finish(pts, pts, Ok(false)),
-                Err(Error::DecodeOutputTimedOut { .. })
-            ));
+    fn a_gpu_marker_bounds_further_input_even_without_a_convertible_picture() {
+        let mut completion = GpuCompletion::<(), Option<()>>::new();
+        let now = Instant::now();
+        for _ in 0..INPUTS_PER_BATCH {
+            assert!(!completion.input_budget_used());
+            completion.accepted_input();
         }
-        completion.release_completed(|pts| Ok(*pts == 1)).unwrap();
-        assert_eq!(completion.pending, [2]);
-
-        // Retiring a frame that missed its deadline does not reset the streak.
-        assert!(matches!(
-            completion.finish(3, 3, Ok(false)),
-            Err(Error::Codec { operation: WAIT_OPERATION, message })
-                if message == "3 consecutive timeouts"
-        ));
+        assert!(completion.input_budget_used());
+        completion.start(None, now);
+        for _ in 0..INPUTS_PER_BATCH {
+            completion.accepted_input();
+        }
+        assert!(completion.input_budget_used());
+        assert_eq!(completion.poll(now, true).unwrap().unwrap().1, None);
+        assert!(completion.input_budget_used());
+        completion.start(None, now);
+        assert!(!completion.input_budget_used());
     }
 
     #[test]
-    fn removed_gpu_triggers_fallback_on_the_first_wait() {
-        let mut completion = GpuCompletion::new();
-        let removed = Error::Codec {
-            operation: "check decoder D3D11 device",
-            message: "device removed".into(),
-        };
+    fn a_stalled_query_keeps_the_gpu_sample_leased_until_teardown() {
+        let sample = std::rc::Rc::new(());
+        let mut completion = GpuCompletion::<(), _>::new();
+        let now = Instant::now();
+        completion.start(sample.clone(), now);
+        assert!(
+            completion
+                .poll(now + STALL_LIMIT - Duration::from_millis(1), false)
+                .unwrap()
+                .is_none()
+        );
         assert!(matches!(
-            completion.finish(1, 1, Err(removed)),
-            Err(Error::Codec { message, .. }) if message == "device removed"
+            completion.poll(now + STALL_LIMIT, false),
+            Err(Error::WorkerTimedOut {
+                operation: WAIT_OPERATION
+            })
         ));
+        assert_eq!(std::rc::Rc::strong_count(&sample), 2);
+        drop(completion);
+        assert_eq!(std::rc::Rc::strong_count(&sample), 1);
     }
 }

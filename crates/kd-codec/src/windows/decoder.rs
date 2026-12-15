@@ -24,6 +24,8 @@ use crate::{CodecInfo, DecodedSurface, DecoderOutput, EncodedPacket, NativeDecod
 use crate::{CodecKind, Error, Result, native};
 
 pub(super) const PROBE_DIMENSIONS: (u32, u32) = (320, 192);
+#[cfg(target_os = "windows")]
+const GPU_PROBE_WAIT_LIMIT: Duration = Duration::from_millis(150);
 
 pub(super) fn probe_access_units(kind: CodecKind) -> Option<[&'static [u8]; 3]> {
     // Packet boundaries from the encoded fixture. Each sample carries one picture.
@@ -135,7 +137,7 @@ pub(super) fn wait_for_probe_output(
 ) -> Result<Option<DecoderOutput>> {
     let started = Instant::now();
     // Allow the submitted picture to finish while withholding the next input.
-    while frame.is_none() && started.elapsed() < DECODE_OUTPUT_WAIT_LIMIT {
+    while frame.is_none() && started.elapsed() < GPU_PROBE_WAIT_LIMIT {
         thread::sleep(DECODE_OUTPUT_POLL_INTERVAL);
         frame = poll()?;
     }
@@ -197,9 +199,23 @@ impl Transform {
                     verify_probe_frames(packets, d3d11, |packet| {
                         let frame = candidate.decode(packet)?;
                         if d3d11 {
-                            wait_for_probe_output(frame, || candidate.poll_decoder(Duration::ZERO))
+                            wait_for_probe_output(frame, || candidate.poll_decoder())
                         } else {
                             Ok(frame)
+                        }
+                    })
+                    .map_err(|reason| {
+                        // Candidates share a D3D11 device. An unfinished GPU
+                        // batch stays on it even after this candidate is dropped.
+                        if candidate
+                            .decode_device
+                            .as_ref()
+                            .is_some_and(DecodeDevice::has_gpu_work)
+                            && !matches!(reason, Error::NativeDecode(_))
+                        {
+                            Error::NativeDecode(Box::new(reason))
+                        } else {
+                            reason
                         }
                     })?;
                 }
@@ -667,7 +683,7 @@ mod tests {
                             let media = candidate.decoded_media_type()?;
                             drained.push(
                                 candidate
-                                    .decoded_frame(sample, packets[0].pts, &media)?
+                                    .decoded_cpu_frame(&sample, packets[0].pts, &media)?
                                     .geometry(),
                             );
                         }

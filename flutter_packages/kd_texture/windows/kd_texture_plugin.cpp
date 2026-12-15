@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
@@ -44,7 +45,7 @@ struct Frame {
   std::shared_ptr<std::atomic_size_t> live;
   std::vector<uint8_t> pixels;
   DecodeLease source;
-  HANDLE handle = nullptr;
+  void* (*open_source)(const void*, void*) = nullptr;
   size_t width = 0;
   size_t height = 0;
 };
@@ -64,11 +65,10 @@ struct Texture {
   bool notification_pending = false;
   bool native_failed = false;
   bool upload_failed = false;
+  bool latest_consumed = false;
   std::shared_ptr<Frame> latest;
   std::shared_ptr<std::atomic_size_t> live_frames = std::make_shared<std::atomic_size_t>(0);
-  uint64_t submitted = 0;
   uint64_t consumed = 0;
-  uint64_t native_consumed = 0;
   std::weak_ptr<Shared> registry;
   // Only the raster callback accesses the presentation surface.
   PresentationSurface front;
@@ -79,6 +79,20 @@ struct Lease {
   FlutterDesktopPixelBuffer buffer = {};
   std::shared_ptr<Frame> frame;
 };
+
+struct Diagnostics {
+  std::atomic_uint64_t submitted = 0;
+  std::atomic_uint64_t superseded = 0;
+  std::atomic_uint64_t native = 0;
+  std::atomic_uint64_t cpu_upload = 0;
+  std::atomic_uint64_t pixel_buffer = 0;
+  std::atomic_uint64_t cpu_submitted_after_native = 0;
+  std::atomic_uint64_t surfaces = 0;
+  std::atomic_uint64_t upload_timeouts = 0;
+  std::atomic_uint64_t upload_blocked = 0;
+  std::atomic_uint64_t max_upload_us = 0;
+};
+
 struct Shared {
   std::mutex mutex;
   FlutterDesktopTextureRegistrarRef registrar = nullptr;
@@ -90,16 +104,53 @@ struct Shared {
   ComPtr<ID3D11Device> upload_device;
   ComPtr<ID3D11DeviceContext> upload_context;
   ComPtr<ID3D11Query> upload_complete;
+  std::unique_ptr<void, decltype(&CloseHandle)> upload_event{nullptr, &CloseHandle};
+  ComPtr<ID3D11DeviceContext4> fence_context;
+  ComPtr<ID3D11Fence> upload_fence;
+  uint64_t upload_sequence = 0;
+  bool upload_pending = false;
+  bool used_fence = false;
+  Diagnostics diagnostics;
 
   bool EnsureUploadDevice() {
-    if (upload_device && SUCCEEDED(upload_device->GetDeviceRemovedReason())) return true;
+    if (upload_complete && SUCCEEDED(upload_device->GetDeviceRemovedReason())) return true;
     if (!adapter) return false;
+    upload_pending = false;
+    upload_fence.Reset();
+    fence_context.Reset();
+    upload_event.reset();
     upload_complete.Reset();
-    upload_device.Reset();
     upload_context.Reset();
-    return SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
-        D3D11_SDK_VERSION, &upload_device, nullptr, &upload_context));
+    upload_device.Reset();
+    const D3D11_QUERY_DESC query = {D3D11_QUERY_EVENT, 0};
+    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+            &upload_device, nullptr, &upload_context)) ||
+        FAILED(upload_device->CreateQuery(&query, &upload_complete))) return false;
+
+    ComPtr<ID3D11Device5> fence_device;
+    if (SUCCEEDED(upload_device.As(&fence_device)) &&
+        SUCCEEDED(upload_context.As(&fence_context)) &&
+        SUCCEEDED(fence_device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&upload_fence)))) {
+      upload_event.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+      if (!upload_event) upload_fence.Reset();
+    }
+    return true;
+  }
+
+  bool UploadReady() {
+    if (!upload_pending) return true;
+    if (used_fence) {
+      if (upload_fence->GetCompletedValue() < upload_sequence) return false;
+    } else {
+      BOOL ready = FALSE;
+      const HRESULT status = upload_context->GetData(
+          upload_complete.Get(), &ready, sizeof(ready), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+      if (status != S_OK || !ready) return false;
+    }
+    if (FAILED(upload_device->GetDeviceRemovedReason())) return false;
+    upload_pending = false;
+    return true;
   }
 };
 std::mutex global_mutex;
@@ -124,29 +175,44 @@ const FlutterDesktopPixelBuffer* CopyPixels(size_t, size_t, void* context) {
   lease->buffer.height = lease->frame->height;
   lease->buffer.release_context = lease;
   lease->buffer.release_callback = [](void* value) { delete static_cast<Lease*>(value); };
-  texture->consumed++;
+  if (!std::exchange(texture->latest_consumed, true)) {
+    ++texture->consumed;
+    if (auto shared = texture->registry.lock()) {
+      ++shared->diagnostics.pixel_buffer;
+    }
+  }
   return &lease->buffer;
 }
 
 bool WaitForUpload(Shared& shared) {
-  D3D11_QUERY_DESC desc = {D3D11_QUERY_EVENT, 0};
-  auto& query = shared.upload_complete;
-  if (!query && FAILED(shared.upload_device->CreateQuery(&desc, &query))) {
-    shared.upload_context->Flush();
-    return false;
+  constexpr auto timeout = std::chrono::milliseconds(50);
+  shared.upload_pending = true;
+  shared.used_fence = shared.upload_fence &&
+      SUCCEEDED(shared.fence_context->Signal(shared.upload_fence.Get(), ++shared.upload_sequence));
+  HANDLE event = nullptr;
+  if (shared.used_fence) {
+    if (ResetEvent(shared.upload_event.get()) &&
+        SUCCEEDED(shared.upload_fence->SetEventOnCompletion(shared.upload_sequence, shared.upload_event.get()))) {
+      event = shared.upload_event.get();
+    }
+  } else {
+    shared.upload_context->End(shared.upload_complete.Get());
   }
-  shared.upload_context->End(query.Get());
+  // The shared surface must be visible and the copy complete before ANGLE reads it.
   shared.upload_context->Flush();
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-  do {
-    BOOL ready = FALSE;
-    const HRESULT status = shared.upload_context->GetData(
-        query.Get(), &ready, sizeof(ready), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-    if (FAILED(status)) return false;
-    if (ready) return SUCCEEDED(shared.upload_device->GetDeviceRemovedReason());
-    std::this_thread::sleep_for(std::chrono::microseconds(150));
-  } while (std::chrono::steady_clock::now() < deadline);
-  return false;
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!shared.UploadReady()) {
+    const auto remaining = deadline - std::chrono::steady_clock::now();
+    if (remaining <= std::chrono::steady_clock::duration::zero()) return false;
+    if (event) {
+      const auto wait = std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
+      if (WaitForSingleObject(event, static_cast<DWORD>(wait)) != WAIT_OBJECT_0)
+        return shared.UploadReady();
+    } else {
+      std::this_thread::sleep_for(std::chrono::microseconds(150));
+    }
+  }
+  return true;
 }
 
 bool CreatePresentationSurface(Shared& shared, PresentationSurface& surface,
@@ -166,9 +232,16 @@ bool CreatePresentationSurface(Shared& shared, PresentationSurface& surface,
 }
 
 bool UpdatePresentationSurface(Shared& shared, Texture& texture, Frame& frame) {
+  const auto started = std::chrono::steady_clock::now();
   std::lock_guard<std::mutex> lock(shared.upload_mutex);
   if (!shared.EnsureUploadDevice()) {
     texture.replace_front = true;
+    return false;
+  }
+  // A timed-out copy can still be executing. Even another texture registration
+  // must wait for that copy to retire before submitting more GPU work.
+  if (!shared.UploadReady()) {
+    ++shared.diagnostics.upload_blocked;
     return false;
   }
   auto& front = texture.front;
@@ -180,18 +253,22 @@ bool UpdatePresentationSurface(Shared& shared, Texture& texture, Frame& frame) {
   auto& destination = replace ? next : front;
   if (replace && !CreatePresentationSurface(shared, next, frame.width, frame.height)) return false;
 
-  if (frame.handle) {
+  if (frame.source) {
     ComPtr<ID3D11Texture2D> source;
-    if (FAILED(shared.upload_device->OpenSharedResource(frame.handle, IID_PPV_ARGS(&source)))) return false;
+    source.Attach(static_cast<ID3D11Texture2D*>(frame.open_source(frame.source.get(), shared.upload_device.Get())));
+    if (!source) return false;
     shared.upload_context->CopyResource(destination.texture.Get(), source.Get());
-    // Release the import before flushing, so the device can retire its reference.
-    source.Reset();
   } else {
     shared.upload_context->UpdateSubresource(destination.texture.Get(), 0, nullptr,
         frame.pixels.data(), static_cast<UINT>(frame.width * 4), 0);
   }
-  if (!WaitForUpload(shared)) {
-    shared.upload_complete.Reset();
+  const bool ready = WaitForUpload(shared);
+  const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now() - started).count();
+  shared.diagnostics.max_upload_us.store(std::max(shared.diagnostics.max_upload_us.load(),
+      static_cast<uint64_t>(elapsed_us)));
+  if (!ready) {
+    ++shared.diagnostics.upload_timeouts;
     frame.source.get_deleter().reusable = false;
     if (!replace) texture.replace_front = true;
     return false;
@@ -200,6 +277,7 @@ bool UpdatePresentationSurface(Shared& shared, Texture& texture, Frame& frame) {
     front = std::move(next);
     texture.replace_front = false;
     ++texture.shared_surfaces_created;
+    ++shared.diagnostics.surfaces;
   }
   return true;
 }
@@ -212,7 +290,7 @@ const FlutterDesktopGpuSurfaceDescriptor* CopySurface(size_t, size_t, void* cont
     texture->notification_pending = false;
     if (texture->stopped) return nullptr;
     frame = std::exchange(texture->latest, nullptr);
-    if (frame && frame->handle && texture->native_failed) frame.reset();
+    if (frame && frame->source && texture->native_failed) frame.reset();
   }
   if (frame) {
     // Update only when the rasterizer asks for a new frame. This keeps one EGL
@@ -220,9 +298,15 @@ const FlutterDesktopGpuSurfaceDescriptor* CopySurface(size_t, size_t, void* cont
     const auto shared = texture->registry.lock();
     const bool updated = shared && UpdatePresentationSurface(*shared, *texture, *frame);
     std::lock_guard<std::mutex> lock(texture->mutex);
-    if (updated) ++texture->consumed;
-    if (frame->handle) {
-      if (updated) ++texture->native_consumed;
+    if (updated) {
+      ++texture->consumed;
+      if (frame->source) {
+        ++shared->diagnostics.native;
+      } else {
+        ++shared->diagnostics.cpu_upload;
+      }
+    }
+    if (frame->source) {
       texture->native_failed = !updated;
     } else {
       texture->upload_failed = !updated;
@@ -284,9 +368,13 @@ bool Publish(Shared& shared, int64_t id, const std::shared_ptr<Texture>& expecte
     if (guard.is_current && !guard.is_current(guard.context)) return false;
     // A failed native import can recover through BGRA uploads on this ID. If
     // an upload fails, report it once so the viewer can retry or use PixelBuffer.
-    if (frame->handle ? texture.native_failed : std::exchange(texture.upload_failed, false)) return false;
+    if (frame->source ? texture.native_failed : std::exchange(texture.upload_failed, false)) return false;
+    if (!frame->source && shared.diagnostics.native.load() != 0)
+      ++shared.diagnostics.cpu_submitted_after_native;
+    if (texture.latest && !texture.latest_consumed) ++shared.diagnostics.superseded;
     texture.latest = std::move(frame);
-    texture.submitted++;
+    texture.latest_consumed = false;
+    ++shared.diagnostics.submitted;
     if (texture.notification_pending) return true;
     texture.notification_pending = true;
   }
@@ -300,10 +388,10 @@ int64_t RegisterTexture(bool video) {
   auto shared = GetShared();
   if (!shared) return -1;
   auto texture = std::make_shared<Texture>();
+  texture->registry = shared;
   if (video && shared->adapter) {
     std::lock_guard<std::mutex> lock(shared->upload_mutex);
     texture->gpu = shared->EnsureUploadDevice();
-    texture->registry = shared;
   }
   std::lock_guard<std::mutex> lock(shared->mutex);
   if (!shared->active) return -1;
@@ -335,18 +423,18 @@ uint32_t TextureBackend(int64_t id, uint64_t* adapter) {
   return KD_TEXTURE_D3D11;
 }
 
-bool SubmitDxgi(int64_t id, uintptr_t handle, uint64_t adapter,
+bool SubmitDxgi(int64_t id, uint64_t adapter,
                 uint32_t width, uint32_t height, KdTextureSubmissionGuard guard,
                 KdTextureDxgiLease lease) {
   DecodeLease source(lease.context, {lease.release});
   auto shared = GetShared();
   auto texture = FindTexture(shared, id);
-  if (!texture || !texture->gpu || !source || !handle || adapter != shared->luid ||
+  if (!texture || !texture->gpu || !source || !lease.open || adapter != shared->luid ||
       width == 0 || height == 0 || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
       height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return false;
   auto frame = std::make_shared<Frame>(texture->live_frames);
   frame->source = std::move(source);
-  frame->handle = reinterpret_cast<HANDLE>(handle);
+  frame->open_source = lease.open;
   frame->width = width;
   frame->height = height;
   return Publish(*shared, id, texture, std::move(frame), guard);
@@ -610,7 +698,7 @@ class KdTexturePlugin : public flutter::Plugin {
             shared_->luid = (uint64_t(uint32_t(desc.AdapterLuid.HighPart)) << 32) | desc.AdapterLuid.LowPart;
           }
           const KdTextureSurfaceCallbacks surfaces = {
-            2, sizeof(KdTextureSurfaceCallbacks), RegisterVideo, TextureBackend, SubmitBgra, nullptr, SubmitDxgi, Resources,
+            3, sizeof(KdTextureSurfaceCallbacks), RegisterVideo, TextureBackend, SubmitBgra, nullptr, SubmitDxgi, Resources,
           };
           set_surfaces(&surfaces);
         }
@@ -653,18 +741,23 @@ class KdTexturePlugin : public flutter::Plugin {
     } else if (call.method_name() == "openSettings") {
       result->Success();
     } else if (call.method_name() == "diagnostics") {
-      int64_t submitted = 0, consumed = 0, native_consumed = 0, shared_surfaces = 0;
       std::lock_guard<std::mutex> lock(shared_->mutex);
-      for (const auto& entry : shared_->textures) {
-        std::lock_guard<std::mutex> texture_lock(entry.second->mutex);
-        submitted += static_cast<int64_t>(entry.second->submitted);
-        consumed += static_cast<int64_t>(entry.second->consumed);
-        native_consumed += static_cast<int64_t>(entry.second->native_consumed);
-        shared_surfaces += static_cast<int64_t>(entry.second->shared_surfaces_created.load());
-      }
+      const auto& counts = shared_->diagnostics;
+      const auto native = counts.native.load();
+      const auto uploads = counts.cpu_upload.load();
+      const auto pixels = counts.pixel_buffer.load();
       result->Success(Value(Map{{Value("textures"), Value(static_cast<int64_t>(shared_->textures.size()))},
-          {Value("submitted"), Value(submitted)}, {Value("consumed"), Value(consumed)},
-          {Value("nativeConsumed"), Value(native_consumed)}, {Value("sharedSurfacesCreated"), Value(shared_surfaces)},
+          {Value("submitted"), Value(static_cast<int64_t>(counts.submitted.load()))},
+          {Value("consumed"), Value(static_cast<int64_t>(native + uploads + pixels))},
+          {Value("nativeConsumed"), Value(static_cast<int64_t>(native))},
+          {Value("cpuUploadConsumed"), Value(static_cast<int64_t>(uploads))},
+          {Value("pixelBufferConsumed"), Value(static_cast<int64_t>(pixels))},
+          {Value("cpuSubmittedAfterNative"), Value(static_cast<int64_t>(counts.cpu_submitted_after_native.load()))},
+          {Value("sharedSurfacesCreated"), Value(static_cast<int64_t>(counts.surfaces.load()))},
+          {Value("superseded"), Value(static_cast<int64_t>(counts.superseded.load()))},
+          {Value("uploadTimeouts"), Value(static_cast<int64_t>(counts.upload_timeouts.load()))},
+          {Value("uploadBlocked"), Value(static_cast<int64_t>(counts.upload_blocked.load()))},
+          {Value("maxUploadUs"), Value(static_cast<int64_t>(counts.max_upload_us.load()))},
           {Value("dartPixelBytes"), Value(int64_t{0})}}));
     } else { result->NotImplemented(); }
   }

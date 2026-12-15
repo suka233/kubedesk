@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)] [string] $Controller,
     [ValidateSet('h264', 'h265', 'vp9')] [string] $Codec = 'h264',
     [ValidatePattern('^[0-9]+x[0-9]+$')] [string] $Size = '1920x1080',
+    [ValidateRange(1, 100000)] [int] $Kbps = 24000,
     [ValidateRange(10, 86400)] [int] $DurationSeconds = 600,
     [ValidateRange(1, 60)] [double] $MinRasterFps = 54,
     [ValidateRange(1, 4096)] [int] $MaxGrowthMiB = 128
@@ -17,6 +18,7 @@ $viewerData = Join-Path $run 'viewer'
 New-Item -ItemType Directory -Path $viewerData | Out-Null
 $hostOutput = Join-Path $run 'host.stdout'
 $status = Join-Path $viewerData 'soak-status.txt'
+$rasterLog = Join-Path $viewerData 'soak-raster.jsonl'
 $csv = Join-Path $run 'gpu-process-memory.csv'
 Write-Host "Soak results in $run"
 
@@ -33,7 +35,26 @@ function Read-Status {
     }
 }
 
-function Get-GpuMemory([int] $ProcessId, [double] $Elapsed, [string] $Phase) {
+function Read-RasterSample([int] $Index) {
+    $wait = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (Test-Path -LiteralPath $rasterLog) {
+            try {
+                $line = Get-Content -LiteralPath $rasterLog -TotalCount ($Index + 1) | Select-Object -Last 1
+                $raster = ConvertFrom-Json -InputObject $line -ErrorAction Stop
+                if ($raster.sample -eq $Index) { return $raster }
+            } catch {
+                # The viewer may still be writing this JSON line.
+            }
+        }
+        $state = Read-Status
+        if ($state -like 'fail*') { throw $state }
+        if ($wait.Elapsed.TotalSeconds -ge 5) { throw "The controller did not report raster sample $Index." }
+        Start-Sleep -Milliseconds 100
+    } while ($true)
+}
+
+function Get-GpuMemory([int] $ProcessId, [double] $Elapsed, [string] $Phase, $Raster) {
     # The WMI class uses invariant property names on localized installations.
     $instances = @(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory |
         Where-Object { $_.Name -like "pid_${ProcessId}_*" })
@@ -48,6 +69,17 @@ function Get-GpuMemory([int] $ProcessId, [double] $Elapsed, [string] $Phase) {
         instances = $instances.Count
         dedicated_bytes = [long](($instances | Measure-Object -Property DedicatedUsage -Sum).Sum)
         shared_bytes = [long](($instances | Measure-Object -Property SharedUsage -Sum).Sum)
+        raster_elapsed_seconds = $Raster.elapsed_seconds
+        presentation_path = $Raster.presentation_path
+        raster_fps = $Raster.raster_fps
+        native_frames = $Raster.native_frames
+        cpu_upload_frames = $Raster.cpu_upload_frames
+        cpu_pixel_frames = $Raster.cpu_pixel_frames
+        cpu_submitted_after_native = $Raster.cpu_submitted_after_native
+        superseded = $Raster.superseded
+        upload_timeouts = $Raster.upload_timeouts
+        upload_blocked = $Raster.upload_blocked
+        max_upload_us = $Raster.max_upload_us
     }
 }
 
@@ -57,6 +89,7 @@ $environment = @{
     KD_DATA_DIR = $viewerData
     KD_TEXTURE_SOAK_CODEC = if ($Codec -eq 'h265') { 'hevc' } else { $Codec }
     KD_TEXTURE_SOAK_MIN_FPS = $MinRasterFps.ToString([cultureinfo]::InvariantCulture)
+    KD_TEXTURE_SOAK_KBPS = $Kbps.ToString([cultureinfo]::InvariantCulture)
     KD_TEXTURE_SOAK_ENDPOINT = $null
     KD_SERVER = $null
     KD_SERVER_KEY = $null
@@ -101,12 +134,15 @@ try {
         if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
         Test-Running $viewer 'Controller'
         Test-Running $hostProcess 'Synthetic host'
+        $raster = Read-RasterSample ($at / 10)
+        $sample = Get-GpuMemory $viewer.Id $clock.Elapsed.TotalSeconds 'streaming' $raster
+        $sample | Export-Csv -LiteralPath $csv -Append -NoTypeInformation
+        $fps = if ($null -eq $sample.raster_fps) { '-' } else { '{0:N1}' -f $sample.raster_fps }
+        Write-Host ('{0,7:N1}s  dedicated {1,8:N1} MiB  shared {2,8:N1} MiB  path={3}  raster_fps={4}' -f `
+            $sample.elapsed_seconds, ($sample.dedicated_bytes / 1MB), ($sample.shared_bytes / 1MB), `
+            $sample.presentation_path, $fps)
         $state = Read-Status
         if ($state -like 'fail*') { throw $state }
-        $sample = Get-GpuMemory $viewer.Id $clock.Elapsed.TotalSeconds 'streaming'
-        $sample | Export-Csv -LiteralPath $csv -Append -NoTypeInformation
-        Write-Host ('{0,7:N1}s  dedicated {1,8:N1} MiB  shared {2,8:N1} MiB' -f `
-            $sample.elapsed_seconds, ($sample.dedicated_bytes / 1MB), ($sample.shared_bytes / 1MB))
         $sample
     })
     $remaining = ($DurationSeconds * 1000) - $clock.ElapsedMilliseconds
@@ -122,7 +158,7 @@ try {
     } until ($state -like 'pass*')
     Write-Host $state
     Start-Sleep -Seconds 10
-    Get-GpuMemory $viewer.Id $clock.Elapsed.TotalSeconds 'closed' |
+    Get-GpuMemory $viewer.Id $clock.Elapsed.TotalSeconds 'closed' $null |
         Export-Csv -LiteralPath $csv -Append -NoTypeInformation
 
     if ($samples.Count -ge 7) {

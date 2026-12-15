@@ -6201,7 +6201,6 @@ mod tests {
     #[cfg(target_os = "windows")]
     unsafe extern "C" fn test_dxgi_submit(
         _: i64,
-        _: usize,
         _: u64,
         _: u32,
         _: u32,

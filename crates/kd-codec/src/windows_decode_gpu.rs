@@ -18,7 +18,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{E_OUTOFMEMORY, HMODULE, LUID, RECT},
+        Foundation::{E_OUTOFMEMORY, HANDLE, HMODULE, LUID, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
@@ -58,9 +58,12 @@ pub fn default_d3d11_adapter() -> Result<u64> {
 pub(super) struct DecodeDevice {
     manager: IMFDXGIDeviceManager,
     graphics: Arc<Graphics>,
-    completion: GpuCompletion<(ID3D11Query, IMFSample, Arc<OutputTexture<BgraTexture>>)>,
+    converter: Option<Converter>,
+    query: Option<ID3D11Query>,
+    completion: GpuCompletion<DecodedSample, Option<ConvertedSample>>,
     textures: OutputTextures<BgraTexture>,
     texture_count: D3dOutputTextureCount,
+    stats: DecoderGpuStats,
 }
 
 impl Clone for DecodeDevice {
@@ -69,9 +72,12 @@ impl Clone for DecodeDevice {
         Self {
             manager: self.manager.clone(),
             graphics: self.graphics.clone(),
-            completion: self.completion.clone(),
+            converter: None,
+            query: None,
+            completion: GpuCompletion::new(),
             textures: OutputTextures::default(),
             texture_count: D3dOutputTextureCount::default(),
+            stats: DecoderGpuStats::new(),
         }
     }
 }
@@ -80,8 +86,42 @@ struct Graphics {
     adapter: u64,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    converter: Mutex<Option<Converter>>,
     cpu_requested: AtomicBool,
+}
+
+type Aperture = (u32, u32, u32, u32);
+
+struct DecodedSample {
+    sample: IMFSample,
+    aperture: Aperture,
+    pts: i64,
+}
+
+struct ConvertedSample {
+    sample: IMFSample,
+    output: NativeDecodedFrame,
+}
+
+struct DecoderGpuStats {
+    since: Instant,
+    submitted: u64,
+    completed: u64,
+    superseded: u64,
+    input_waits: u64,
+    max_completion_us: u128,
+}
+
+impl DecoderGpuStats {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            submitted: 0,
+            completed: 0,
+            superseded: 0,
+            input_waits: 0,
+            max_completion_us: 0,
+        }
+    }
 }
 
 impl DecodeDevice {
@@ -140,18 +180,24 @@ impl DecodeDevice {
                     adapter,
                     device,
                     context,
-                    converter: Mutex::new(None),
                     cpu_requested: AtomicBool::new(false),
                 }),
+                converter: None,
+                query: None,
                 completion: GpuCompletion::new(),
                 textures: OutputTextures::default(),
                 texture_count: D3dOutputTextureCount::default(),
+                stats: DecoderGpuStats::new(),
             })
         }
     }
 
     pub(super) fn cpu_requested(&self) -> bool {
         self.graphics.cpu_requested.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn has_gpu_work(&self) -> bool {
+        self.completion.pending()
     }
 
     pub(super) fn set_manager(&self, transform: &IMFTransform) -> HRESULT {
@@ -188,43 +234,134 @@ impl DecodeDevice {
         }
     }
 
-    pub(super) fn release_completed_samples(&mut self) -> Result<()> {
-        self.completion
-            .release_completed(|(query, ..)| self.graphics.query_complete(query))
+    pub(super) fn before_input(&mut self) -> Result<Option<DecoderOutput>> {
+        let mut frame = self.poll_completed()?;
+        if self.completion.input_budget_used() {
+            if self.completion.pending() {
+                self.stats.input_waits += 1;
+                // Preserve compressed reference pictures. If output is slow,
+                // stop feeding the MFT until the older GPU batch drains.
+                while self.completion.pending() {
+                    thread::sleep(Duration::from_millis(1));
+                    frame = self.poll_completed()?.or(frame);
+                }
+            }
+            // Bound decode submissions even when there was no BGRA conversion
+            // (for example, when all the reusable output slots were leased).
+            self.ensure_query()?;
+            self.end_batch(None);
+        }
+        Ok(frame)
+    }
+
+    pub(super) fn accepted_input(&mut self) {
+        self.completion.accepted_input();
+    }
+
+    pub(super) fn offer_sample(&mut self, sample: IMFSample, aperture: Aperture, pts: i64) {
+        self.stats.superseded += u64::from(
+            self.completion
+                .latest
+                .replace(DecodedSample {
+                    sample,
+                    aperture,
+                    pts,
+                })
+                .is_some(),
+        );
+    }
+
+    pub(super) fn poll_completed(&mut self) -> Result<Option<DecoderOutput>> {
+        if !self.completion.pending() {
+            return Ok(None);
+        }
+        let query = self.query.as_ref().expect("pending GPU query");
+        let ready = self.graphics.query_complete(query)?;
+        self.graphics.check_device()?;
+        if let Some((elapsed, Some(converted))) = self.completion.poll(Instant::now(), ready)? {
+            self.stats.completed += 1;
+            self.stats.max_completion_us = self.stats.max_completion_us.max(elapsed.as_micros());
+            // Return the NV12 slice to the allocator before publishing BGRA.
+            drop(converted.sample);
+            return Ok(Some(DecoderOutput::Native(converted.output)));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn log_gpu_stats(&mut self, closing: bool) {
+        let stats = &self.stats;
+        if (closing || stats.since.elapsed() >= Duration::from_secs(10))
+            && (stats.submitted > 0 || stats.input_waits > 0 || stats.superseded > 0)
+        {
+            tracing::info!(
+                event = "d3d11_decode_gpu",
+                adapter = self.graphics.adapter,
+                elapsed_ms = stats.since.elapsed().as_millis(),
+                converted = stats.submitted,
+                completed = stats.completed,
+                superseded = stats.superseded,
+                input_waits = stats.input_waits,
+                max_completion_us = stats.max_completion_us,
+                pending = self.completion.pending(),
+                closing,
+                "D3D11 decoder GPU activity"
+            );
+            self.stats = DecoderGpuStats::new();
+        }
+    }
+
+    fn ensure_query(&mut self) -> Result<()> {
+        if self.query.is_none() {
+            self.query = Some(self.graphics.completion_query()?);
+        }
+        Ok(())
+    }
+
+    fn end_batch(&mut self, frame: Option<ConvertedSample>) {
+        let query = self.query.as_ref().expect("initialized GPU query");
+        self.completion.start(frame, Instant::now());
+        self.graphics.submit_query(query);
     }
 
     #[cfg(test)]
     pub(super) fn read_shared_bgra(&self, frame: &D3dDecodedSurface) -> Result<Vec<u8>> {
-        use windows::Win32::Foundation::HANDLE;
-
         let shared = frame
             .shared_bgra()
             .map_err(|reason| error("share decoded texture", reason))?;
-        let mut texture: Option<ID3D11Texture2D> = None;
-        // SAFETY: the frame owns the legacy handle while this device imports it.
-        unsafe {
-            mf(
-                "import shared decoder texture",
-                self.graphics
-                    .device
-                    .OpenSharedResource(HANDLE(shared.handle() as *mut c_void), &mut texture),
-            )?;
-        }
-        self.graphics.read_bgra(
-            &output(texture, "import shared decoder texture")?,
-            frame.width,
-            frame.height,
-        )
+        let texture = shared.open(&self.graphics.device)?;
+        self.graphics.read_bgra(&texture, frame.width, frame.height)
     }
 
-    pub(super) fn frame(
-        &mut self,
-        sample: IMFSample,
-        aperture: (u32, u32, u32, u32),
-        pts: i64,
-    ) -> Result<DecoderOutput> {
-        let (x, y, width, height) = aperture;
+    pub(super) fn start_latest_conversion(&mut self) -> Result<()> {
+        if self.completion.pending() {
+            return Ok(());
+        }
+        let Some(DecodedSample {
+            aperture: (_, _, width, height),
+            ..
+        }) = self.completion.latest.as_ref()
+        else {
+            return Ok(());
+        };
+        let (width, height) = (*width, *height);
         crate::frame::validate_dimensions(width, height)?;
+        let Some(target) = self.textures.acquire((width, height), || {
+            BgraTexture::new(&self.graphics, width, height, &self.texture_count)
+        })?
+        else {
+            return Ok(());
+        };
+        self.ensure_query()?;
+        let DecodedSample {
+            sample,
+            aperture,
+            pts,
+        } = self
+            .completion
+            .latest
+            .take()
+            .expect("latest decoded sample");
+        let (x, y, width, height) = aperture;
         // SAFETY: sample index zero is checked by the API. Keep the sample on
         // the decoder MTA while the processor reads its allocator slot.
         unsafe {
@@ -262,31 +399,19 @@ impl DecodeDevice {
                     "unsupported decoder DXGI texture layout",
                 ));
             }
-            let graphics = &self.graphics;
-            let Some(target) = self.textures.acquire((width, height), || {
-                BgraTexture::new(graphics, width, height, &self.texture_count)
-            })?
-            else {
-                tracing::trace!(pts, "decoder output textures are still leased");
-                return Err(Error::DecodeOutputTimedOut { pts });
-            };
-            let mut converter = graphics.converter.lock().expect("video processor poisoned");
             let geometry = (desc.Width, desc.Height, aperture);
-            if converter
+            if self
+                .converter
                 .as_ref()
                 .is_none_or(|converter| converter.geometry != geometry)
             {
-                *converter = Some(Converter::new(graphics, geometry)?);
+                self.converter = Some(Converter::new(&self.graphics, geometry)?);
             }
-            let query = graphics.completion_query()?;
-            converter
+            self.converter
                 .as_ref()
                 .expect("configured video processor")
                 .convert(&texture, subresource, &target.value.texture)?;
-            let completed = graphics.wait_for_gpu(&query);
-            self.completion
-                .finish((query, sample, target.clone()), pts, completed)?;
-            Ok(DecoderOutput::Native(NativeDecodedFrame {
+            let output = NativeDecodedFrame {
                 width,
                 height,
                 pts,
@@ -296,7 +421,10 @@ impl DecodeDevice {
                     height,
                     graphics: self.graphics.clone(),
                 }),
-            }))
+            };
+            self.stats.submitted += 1;
+            self.end_batch(Some(ConvertedSample { sample, output }));
+            Ok(())
         }
     }
 }
@@ -312,12 +440,23 @@ pub struct D3dDecodedSurface {
 
 /// Observer for the BGRA textures allocated by one decoder instance.
 #[derive(Clone, Default)]
-pub struct D3dOutputTextureCount(Arc<AtomicUsize>);
+pub struct D3dOutputTextureCount(Arc<OutputTextureStats>);
+
+#[derive(Default)]
+struct OutputTextureStats {
+    live: AtomicUsize,
+    imports: AtomicUsize,
+}
 
 impl D3dOutputTextureCount {
     /// Allocated output textures, including idle slots and outstanding leases.
     pub fn live(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.0.live.load(Ordering::Relaxed)
+    }
+
+    /// Number of times a decoder slot was opened on a renderer device.
+    pub fn imports_created(&self) -> usize {
+        self.0.imports.load(Ordering::Relaxed)
     }
 
     /// Whether two observers track the same decoder instance.
@@ -355,8 +494,8 @@ impl BgraTexture {
             ..Default::default()
         })?;
         // Keep the texture available for readback even if sharing fails.
-        let shared = SharedBgra::new(&texture, graphics.adapter);
-        count.0.fetch_add(1, Ordering::Relaxed);
+        let shared = SharedBgra::new(&texture, graphics.adapter, count);
+        count.0.live.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
             texture,
             shared,
@@ -367,7 +506,7 @@ impl BgraTexture {
 
 impl Drop for BgraTexture {
     fn drop(&mut self) {
-        self.count.0.fetch_sub(1, Ordering::Relaxed);
+        self.count.0.live.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -376,10 +515,12 @@ pub struct SharedBgra {
     texture: ID3D11Texture2D,
     handle: usize,
     adapter: u64,
+    imported: Mutex<Option<(ID3D11Device, ID3D11Texture2D)>>,
+    count: D3dOutputTextureCount,
 }
 
 impl SharedBgra {
-    fn new(texture: &ID3D11Texture2D, adapter: u64) -> Result<Self> {
+    fn new(texture: &ID3D11Texture2D, adapter: u64, count: &D3dOutputTextureCount) -> Result<Self> {
         let resource: IDXGIResource = mf("query shared decoder texture", texture.cast())?;
         // SAFETY: the live BGRA texture was created with D3D11_RESOURCE_MISC_SHARED.
         let handle = mf("get decoder DXGI handle", unsafe {
@@ -389,7 +530,30 @@ impl SharedBgra {
             texture: texture.clone(),
             handle: handle.0 as usize,
             adapter,
+            imported: Mutex::new(None),
+            count: count.clone(),
         })
+    }
+
+    fn open(&self, device: &ID3D11Device) -> Result<ID3D11Texture2D> {
+        let mut imported = self.imported.lock().expect("decoder import poisoned");
+        if let Some((owner, texture)) = &*imported
+            && owner == device
+        {
+            return Ok(texture.clone());
+        }
+        let mut texture = None;
+        // SAFETY: this slot owns the share handle and the destination COM slot is writable.
+        unsafe {
+            mf(
+                "import shared decoder texture",
+                device.OpenSharedResource(HANDLE(self.handle as *mut c_void), &mut texture),
+            )?;
+        }
+        let texture: ID3D11Texture2D = output(texture, "import shared decoder texture")?;
+        *imported = Some((device.clone(), texture.clone()));
+        self.count.0.imports.fetch_add(1, Ordering::Relaxed);
+        Ok(texture)
     }
 
     /// Borrow the D3D11 texture. Hold the decoded surface lease until GPU reads complete.
@@ -427,6 +591,21 @@ impl D3dDecodedSurface {
     /// Get the converted texture and its renderer share handle.
     pub fn shared_bgra(&self) -> std::result::Result<&SharedBgra, &Error> {
         self.target.value.shared.as_ref()
+    }
+
+    /// Get an owning ID3D11Texture2D pointer from this slot's renderer-device cache.
+    ///
+    /// # Safety
+    /// `device` must point to a live ID3D11Device. The caller must release the
+    /// returned COM reference and keep this lease until its GPU copy ends.
+    pub unsafe fn open_shared_bgra(&self, device: *mut c_void) -> Result<*mut c_void> {
+        // SAFETY: the render callback lends its live device for the call.
+        let device = unsafe { ID3D11Device::from_raw_borrowed(&device) }
+            .ok_or(Error::InvalidFrame("missing renderer D3D11 device"))?;
+        let shared = self
+            .shared_bgra()
+            .map_err(|reason| error("share decoded texture", reason))?;
+        shared.open(device).map(Interface::into_raw)
     }
 
     pub(crate) fn read_i420(&self, pts: i64) -> Result<DecodedFrame> {
@@ -722,12 +901,16 @@ impl Graphics {
         Ok(ready.as_bool())
     }
 
-    fn wait_for_gpu(&self, query: &ID3D11Query) -> Result<bool> {
+    fn submit_query(&self, query: &ID3D11Query) {
         // SAFETY: End places the live event query after the GPU work on this context.
         unsafe {
             self.context.End(query);
             self.context.Flush();
         }
+    }
+
+    fn wait_for_gpu(&self, query: &ID3D11Query) -> Result<bool> {
+        self.submit_query(query);
         let deadline = Instant::now() + GPU_COMPLETION_TIMEOUT;
         let complete = loop {
             if self.query_complete(query)? {
@@ -739,11 +922,15 @@ impl Graphics {
             thread::sleep(Duration::from_micros(150));
         };
         // Check even after a deadline so device loss cannot appear as a frame drop.
+        self.check_device()?;
+        Ok(complete)
+    }
+
+    fn check_device(&self) -> Result<()> {
         // SAFETY: the graphics device is live for the duration of the call.
         mf("check decoder D3D11 device", unsafe {
             self.device.GetDeviceRemovedReason()
-        })?;
-        Ok(complete)
+        })
     }
 }
 

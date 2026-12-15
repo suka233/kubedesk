@@ -168,7 +168,7 @@ fn trace_decoder(
         println!("  submit frame {} pts_us={}", index + 1, packet.pts);
         let frame = candidate.decode(packet).and_then(|frame| {
             if candidate.decode_device.is_some() {
-                decoder::wait_for_probe_output(frame, || candidate.poll_decoder(Duration::ZERO))
+                decoder::wait_for_probe_output(frame, || candidate.poll_decoder())
             } else {
                 Ok(frame)
             }
@@ -293,6 +293,7 @@ fn verify_window_outputs(
     }
     drop(decoder);
     if let Some((_, count)) = decoder_texture {
+        assert_eq!(count.imports_created(), 1);
         assert_eq!(count.live(), 0);
     }
     println!("  verified pixels and PTS for {} pictures", packets.len());
