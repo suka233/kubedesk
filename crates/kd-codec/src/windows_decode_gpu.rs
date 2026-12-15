@@ -889,13 +889,15 @@ impl Graphics {
 
     fn query_complete(&self, query: &ID3D11Query) -> Result<bool> {
         let mut ready = BOOL(0);
+        // After a video blit, some drivers need GetData to flush the query
+        // even after End and Flush on the immediate context.
         // SAFETY: the query belongs to this immediate context and writes a BOOL.
         mf("poll decoder GPU completion", unsafe {
             self.context.GetData(
                 query,
                 Some((&mut ready as *mut BOOL).cast()),
                 size_of::<BOOL>() as u32,
-                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+                0,
             )
         })?;
         Ok(ready.as_bool())
