@@ -49,7 +49,7 @@ mod decoder;
 #[path = "windows_gpu.rs"]
 mod gpu;
 use decode_gpu::DecodeDevice;
-pub use decode_gpu::{D3dDecodedSurface, default_d3d11_adapter};
+pub use decode_gpu::{D3dDecodedSurface, D3dOutputTextureCount, default_d3d11_adapter};
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(2);

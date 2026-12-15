@@ -12,6 +12,8 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::FutureExt;
 use kd_sdk::unstable_internal::internal::kd_codec::DecodeTarget;
+#[cfg(target_os = "windows")]
+use kd_sdk::unstable_internal::internal::kd_codec::{D3dOutputTextureCount, DecodedSurface};
 use kd_sdk::unstable_internal::{
     SessionDiagnostics,
     internal::{
@@ -1191,6 +1193,28 @@ pub(crate) struct Textures {
     match_presented: watch::Sender<u64>,
     changes: watch::Sender<()>,
     logged_resources: Option<(usize, usize)>,
+    #[cfg(target_os = "windows")]
+    gpu_resources: GpuResources,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct GpuResources {
+    decoders: Vec<D3dOutputTextureCount>,
+    last_log: Option<Instant>,
+}
+
+#[cfg(target_os = "windows")]
+impl GpuResources {
+    fn observe(&mut self, frame: &PresentationFrame) {
+        if let Some(frame) = frame.native() {
+            let DecodedSurface::D3d11(surface) = &frame.surface;
+            let count = surface.output_texture_count();
+            if !self.decoders.iter().any(|known| known.same_decoder(&count)) {
+                self.decoders.push(count);
+            }
+        }
+    }
 }
 
 impl Textures {
@@ -1203,6 +1227,8 @@ impl Textures {
             match_presented,
             changes: watch::channel(()).0,
             logged_resources: None,
+            #[cfg(target_os = "windows")]
+            gpu_resources: GpuResources::default(),
         }
     }
 
@@ -1308,6 +1334,45 @@ impl Textures {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn observe_decoder(&mut self, frame: &PresentationFrame) {
+        self.gpu_resources.observe(frame);
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn log_gpu_resources(&mut self, session_id: &str, main: Option<&Output>) {
+        let state = &mut self.gpu_resources;
+        if main.is_some()
+            && state
+                .last_log
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+        {
+            return;
+        }
+        state.last_log = Some(Instant::now());
+        let mut decode_output_textures = 0;
+        state.decoders.retain(|counter| {
+            let live = counter.live();
+            decode_output_textures += live;
+            live > 0
+        });
+        let mut totals = texture::TextureResources::default();
+        for output in main
+            .into_iter()
+            .chain(self.streams.values().map(|(_, output)| output))
+        {
+            let resources = texture::resources(output.registration.id.get());
+            totals.frames += resources.frames;
+            totals.consumed += resources.consumed;
+            totals.shared_surfaces_created += resources.shared_surfaces_created;
+        }
+        tracing::info!(target: "kd_flutter::texture", event = "gpu_video_resources", %session_id,
+            decoder_pools = state.decoders.len(), decode_output_textures,
+            plugin_frames = totals.frames, raster_frames = totals.consumed,
+            shared_surfaces_created = totals.shared_surfaces_created, closing = main.is_none(),
+            "Windows video texture resources");
+    }
+
     pub(crate) fn publish(&self, session_id: &str, generation: u64) {
         let textures: BTreeMap<_, _> = self
             .streams
@@ -1348,6 +1413,8 @@ impl Textures {
         let Some(frame) = frame else {
             return std::future::pending().await;
         };
+        #[cfg(target_os = "windows")]
+        self.gpu_resources.observe(&frame);
         if Some(id) == main_id && Some(id) == self.primary_desktop && output.can_mirror() {
             main.present(frame.clone());
         }
@@ -1357,6 +1424,8 @@ impl Textures {
     pub(crate) fn present(&mut self, main: &Output, main_id: Option<u64>) {
         for (&id, (frames, output)) in &mut self.streams {
             if let Some(Some(frame)) = frames.recv().now_or_never() {
+                #[cfg(target_os = "windows")]
+                self.gpu_resources.observe(&frame);
                 if Some(id) == main_id && Some(id) == self.primary_desktop && output.can_mirror() {
                     main.present(frame.clone());
                 }

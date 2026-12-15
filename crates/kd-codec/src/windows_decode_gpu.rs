@@ -3,6 +3,7 @@ use crate::{
     DecodedFrame, DecodedSurface, DecoderOutput, Error, NativeDecodedFrame, PixelFormat, Plane,
     RawFrame, Result,
     windows_gpu_completion::{GpuCompletion, WAIT_OPERATION},
+    windows_output_textures::{OutputTexture, OutputTextures},
 };
 use std::{
     ffi::c_void,
@@ -10,7 +11,7 @@ use std::{
     slice,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -54,11 +55,25 @@ pub fn default_d3d11_adapter() -> Result<u64> {
     Err(error("select D3D11 adapter", "no hardware DXGI adapter"))
 }
 
-#[derive(Clone)]
 pub(super) struct DecodeDevice {
     manager: IMFDXGIDeviceManager,
     graphics: Arc<Graphics>,
-    completion: GpuCompletion<(ID3D11Query, IMFSample)>,
+    completion: GpuCompletion<(ID3D11Query, IMFSample, Arc<OutputTexture<BgraTexture>>)>,
+    textures: OutputTextures<BgraTexture>,
+    texture_count: D3dOutputTextureCount,
+}
+
+impl Clone for DecodeDevice {
+    fn clone(&self) -> Self {
+        // Decoder candidates share the device but own separate output pools.
+        Self {
+            manager: self.manager.clone(),
+            graphics: self.graphics.clone(),
+            completion: self.completion.clone(),
+            textures: OutputTextures::default(),
+            texture_count: D3dOutputTextureCount::default(),
+        }
+    }
 }
 
 struct Graphics {
@@ -129,6 +144,8 @@ impl DecodeDevice {
                     cpu_requested: AtomicBool::new(false),
                 }),
                 completion: GpuCompletion::new(),
+                textures: OutputTextures::default(),
+                texture_count: D3dOutputTextureCount::default(),
             })
         }
     }
@@ -173,7 +190,7 @@ impl DecodeDevice {
 
     pub(super) fn release_completed_samples(&mut self) -> Result<()> {
         self.completion
-            .release_completed(|(query, _)| self.graphics.query_complete(query))
+            .release_completed(|(query, ..)| self.graphics.query_complete(query))
     }
 
     #[cfg(test)]
@@ -246,6 +263,13 @@ impl DecodeDevice {
                 ));
             }
             let graphics = &self.graphics;
+            let Some(target) = self.textures.acquire((width, height), || {
+                BgraTexture::new(graphics, width, height, &self.texture_count)
+            })?
+            else {
+                tracing::trace!(pts, "decoder output textures are still leased");
+                return Err(Error::DecodeOutputTimedOut { pts });
+            };
             let mut converter = graphics.converter.lock().expect("video processor poisoned");
             let geometry = (desc.Width, desc.Height, aperture);
             if converter
@@ -255,25 +279,22 @@ impl DecodeDevice {
                 *converter = Some(Converter::new(graphics, geometry)?);
             }
             let query = graphics.completion_query()?;
-            let texture = converter
+            converter
                 .as_ref()
                 .expect("configured video processor")
-                .convert(graphics, &texture, subresource)?;
+                .convert(&texture, subresource, &target.value.texture)?;
             let completed = graphics.wait_for_gpu(&query);
-            self.completion.finish((query, sample), pts, completed)?;
-            // Prepare the share handle on the owner MTA. Keep the converted
-            // texture readable even if obtaining its handle fails.
-            let shared = SharedBgra::new(&texture, graphics.adapter);
+            self.completion
+                .finish((query, sample, target.clone()), pts, completed)?;
             Ok(DecoderOutput::Native(NativeDecodedFrame {
                 width,
                 height,
                 pts,
                 surface: DecodedSurface::D3d11(D3dDecodedSurface {
-                    texture,
+                    target,
                     width,
                     height,
                     graphics: self.graphics.clone(),
-                    shared,
                 }),
             }))
         }
@@ -281,12 +302,73 @@ impl DecodeDevice {
 }
 
 /// An immutable BGRA texture independent of the decoder's sample pool.
+#[derive(Clone)]
 pub struct D3dDecodedSurface {
-    texture: ID3D11Texture2D,
+    target: Arc<OutputTexture<BgraTexture>>,
     width: u32,
     height: u32,
     graphics: Arc<Graphics>,
+}
+
+/// Observer for the BGRA textures allocated by one decoder instance.
+#[derive(Clone, Default)]
+pub struct D3dOutputTextureCount(Arc<AtomicUsize>);
+
+impl D3dOutputTextureCount {
+    /// Allocated output textures, including idle slots and outstanding leases.
+    pub fn live(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Whether two observers track the same decoder instance.
+    pub fn same_decoder(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+struct BgraTexture {
+    texture: ID3D11Texture2D,
     shared: Result<SharedBgra>,
+    count: D3dOutputTextureCount,
+}
+
+impl BgraTexture {
+    fn new(
+        graphics: &Graphics,
+        width: u32,
+        height: u32,
+        count: &D3dOutputTextureCount,
+    ) -> Result<Self> {
+        let texture = graphics.texture(&D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+            MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32,
+            ..Default::default()
+        })?;
+        // Keep the texture available for readback even if sharing fails.
+        let shared = SharedBgra::new(&texture, graphics.adapter);
+        count.0.fetch_add(1, Ordering::Relaxed);
+        Ok(Self {
+            texture,
+            shared,
+            count: count.clone(),
+        })
+    }
+}
+
+impl Drop for BgraTexture {
+    fn drop(&mut self) {
+        self.count.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// An immutable BGRA texture opened by Flutter using a legacy DXGI share handle.
@@ -310,7 +392,7 @@ impl SharedBgra {
         })
     }
 
-    /// Borrow the D3D11 texture. The receiver must AddRef before saving it.
+    /// Borrow the D3D11 texture. Hold the decoded surface lease until GPU reads complete.
     pub fn texture_ptr(&self) -> *const c_void {
         self.texture.as_raw()
     }
@@ -327,6 +409,16 @@ impl SharedBgra {
 }
 
 impl D3dDecodedSurface {
+    /// Observe allocated output textures without retaining the GPU resources.
+    pub fn output_texture_count(&self) -> D3dOutputTextureCount {
+        self.target.value.count.clone()
+    }
+
+    /// Retire this slot if an external GPU read could not be confirmed complete.
+    pub fn retire(&self) {
+        self.target.retire();
+    }
+
     /// Asks the decoder that produced this surface to switch to CPU output.
     pub fn request_cpu_output(&self) {
         self.graphics.cpu_requested.store(true, Ordering::Relaxed);
@@ -334,7 +426,7 @@ impl D3dDecodedSurface {
 
     /// Get the converted texture and its renderer share handle.
     pub fn shared_bgra(&self) -> std::result::Result<&SharedBgra, &Error> {
-        self.shared.as_ref()
+        self.target.value.shared.as_ref()
     }
 
     pub(crate) fn read_i420(&self, pts: i64) -> Result<DecodedFrame> {
@@ -357,7 +449,7 @@ impl D3dDecodedSurface {
 
     pub(crate) fn read_bgra(&self) -> Result<Vec<u8>> {
         self.graphics
-            .read_bgra(&self.texture, self.width, self.height)
+            .read_bgra(&self.target.value.texture, self.width, self.height)
     }
 }
 
@@ -527,26 +619,10 @@ impl Converter {
 
     fn convert(
         &self,
-        graphics: &Graphics,
         source: &ID3D11Texture2D,
         subresource: u32,
-    ) -> Result<ID3D11Texture2D> {
-        let (_, _, (_, _, width, height)) = self.geometry;
-        let texture = graphics.texture(&D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
-            MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32,
-            ..Default::default()
-        })?;
+        target: &ID3D11Texture2D,
+    ) -> Result<()> {
         let mut input_view = None;
         let mut output_view = None;
         // SAFETY: both textures are on the processor's device. Input selects
@@ -573,7 +649,7 @@ impl Converter {
             mf(
                 "create decoder processor output",
                 self.device.CreateVideoProcessorOutputView(
-                    &texture,
+                    target,
                     &self.enumerator,
                     &D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                         ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
@@ -600,8 +676,7 @@ impl Converter {
                 slice::from_ref(&stream),
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
-            mf("convert decoder texture to BGRA", result)?;
-            Ok(texture)
+            mf("convert decoder texture to BGRA", result)
         }
     }
 }

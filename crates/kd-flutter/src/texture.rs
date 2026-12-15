@@ -3,6 +3,8 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+#[cfg(target_os = "windows")]
+use kd_sdk::unstable_internal::internal::kd_codec::D3dDecodedSurface;
 use kd_sdk::unstable_internal::internal::kd_codec::DecodeTarget;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use kd_sdk::unstable_internal::internal::kd_codec::{DecodedSurface, NativeDecodedFrame};
@@ -35,9 +37,41 @@ pub struct TextureSurfaceCallbacks {
         unsafe extern "C" fn(i64, *const u8, usize, u32, u32, usize, SubmissionGuard) -> bool,
     >,
     pub submit_macos: Option<unsafe extern "C" fn(i64, *const c_void, SubmissionGuard) -> bool>,
+    #[cfg(not(target_os = "windows"))]
     pub submit_dxgi: Option<
         unsafe extern "C" fn(i64, *const c_void, usize, u64, u32, u32, SubmissionGuard) -> bool,
     >,
+    #[cfg(target_os = "windows")]
+    pub submit_dxgi:
+        Option<unsafe extern "C" fn(i64, usize, u64, u32, u32, SubmissionGuard, DxgiLease) -> bool>,
+    #[cfg(target_os = "windows")]
+    pub resources: Option<unsafe extern "C" fn(i64) -> TextureResources>,
+}
+
+/// Owned decoder output passed to the Windows texture registry.
+#[cfg(target_os = "windows")]
+#[repr(C)]
+pub struct DxgiLease {
+    context: *const c_void,
+    release: unsafe extern "C" fn(*const c_void, bool),
+}
+
+#[cfg(all(test, target_os = "windows"))]
+impl DxgiLease {
+    // SAFETY: the recipient must return the owned lease once.
+    pub(crate) unsafe fn finish(self, reusable: bool) {
+        unsafe { (self.release)(self.context, reusable) };
+    }
+}
+
+/// Windows texture ownership and raster activity for one registration.
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TextureResources {
+    pub frames: usize,
+    pub consumed: u64,
+    pub shared_surfaces_created: u64,
 }
 
 /// A synchronous freshness check that the plugin calls when publishing a frame.
@@ -62,6 +96,7 @@ impl SubmissionGuard {
 }
 
 static SURFACES: Mutex<Option<TextureSurfaceCallbacks>> = Mutex::new(None);
+pub(crate) const SURFACE_ABI_VERSION: u32 = if cfg!(target_os = "windows") { 2 } else { 1 };
 
 fn surface_callbacks() -> Option<TextureSurfaceCallbacks> {
     *SURFACES.lock().expect("surface callbacks poisoned")
@@ -75,22 +110,37 @@ fn surface_callbacks() -> Option<TextureSurfaceCallbacks> {
 pub unsafe extern "C" fn kd_flutter_set_texture_surface_callbacks(
     table: *const TextureSurfaceCallbacks,
 ) -> bool {
-    // SAFETY: the caller lends an initialized callback table.
-    let Some(table) = (unsafe { table.as_ref() }) else {
-        return false;
-    };
-    if table.abi_version != 1
-        || table.struct_size != size_of::<TextureSurfaceCallbacks>()
-        || table.backend.is_none()
-    {
+    if table.is_null() {
         return false;
     }
-    *SURFACES.lock().expect("surface callbacks poisoned") = Some(*table);
+    // SAFETY: both ABI versions start with the version and size fields. Check
+    // those before reading the full table, which is larger on Windows.
+    if unsafe {
+        std::ptr::addr_of!((*table).abi_version).read() != SURFACE_ABI_VERSION
+            || std::ptr::addr_of!((*table).struct_size).read()
+                != size_of::<TextureSurfaceCallbacks>()
+    } {
+        return false;
+    }
+    // SAFETY: the caller lends an initialized table of the validated size.
+    let table = unsafe { *table };
+    if table.backend.is_none() {
+        return false;
+    }
+    *SURFACES.lock().expect("surface callbacks poisoned") = Some(table);
     true
 }
 
 pub(crate) fn target(id: i64) -> DecodeTarget {
     surface_callbacks().map_or(DecodeTarget::Cpu, |callbacks| callbacks.target(id))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn resources(id: i64) -> TextureResources {
+    surface_callbacks()
+        .and_then(|callbacks| callbacks.resources)
+        // SAFETY: the callback looks up the registration by ID.
+        .map_or_else(TextureResources::default, |read| unsafe { read(id) })
 }
 
 impl TextureSurfaceCallbacks {
@@ -157,17 +207,29 @@ impl TextureSurfaceCallbacks {
                 if !current() {
                     return Ok(false);
                 }
+                unsafe extern "C" fn release_dxgi(context: *const c_void, reusable: bool) {
+                    // SAFETY: a submission transfers exactly one lease to the callback.
+                    let surface =
+                        unsafe { Box::from_raw(context.cast_mut().cast::<D3dDecodedSurface>()) };
+                    if !reusable {
+                        surface.retire();
+                    }
+                }
                 SubmissionGuard::with(&current, |guard| {
-                    // SAFETY: the plugin retains the borrowed texture before returning.
+                    let lease = DxgiLease {
+                        context: Box::into_raw(Box::new(surface.clone())).cast(),
+                        release: release_dxgi,
+                    };
+                    // SAFETY: the lease owns the source texture until the plugin releases it.
                     unsafe {
                         submit(
                             id,
-                            shared.texture_ptr(),
                             shared.handle(),
                             shared.adapter(),
                             frame.width,
                             frame.height,
                             guard,
+                            lease,
                         )
                     }
                 })

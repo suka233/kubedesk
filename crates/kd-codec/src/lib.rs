@@ -40,6 +40,9 @@ mod windows_decoder;
 #[cfg(any(all(feature = "platform", target_os = "windows"), test))]
 #[path = "windows/gpu_completion.rs"]
 mod windows_gpu_completion;
+#[cfg(any(all(feature = "platform", target_os = "windows"), test))]
+#[path = "windows/output_textures.rs"]
+mod windows_output_textures;
 
 pub use convert::{i420_to_bgra, to_i420};
 pub use decode_output::{
@@ -47,7 +50,7 @@ pub use decode_output::{
 };
 pub use frame::{DecodedFrame, PixelFormat, Plane, RawFrame};
 #[cfg(all(feature = "platform", target_os = "windows"))]
-pub use platform::default_d3d11_adapter;
+pub use platform::{D3dDecodedSurface, D3dOutputTextureCount, default_d3d11_adapter};
 
 /// Largest tested hardware encode mode for an application stage, up to 4096×2304.
 pub fn app_stage_limit(kind: CodecKind) -> Option<(u32, u32)> {
