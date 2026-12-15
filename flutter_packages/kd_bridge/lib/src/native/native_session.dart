@@ -64,7 +64,7 @@ class NativeRemoteSession
         SessionInputMethodAccess,
         SessionGameModeAccess,
         SessionVideoCodecAccess,
-        SessionDisplayAccess,
+        SessionDisplayTextureRetention,
         SessionFramePresentation,
         DesktopClipboardAccess,
         MatchWindowAccess,
@@ -1347,7 +1347,7 @@ class NativeRemoteSession
   }
 
   @override
-  Future<void> subscribeDisplays(List<int> displayIds) async {
+  Future<void> subscribeDisplays(List<int> displayIds, {Set<int>? retainTextures}) async {
     if (_matchingWindow) return;
     final generation = _matchGeneration;
     final windowStreams = {
@@ -1372,7 +1372,11 @@ class NativeRemoteSession
       if (displayIds.length == 1) return selectDisplay(displayIds.single);
       throw const KdError('unsupported', 'Multiple displays are unavailable');
     }
-    await _feature({'kind': 'subscribe_displays', 'ids': displayIds});
+    await _feature({
+      'kind': 'subscribe_displays',
+      'ids': displayIds,
+      if (retainTextures != null) 'retain_textures': retainTextures.toList(),
+    });
     if (!_matchingWindow && generation == _matchGeneration && !matchWindowState.enabled) {
       _setDisplaySubscriptions(displayIds);
     }

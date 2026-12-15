@@ -41,6 +41,14 @@ abstract interface class SessionDisplayAccess {
   void sendMouseMoveToDisplay(int displayId, double x, double y);
 }
 
+/// Display subscriptions whose local textures can hold a paused picture.
+abstract interface class SessionDisplayTextureRetention implements SessionDisplayAccess {
+  /// Keeps the last submitted pictures of [retainTextures] while their streams
+  /// are paused. A subsequent subscription can reuse those textures.
+  @override
+  Future<void> subscribeDisplays(List<int> displayIds, {Set<int>? retainTextures});
+}
+
 extension RemoteSessionDisplays on RemoteSession {
   SessionDisplayAccess? get displayAccess => switch (this) {
     final SessionDisplayAccess access => access,

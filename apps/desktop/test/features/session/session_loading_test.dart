@@ -56,6 +56,11 @@ class _PresentingSession extends _TextureSession implements SessionFramePresenta
     _presentations.add(null);
   }
 
+  void replaceTexture(int displayId) {
+    _presented.remove(displayId);
+    _presentations.add(null);
+  }
+
   @override
   Future<void> close() async {
     if (!_presentations.isClosed) await _presentations.close();
@@ -555,6 +560,31 @@ void main() {
       session.present(displayId: 2);
       await tester.pump();
       expect(second.pictureReceived, isTrue);
+    });
+
+    testWidgets('a display that showed its first frame stays out of loading on resubscribe', (
+      tester,
+    ) async {
+      final session = _PresentingSession();
+      addTearDown(session.close);
+      final live = SessionLive(session);
+      addTearDown(live.dispose);
+      final watch = SessionLoadWatch(session, live, displayId: 2);
+      addTearDown(watch.dispose);
+      expect(watch.pictureReceived, isFalse);
+
+      session.present(displayId: 2);
+      await tester.pump();
+      expect(watch.pictureReceived, isTrue);
+
+      session.replaceTexture(2);
+      await tester.pump();
+      expect(watch.pictureReceived, isTrue);
+
+      session.emitState(const SessionState(SessionStateKind.connecting));
+      await tester.pump();
+      expect(watch.pictureReceived, isFalse);
+      expect(watch.reconnecting, isTrue);
     });
 
     testWidgets('a texture session shows the loading screen until the first frames', (

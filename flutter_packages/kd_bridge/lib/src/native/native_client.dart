@@ -931,6 +931,7 @@ class NativeKubeDeskClient
           'game_mode' ||
           'stats' ||
           'first_frame' ||
+          'app_stage_frame' ||
           'chat' ||
           'closed' ||
           'displays' ||

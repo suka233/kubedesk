@@ -4667,13 +4667,16 @@ async fn session_loop(
                 let mut reconcile = false;
                 let result: Result<String, BridgeError> = until_close!(async {
                     match request {
-                        Request::SubscribeDisplays { ids } => {
+                        Request::SubscribeDisplays { ids, retain_textures } => {
                             let previous = session.subscribed_displays();
-                            if previous.first() != ids.first() {
-                                release(&session, &mut keys, &mut buttons).await?;
+                            if retain_textures.is_none() || previous != ids {
+                                if previous.first() != ids.first() {
+                                    release(&session, &mut keys, &mut buttons).await?;
+                                }
+                                session.subscribe_displays(ids).await?;
                             }
-                            session.subscribe_displays(ids).await?;
                             if session.supports_multiple_displays() { textures.enable(); }
+                            if let Some(ids) = retain_textures { textures.retain_textures(ids); }
                             let subscribed = session.subscribed_displays();
                             active_display = subscribed.first().copied().unwrap_or_default();
                             reconcile = true;
@@ -4761,13 +4764,12 @@ async fn session_loop(
                         }
                         Request::SetAppViewWindowsSubscribed { app_view_id, window_ids, subscribed } => {
                             let app_view_id = app_view_id.unwrap_or_default();
-                            let removed: Vec<_> = if subscribed || !session.supports_multiple_displays() {
-                                Vec::new()
+                            let removed = if subscribed || !session.supports_multiple_displays() {
+                                BTreeSet::new()
                             } else {
-                                app_windows.borrow().get(&app_view_id).into_iter()
-                                    .flat_map(|snapshot| &snapshot.windows)
-                                    .filter(|window| window.parent_window_id.is_none() && window_ids.contains(&window.window_id))
-                                    .filter_map(|window| window.stream_id).collect()
+                                app_windows.borrow().get(&app_view_id)
+                                    .map(|snapshot| display_controls::closed_app_window_streams(snapshot, &window_ids))
+                                    .unwrap_or_default()
                             };
                             session.set_app_view_windows_subscribed(kd_sdk::AppViewWindowSubscription {
                                 app_view_id, window_ids, subscribed,
@@ -6360,17 +6362,24 @@ mod tests {
                 let display_commands = sessions.borrow()[&info.session_id].display_commands.clone();
                 let first = info.displays[0].id;
                 let second = info.displays[1].id;
-                let subscribe = |ids| {
+                let subscribe_with_retention = |ids, retain_textures| {
                     let display_commands = display_commands.clone();
                     async move {
                         let (reply, received) = oneshot::channel();
                         display_commands
-                            .send((display_controls::Request::SubscribeDisplays { ids }, reply))
+                            .send((
+                                display_controls::Request::SubscribeDisplays {
+                                    ids,
+                                    retain_textures,
+                                },
+                                reply,
+                            ))
                             .await
                             .unwrap();
                         received.await.unwrap().unwrap();
                     }
                 };
+                let subscribe = |ids| subscribe_with_retention(ids, None);
                 subscribe(vec![first, second]).await;
                 tokio::time::timeout(Duration::from_secs(5), async {
                     while SECOND_DISPLAY_ATTEMPTS.load(Ordering::Relaxed) == 0 {
@@ -6388,12 +6397,40 @@ mod tests {
                 })
                 .await
                 .unwrap();
-                subscribe(vec![first]).await;
-                assert!(SECOND_DISPLAY_UNREGISTERED.load(Ordering::Relaxed));
+                subscribe_with_retention(vec![first], Some(BTreeSet::from([second]))).await;
+                assert!(!SECOND_DISPLAY_UNREGISTERED.load(Ordering::Relaxed));
+                assert!(REGISTERED_TEXTURES.lock().unwrap().contains(&10));
+                assert!(TEST_EVENTS.with(|events| {
+                    events
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .find(|event| {
+                            event.kind == "display_textures" && event.session_id == info.session_id
+                        })
+                        .is_some_and(|event| {
+                            let metadata =
+                                serde_json::from_str::<serde_json::Value>(&event.text).unwrap();
+                            metadata["ids"] == serde_json::json!([first])
+                                && metadata["textures"][second.to_string()] == 10
+                        })
+                }));
                 assert_eq!(first_frames(10), [second]);
                 let submitted = SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 assert_eq!(SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed), submitted);
+                subscribe_with_retention(vec![first, second], Some(BTreeSet::new())).await;
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while first_frames(10).len() < 2 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the restored display did not submit to its original texture");
+                assert!(!SECOND_DISPLAY_UNREGISTERED.load(Ordering::Relaxed));
+                subscribe_with_retention(vec![first], Some(BTreeSet::from([second]))).await;
+                subscribe_with_retention(vec![first], Some(BTreeSet::new())).await;
+                assert!(SECOND_DISPLAY_UNREGISTERED.load(Ordering::Relaxed));
 
                 let callbacks = texture::TextureSurfaceCallbacks {
                     abi_version: 1,
@@ -6413,10 +6450,28 @@ mod tests {
                     let exhaust = index == 0;
                     if exhaust {
                         EXHAUSTED_TEXTURE.store(texture_id, Ordering::Relaxed);
+                        ACCEPT_DISPLAY_TEXTURES.store(false, Ordering::Relaxed);
                     }
                     subscribe(vec![first, second]).await;
                     // The failing stream gets a CPU texture. Its sibling keeps its registration.
                     let usable = (texture_id + u64::from(exhaust)) as i64;
+                    if exhaust {
+                        tokio::time::timeout(Duration::from_secs(5), async {
+                            while !REGISTERED_TEXTURES.lock().unwrap().contains(&usable) {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        })
+                        .await
+                        .expect("the CPU fallback did not register a texture");
+                        assert!(
+                            REGISTERED_TEXTURES
+                                .lock()
+                                .unwrap()
+                                .contains(&(texture_id as i64))
+                        );
+                        assert!(first_frames(usable).is_empty());
+                        ACCEPT_DISPLAY_TEXTURES.store(true, Ordering::Relaxed);
+                    }
                     tokio::time::timeout(Duration::from_secs(5), async {
                         while first_frames(usable).is_empty() {
                             tokio::time::sleep(Duration::from_millis(10)).await;

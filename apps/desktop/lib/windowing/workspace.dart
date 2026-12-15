@@ -137,7 +137,7 @@ class WindowState extends ChangeNotifier {
   final List<TabState> tabs = [];
   String? activeTabId;
   bool _visible = true;
-  TabState? _visibleDesktop;
+  Set<TabState> _mainTabs = {};
 
   /// Whether the window has keyboard focus.
   final ValueNotifier<bool> focused = ValueNotifier(false);
@@ -171,26 +171,32 @@ class WindowState extends ChangeNotifier {
     touch();
   }
 
-  void _reportDesktop(TabState? tab, bool visible) {
-    final session = tab?.session;
-    if (session == null) return;
-    final views = SessionDisplayViews.of(session);
-    if (tab!.displayId case final id?) {
-      views?.setDisplayVisible(id, visible);
-    } else if (visible) {
-      views?.attachMain();
-    } else {
-      views?.detachMain();
+  void _syncMainTabs(Set<TabState> mainTabs) {
+    for (final tab in _mainTabs.difference(mainTabs)) {
+      SessionDisplayViews.of(tab.session!)?.removeMainTab(tab);
     }
+    final active = activeTab;
+    for (final tab in mainTabs) {
+      SessionDisplayViews.of(tab.session!)?.setMainTabVisibility(
+        tab,
+        visible: _visible,
+        active: _visible && identical(tab, active),
+      );
+    }
+    _mainTabs = mainTabs;
+  }
+
+  void _forgetDesktops() {
+    _setVisible(false);
+    _syncMainTabs({});
   }
 
   void touch() {
-    final tab = _visible ? activeTab : null;
-    final desktop = tab?.kind == TabKind.session || tab?.displayId != null ? tab : null;
-    if (!identical(desktop, _visibleDesktop)) {
-      _reportDesktop(_visibleDesktop, false);
-      _visibleDesktop = desktop;
-      _reportDesktop(desktop, true);
+    _syncMainTabs(sessionTabs.toSet());
+    for (final tab in tabs) {
+      if (tab.displayId case final id?) {
+        SessionDisplayViews.of(tab.session!)?.setDisplayVisible(id, _visible);
+      }
     }
     notifyListeners();
   }
@@ -354,7 +360,7 @@ class Workspace extends ChangeNotifier {
     SessionClipboard.activate(null);
     unawaited(_events?.cancel());
     for (final window in windows) {
-      window._setVisible(false);
+      window._forgetDesktops();
     }
     super.dispose();
   }
@@ -1062,7 +1068,7 @@ class Workspace extends ChangeNotifier {
   }
 
   Future<void> _destroyWindow(WindowState w) async {
-    w._setVisible(false);
+    w._forgetDesktops();
     windows.remove(w);
     notifyListeners();
     await host.closeWindow(w.viewId);
@@ -1241,7 +1247,7 @@ class Workspace extends ChangeNotifier {
           final gone = [...w.tabs.where((t) => !t.isHome)];
           final ended = _endTabs(gone);
           w.tabs.clear();
-          w._setVisible(false);
+          w._forgetDesktops();
           windows.remove(w);
           notifyListeners();
           for (final session in ended) {
