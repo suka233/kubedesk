@@ -197,6 +197,7 @@ class MockOptions {
   /// supplied by the caller, or stays at the demo epoch if omitted.
   /// [rasterScale] increases frame image resolution in each axis while remote
   /// display sizes and input coordinates stay in their original pixels.
+  /// [appView] says how the pretend host answers requests to show one application.
   MockOptions.demo({
     bool chinese = false,
     bool dark = false,
@@ -209,11 +210,13 @@ class MockOptions {
     bool multiDisplay = true,
     bool matchWindowMultiDisplay = true,
     int rasterScale = 1,
+    MockAppViewOptions appView = const MockAppViewOptions(),
   }) : this(
          holdTransfers: holdTransfers,
          remoteVirtualDisplays: remoteVirtualDisplays,
          multiDisplay: multiDisplay,
          matchWindowMultiDisplay: matchWindowMultiDisplay,
+         appView: appView,
          demoData: MockDemo(
            chinese: chinese,
            elapsed: elapsed,

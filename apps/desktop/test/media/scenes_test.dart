@@ -3,6 +3,7 @@ import 'collaboration_scenes.dart';
 import 'hero_scenes.dart';
 import 'match_window_scenes.dart';
 import 'platform_scenes.dart';
+import 'remote_app_scenes.dart';
 import 'remote_desktop_scenes.dart';
 import 'scam_scenes.dart';
 import 'virtual_display_scenes.dart';
@@ -15,5 +16,6 @@ void main() {
   registerCollaborationScenes();
   registerVirtualDisplayScenes();
   registerMatchWindowScenes();
+  registerRemoteAppScenes();
   registerAgentScenes();
 }

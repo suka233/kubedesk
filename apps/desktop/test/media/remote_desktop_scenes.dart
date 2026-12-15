@@ -34,6 +34,7 @@ Future<MockKubeDeskClient> startHeldClient(
   bool remoteVirtualDisplays = false,
   bool multiDisplay = true,
   int rasterScale = 1,
+  MockAppViewOptions appView = const MockAppViewOptions(),
 }) async {
   final base = run.demoOptions(platform);
   final options = MockOptions.demo(
@@ -46,6 +47,7 @@ Future<MockKubeDeskClient> startHeldClient(
     remoteVirtualDisplays: remoteVirtualDisplays,
     multiDisplay: multiDisplay,
     rasterScale: rasterScale,
+    appView: appView,
   );
   final client = MockKubeDeskClient(options: options);
   KubeDeskClient.instance = client;

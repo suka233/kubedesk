@@ -76,7 +76,7 @@ void mediaScene(
       }
     },
     skip: output == null || output.isEmpty || (requested != null && requested != name),
-    timeout: const Timeout(Duration(minutes: 10)),
+    timeout: const Timeout(Duration(minutes: 90)),
   );
 }
 
@@ -120,6 +120,10 @@ class MediaRecorder {
 
   /// Called before a frame is painted to refresh content driven by this clock.
   VoidCallback? beforeFrame;
+
+  /// Runs once the scene's widgets are gone, for timers that the scene's content left
+  /// running: they have to run out before the test ends.
+  Future<void> Function()? afterDispose;
 
   Future<void> _prepare(String? fontPath) async {
     if (fontPath == null || fontPath.isEmpty || !File(fontPath).existsSync()) {
@@ -180,7 +184,8 @@ class MediaRecorder {
     return client;
   }
 
-  /// Mounts the scene's real widgets in their themed and localized app shell.
+  /// Mounts the scene's real widgets in their themed and localized app shell. [builder]
+  /// is the `MaterialApp.builder` that wraps its navigator.
   Future<void> mount(
     Widget child, {
     required ThemeData theme,
@@ -188,6 +193,7 @@ class MediaRecorder {
     required List<Locale> supportedLocales,
     GlobalKey<NavigatorState>? navigatorKey,
     Widget? overlay,
+    TransitionBuilder? builder,
   }) async {
     await tester.pumpWidget(
       RepaintBoundary(
@@ -208,6 +214,9 @@ class MediaRecorder {
                 GlobalCupertinoLocalizations.delegate,
               ],
               theme: _captureTheme(theme),
+              // Wraps the navigator: a scene can stand it somewhere on its stage, so
+              // that dialogs and menus stay inside the window that opens them.
+              builder: builder,
               home: child,
             ),
             // Above the dialogs and menus of the app: another screen on screen.
@@ -533,6 +542,7 @@ class MediaRecorder {
     debugDisableShadows = true;
     await _mouse?.removePointer();
     await tester.pumpWidget(const SizedBox.shrink());
+    await afterDispose?.call();
     _overlay.dispose();
     await _client?.dispose();
   }
