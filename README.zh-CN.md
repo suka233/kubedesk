@@ -4,9 +4,11 @@
 
 积木远程（KubeDesk）是开源的远程桌面，端到端加密。可以控制别人的电脑，也可以让别人控制你的，服务器可以自己搭。
 
-> **下个版本的思路：Mac 版 RemoteApp。** 之前用 SuperMemo 的时候，折腾过 Windows 的 RemoteApp。下个版本准备沿着这个思路，做一个 Mac 端的 RemoteApp：在你的桌面上，像操作本地 App 一样操作远程的应用，比如登录在你 Mac 上的微信、浏览器、Claude Code 等等。
+> **远程应用上线了（预览）。** 在 Windows 或 Mac 上，把另一台 Mac 的应用当本地窗口用，思路和 Windows 的 RemoteApp 一样，只是用的是 Mac 上的应用，比如登录在那台 Mac 上的微信、浏览器、Claude Code 等等。应用的每个窗口都在你的桌面上单独打开，可以拖动、调整大小，和别的窗口并排放，那台 Mac 自己的屏幕保持原样。被控的电脑必须是 Mac（macOS 14 或更高版本），并要先在“设置 › 被控端安全”里允许虚拟显示器。
 >
 > 欢迎加入 QQ 群：929963904 · [在 B 站看一分钟演示](https://www.bilibili.com/video/BV1nukozQE2Q/)
+
+![远程应用：左边是你的 Windows 电脑，右边是它控制的 Mac。打开“浏览器”作为第二个远程应用，它的窗口出现在 Windows 桌面上，挨着“笔记”窗口；在 Mac 上，两个应用都在隐藏的舞台屏上，不在它自己的屏幕上。](docs/media/remote-app-short.webp)
 
 <!-- 徽章：仓库公开后，在这里加上 CI、发布版本和许可证的徽章。 -->
 
@@ -85,17 +87,17 @@
 
 | 平台 | 控制别人的电脑 | 被控制 |
 | --- | --- | --- |
-| Windows | 桌面 App | 桌面 App |
-| macOS（Apple 芯片） | 桌面 App | 桌面 App；虚拟显示器和“画面匹配窗口”是实验性功能 |
+| Windows | 桌面 App；可使用 Mac 的远程应用（预览） | 桌面 App |
+| macOS（Apple 芯片和 Intel） | 桌面 App；可使用另一台 Mac 的远程应用（预览） | 桌面 App；虚拟显示器和“画面匹配窗口”是实验性功能，远程应用是预览功能 |
 | Android | App | 实验性 |
 | iOS | 即将推出 | 不支持 |
-| Linux 桌面 App（x86_64） | 桌面 App，X11 和 Wayland 会话都能用 | X11 会话，实验性；Wayland 会话暂不支持 |
+| Linux 桌面 App（x86_64、arm64） | 桌面 App，X11 和 Wayland 桌面都能用 | GNOME Wayland（经系统的远程桌面授权）和 X11 桌面；装 `.deb` 还带后台服务 |
 | Linux 命令行 | 命令行 | X11 桌面和命令行 |
 | 浏览器 | 网页控制端，不用安装 | 不支持 |
 
 ## 下载
 
-在官网的[下载页](https://desk.usekube.com/download/)获取 Windows、macOS 和 Android 的安装包。安装前请核对页面上公布的 SHA-256。
+在官网的[下载页](https://desk.usekube.com/download/)获取 Windows、macOS、Android 和 Linux 的安装包。安装前请核对页面上公布的 SHA-256。
 
 桌面版 0.1.0 需要手动安装 0.1.1，之后客户端会自动检查更新。
 
@@ -103,12 +105,12 @@
 
 ### Linux 桌面 App
 
-在 [GitHub Releases](https://github.com/suka233/kubedesk/releases) 页面下载下面两个文件之一，`<版本>` 是版本号：
+在 [GitHub Releases](https://github.com/suka233/kubedesk/releases) 页面下载下面的文件，`<版本>` 是版本号。每种都有两个 CPU 架构：`x86_64`（Intel、AMD）和 `aarch64`（arm64）；不确定时在终端运行 `uname -m`：
 
-- `KubeDesk-<版本>-linux-x86_64.deb`
-- `KubeDesk-<版本>-linux-x86_64.AppImage`
+- `KubeDesk-<版本>-linux-x86_64.deb` 和 `KubeDesk-<版本>-linux-aarch64.deb`：适合 Debian、Ubuntu 及衍生版，带后台服务
+- `KubeDesk-<版本>-linux-x86_64.AppImage` 和 `KubeDesk-<版本>-linux-aarch64.AppImage`：适合其他发行版，只有 App
 
-用同一个发布里的 `SHA256SUMS` 核对 SHA-256，然后安装：
+用同一个发布里的 `SHA256SUMS.txt` 核对 SHA-256，然后安装（arm64 的文件名里用 `aarch64`）：
 
 ```bash
 # .deb 包
@@ -119,11 +121,13 @@ chmod +x KubeDesk-<版本>-linux-x86_64.AppImage
 ./KubeDesk-<版本>-linux-x86_64.AppImage
 ```
 
-支持 x86_64 架构，Ubuntu 22.04 及以上、deepin 25 等较新的发行版。
+Ubuntu 22.04 及以上、deepin 25 等较新的发行版可以用（glibc 2.35 及以上）。
 
-- **控制别人的电脑：** X11 和 Wayland 会话都能用。
-- **被控制（实验性）：** X11 会话下可以。App 开着时别人才能连接，不支持无人值守，也不能操作锁屏和登录界面。
-- **Wayland 会话：** 这台电脑暂时不能被控制，App 首页会说明。想被控制，注销后在登录界面选择 X11（Xorg）会话；有些较新的发行版已经不再提供这个会话，那里的 App 只能控制别的电脑。
+- **控制别人的电脑：** X11 和 Wayland 桌面都能用。
+- **被控制：** GNOME Wayland 经系统的远程桌面授权。第一次被连时，GNOME 会弹出“远程桌面”框：勾上“允许远程操作”，点“共享”，以后不会再弹。deepin 等 X11 桌面直接可用。
+- **后台服务（只有 `.deb` 带）：** 开机自启，App 关着也能接受连接。设好固定密码就可以无人值守，在 X11 登录界面也能连上、远程登录。AppImage 没有这个服务，App 开着时别人才能连接。
+- **登录界面和锁屏（实验性，默认关闭）：** 在设置里打开后，通过 DRM 采集 Wayland 登录界面和 GNOME 锁屏。
+- **已知限制：** GNOME Wayland 下，当前键盘布局里没有的字符（比如中文）打不出来；登录界面没有声音。
 - **更新：** Linux 版不会自己安装更新。有新版本时，App 会提示，并在浏览器里打开下载页；新包的安装方式和第一次一样。
 
 Linux 命令行是另一个程序 `kubedesk`，见[命令行 README](crates/kd-cli/README.md)。
