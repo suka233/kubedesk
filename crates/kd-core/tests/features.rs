@@ -401,96 +401,114 @@ async fn renaming_preserves_registration_and_updates_the_server() {
         .await;
 }
 
-#[tokio::test]
-async fn server_inactivity_policy_is_enforced_and_intersects_live_host_preferences() {
-    LocalSet::new()
-        .run_until(async {
-            let root = tempfile::tempdir().unwrap();
-            let (server, router, token, address) = fixture(root.path()).await;
-            for (index, (local, server_minutes, effective)) in
-                [(0, 1, 1), (3, 2, 2), (1, 2, 1)].into_iter().enumerate()
-            {
-                let (_, mut policy) = call(&router, "GET", "/policies/global", &token, None).await;
-                policy["idle_disconnect_minutes"] = json!(server_minutes);
-                assert_eq!(
-                    call(&router, "PUT", "/policies/global", &token, Some(policy))
-                        .await
-                        .0,
-                    200
-                );
-                let device = node(root.path(), &format!("host-{index}"), &address);
-                let controller = node(root.path(), &format!("controller-{index}"), &address);
-                let mut host = device
-                    .host(HostConfig {
-                        pattern: true,
-                        approval: Approval::Auto,
-                        policy: HostPolicy {
-                            permissions: vec![P::Chat],
-                            ..Default::default()
-                        },
+#[test]
+fn server_inactivity_policy_is_enforced_and_intersects_live_host_preferences() {
+    let root = tempfile::tempdir().unwrap();
+    // Server maintenance and SQLx acquisition use real time while session timers advance.
+    let server_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let session_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (server, router, token, address) = server_runtime.block_on(fixture(root.path()));
+    for (index, (local, server_minutes, effective)) in
+        [(0, 1, 1), (3, 2, 2), (1, 2, 1)].into_iter().enumerate()
+    {
+        server_runtime.block_on(async {
+            let (status, mut policy) = call(&router, "GET", "/policies/global", &token, None).await;
+            assert_eq!(status, 200);
+            policy["idle_disconnect_minutes"] = json!(server_minutes);
+            assert_eq!(
+                call(&router, "PUT", "/policies/global", &token, Some(policy))
+                    .await
+                    .0,
+                200
+            );
+        });
+        LocalSet::new().block_on(&session_runtime, async {
+            let device = node(root.path(), &format!("host-{index}"), &address);
+            let controller = node(root.path(), &format!("controller-{index}"), &address);
+            let mut host = device
+                .host(HostConfig {
+                    pattern: true,
+                    approval: Approval::Auto,
+                    policy: HostPolicy {
+                        permissions: vec![P::Chat],
                         ..Default::default()
-                    })
-                    .await
-                    .unwrap();
-                host.set_host_security(kd_core::HostSecuritySettings {
-                    idle_disconnect_minutes: local,
+                    },
                     ..Default::default()
-                })
-                .unwrap();
-                assert_eq!(
-                    host.host_security().server_idle_disconnect_minutes,
-                    server_minutes
-                );
-                let mut events = host.subscribe();
-                let remote = controller
-                    .connect_direct(
-                        device.local_addr().unwrap(),
-                        None,
-                        ConnectConfig {
-                            path: ConnectionPath::DirectOnly,
-                            permissions: vec![P::Chat],
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .unwrap();
-                loop {
-                    if matches!(
-                        events.recv().await.unwrap(),
-                        HostEvent::SessionStarted { .. }
-                    ) {
-                        break;
-                    }
-                }
-                tokio::time::pause();
-                for second in 0..effective * 60 + 5 {
-                    tokio::time::advance(Duration::from_secs(1)).await;
-                    for _ in 0..16 {
-                        tokio::task::yield_now().await;
-                    }
-                    if second == effective * 60 - 5 {
-                        assert_eq!(remote.close_reason(), None);
-                    }
-                }
-                tokio::time::resume();
-                assert_eq!(remote.close_reason(), Some("idle_timeout"));
-                let reason = tokio::time::timeout(Duration::from_secs(5), async {
-                    loop {
-                        if let HostEvent::SessionEnded { reason_code, .. } =
-                            events.recv().await.unwrap()
-                        {
-                            break reason_code;
-                        }
-                    }
                 })
                 .await
                 .unwrap();
-                assert_eq!(reason, "idle_timeout");
-                host.stop().await.unwrap();
-            }
-            server.shutdown().await.unwrap();
-        })
-        .await;
+            host.set_host_security(kd_core::HostSecuritySettings {
+                idle_disconnect_minutes: local,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(
+                host.host_security().server_idle_disconnect_minutes,
+                server_minutes
+            );
+            let mut events = host.subscribe();
+            let remote = controller
+                .connect_direct(
+                    device.local_addr().unwrap(),
+                    None,
+                    ConnectConfig {
+                        path: ConnectionPath::DirectOnly,
+                        permissions: vec![P::Chat],
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let activity = "start idle interval";
+            tokio::time::timeout(POLICY_WAIT, async {
+                remote.send_chat(activity).await.unwrap();
+                loop {
+                    if let HostEvent::Chat { session_id, text } = events.recv().await.unwrap() {
+                        assert_eq!(session_id, remote.session_id());
+                        assert_eq!(text, activity);
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("host did not receive the controller activity");
+
+            let idle_limit = Duration::from_secs(effective * 60);
+            let margin = Duration::from_secs(5);
+            tokio::time::pause();
+            tokio::time::sleep(idle_limit - margin).await;
+            assert_eq!(remote.close_reason(), None, "closed before {idle_limit:?}");
+            tokio::time::sleep(2 * margin).await;
+            tokio::time::resume();
+            tokio::time::timeout(margin, async {
+                let end = remote.wait_closed().await;
+                assert_eq!(remote.close_reason(), Some("idle_timeout"), "{end}");
+                loop {
+                    if let HostEvent::SessionEnded {
+                        session_id,
+                        reason_code,
+                        ..
+                    } = events.recv().await.unwrap()
+                    {
+                        assert_eq!(session_id, remote.session_id());
+                        assert_eq!(reason_code, "idle_timeout");
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("host and controller did not report the idle disconnect");
+            host.stop().await.unwrap();
+        });
+    }
+    server_runtime.block_on(server.shutdown()).unwrap();
 }
 
 #[tokio::test]
