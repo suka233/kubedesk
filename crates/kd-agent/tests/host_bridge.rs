@@ -529,12 +529,19 @@ async fn shared_host_runtime_delivers_video_input_and_survives_helper_replacemen
                 .unwrap();
             let mut timings = measurement.subscribe();
             let display = session.displays().await.unwrap().displays[0].id;
-            assert!(session.game_mode().relative_mouse_supported);
+            // The helper supports relative input, but only macOS and Windows viewers advertise it.
+            let relative_mouse = cfg!(any(target_os = "macos", target_os = "windows"));
+            assert_eq!(session.game_mode().relative_mouse_supported, relative_mouse);
             session.set_game_mode(true, 120).await.unwrap();
-            session
-                .game_mode_control()
-                .try_send_relative_mouse(7, -11)
-                .unwrap();
+            let relative_move = session.game_mode_control().try_send_relative_mouse(7, -11);
+            if relative_mouse {
+                relative_move.unwrap();
+            } else {
+                assert!(matches!(
+                    relative_move,
+                    Err(kd_core::FeatureError::Unsupported("relative mouse"))
+                ));
+            }
             session
                 .send_input(InputEvent::MouseButton {
                     button: kd_core::MouseButtonKind::Left,
@@ -584,17 +591,18 @@ async fn shared_host_runtime_delivers_video_input_and_survives_helper_replacemen
                 assert!(frame.pixels.pts > pts);
                 pts = frame.pixels.pts;
             }
-            assert_eq!(
-                *injected.lock().unwrap(),
-                [
-                    Injected::Relative(display, 7, -11),
-                    Injected::Button(input::MouseButton::Left, true),
-                    Injected::Button(input::MouseButton::Left, false),
-                    Injected::Wheel(-2.0, -3.0, input::ScrollUnit::Line),
-                    Injected::Key(0x0007_0004, true),
-                    Injected::Key(0x0007_0004, false),
-                ]
-            );
+            let mut expected = Vec::new();
+            if relative_mouse {
+                expected.push(Injected::Relative(display, 7, -11));
+            }
+            expected.extend([
+                Injected::Button(input::MouseButton::Left, true),
+                Injected::Button(input::MouseButton::Left, false),
+                Injected::Wheel(-2.0, -3.0, input::ScrollUnit::Line),
+                Injected::Key(0x0007_0004, true),
+                Injected::Key(0x0007_0004, false),
+            ]);
+            assert_eq!(*injected.lock().unwrap(), expected);
             let received = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     if let VideoTimingEvent::Received(timing) = timings.recv().await.unwrap() {

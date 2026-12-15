@@ -7,10 +7,7 @@ mod support;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -43,7 +40,7 @@ use kd_session::{
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
 use support::{Action, HostUi, ViewerUi, pair, policy, resources, wait_for};
 use tokio::{
-    sync::{broadcast, watch},
+    sync::{broadcast, oneshot, watch},
     task::{JoinHandle, LocalSet},
 };
 
@@ -64,7 +61,7 @@ const MATCH_MODE: MatchWindowSize = MatchWindowSize {
     ..MODE
 };
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Step {
     Created(u32),
     CaptureStarted(u32),
@@ -100,6 +97,8 @@ struct Desktop {
     encoder_fps: HashMap<(u32, u32), u32>,
     unavailable: Option<Status>,
     fail_capture: bool,
+    app_capture_result: watch::Sender<Option<(u32, bool)>>,
+    availability_checked: watch::Sender<()>,
     fail_window_capture: bool,
     app_enumeration: Option<Arc<TestEnumeration>>,
     panel: Vec<Option<AppViewDisplay>>,
@@ -116,6 +115,7 @@ struct Desktop {
     second_screen: bool,
     parents: HashMap<u64, (u64, wire::AppViewWindowKind)>,
     window_frames: HashMap<u64, Weak<FrameSender>>,
+    window_filter_origin: watch::Sender<Option<LogicalPoint>>,
     current_window: Option<u64>,
     native_titlebar: bool,
     activity: HashMap<u32, TestActivity>,
@@ -123,27 +123,49 @@ struct Desktop {
 }
 
 struct TestEnumeration {
-    wait: Duration,
-    result: kd_capture::Result<()>,
-    attempts: AtomicUsize,
-    completed: AtomicUsize,
+    work: Box<dyn Fn() -> kd_capture::Result<()> + Send + Sync>,
+    progress: watch::Sender<EnumerationProgress>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct EnumerationProgress {
+    attempts: usize,
+    completed: usize,
 }
 
 impl TestEnumeration {
     fn new(wait: Duration, result: kd_capture::Result<()>) -> Arc<Self> {
+        Self::with_work(move || {
+            std::thread::sleep(wait);
+            result.clone()
+        })
+    }
+
+    fn blocked() -> (Arc<Self>, oneshot::Sender<()>) {
+        let (release, released) = oneshot::channel();
+        let released = Mutex::new(Some(released));
+        let enumeration = Self::with_work(move || {
+            let receiver = released.lock().unwrap().take().expect("one enumeration");
+            receiver
+                .blocking_recv()
+                .map_err(|_| CaptureError::Unsupported)
+        });
+        (enumeration, release)
+    }
+
+    fn with_work(work: impl Fn() -> kd_capture::Result<()> + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
-            wait,
-            result,
-            attempts: AtomicUsize::new(0),
-            completed: AtomicUsize::new(0),
+            work: Box::new(work),
+            progress: watch::Sender::default(),
         })
     }
 
     fn read(&self) -> kd_capture::Result<()> {
-        self.attempts.fetch_add(1, Ordering::SeqCst);
-        std::thread::sleep(self.wait);
-        self.completed.fetch_add(1, Ordering::SeqCst);
-        self.result.clone()
+        self.progress.send_modify(|progress| progress.attempts += 1);
+        let result = (self.work)();
+        self.progress
+            .send_modify(|progress| progress.completed += 1);
+        result
     }
 }
 
@@ -152,7 +174,7 @@ struct TestCaret {
     sample: Option<(u64, LogicalPoint, (f64, f64))>,
     changed: bool,
     continuous: bool,
-    reads: Vec<Instant>,
+    reads: watch::Sender<Vec<Instant>>,
 }
 
 struct TestView {
@@ -385,11 +407,9 @@ impl Drop for MatchLease {
 #[async_trait(?Send)]
 impl AppViewBackend for Backend {
     fn availability(&self) -> Status {
-        self.0
-            .lock()
-            .unwrap()
-            .unavailable
-            .unwrap_or(Status::Success)
+        let desktop = self.0.lock().unwrap();
+        desktop.availability_checked.send_replace(());
+        desktop.unavailable.unwrap_or(Status::Success)
     }
 
     async fn list(&self) -> Result<Vec<wire::WorkspaceApp>, Status> {
@@ -642,8 +662,11 @@ impl AppViewLease for Lease {
         caret.changed = false;
         let state = self.state.clone();
         Some(Box::new(move || {
-            let mut desktop = state.lock().unwrap();
-            desktop.caret.reads.push(Instant::now());
+            let desktop = state.lock().unwrap();
+            desktop
+                .caret
+                .reads
+                .send_modify(|reads| reads.push(Instant::now()));
             desktop
                 .caret
                 .sample
@@ -885,6 +908,9 @@ impl Capturer for Displays {
         }
         let mut state = self.state.lock().unwrap();
         if state.fail_capture {
+            state
+                .app_capture_result
+                .send_replace(Some((display, false)));
             return Err(CaptureError::Unsupported);
         }
         // The view can be restored while enumeration is blocked.
@@ -901,7 +927,9 @@ impl Capturer for Displays {
         assert!(!std::mem::replace(&mut view.captured, true));
         state.steps.push(Step::CaptureStarted(display));
         self.app_capture = Some(display);
-        self.pattern.start("pattern-display", options)
+        let frames = self.pattern.start("pattern-display", options)?;
+        state.app_capture_result.send_replace(Some((display, true)));
+        Ok(frames)
     }
 
     fn stop(&mut self) -> kd_capture::Result<()> {
@@ -951,11 +979,11 @@ impl Capturer for Displays {
             .as_ref()
             .unwrap()
             .send(PatternCapturer::new(region.pixels.0, region.pixels.1)?.frame_at(1));
-        self.state
-            .lock()
-            .unwrap()
-            .steps
-            .push(Step::WindowFilter(region.clone()));
+        let mut desktop = self.state.lock().unwrap();
+        desktop.steps.push(Step::WindowFilter(region.clone()));
+        desktop
+            .window_filter_origin
+            .send_replace(Some(region.origin));
         Ok(())
     }
 
@@ -998,14 +1026,13 @@ impl Capturer for Displays {
 }
 
 struct DesktopEncoders {
-    inner: Box<dyn EncoderFactory>,
     state: State,
 }
 
 #[async_trait(?Send)]
 impl EncoderFactory for DesktopEncoders {
     fn available(&self) -> &[CodecKind] {
-        self.inner.available()
+        &[CodecKind::Vp8]
     }
 
     async fn app_stage_limit(&self, _: CodecKind) -> Option<(u32, u32)> {
@@ -1015,10 +1042,11 @@ impl EncoderFactory for DesktopEncoders {
     fn create(
         &self,
         kind: CodecKind,
-        config: EncoderConfig,
+        mut config: EncoderConfig,
     ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
         let size = (config.width, config.height);
-        let encoder = self.inner.create(kind, config)?;
+        config.threads = 1;
+        let encoder = kd_codec::create_encoder(kind, config)?;
         Ok(Box::new(DesktopEncoder(encoder, self.state.clone(), size)))
     }
 }
@@ -1061,7 +1089,6 @@ struct Lab {
     collaboration: CollaborationHost,
     control: HostCollaborationHandle,
     input_details: (bool, bool),
-    track_desktop_encoding: bool,
     legacy_window_visibility: bool,
     window_choice: (bool, bool),
     stage: (bool, bool),
@@ -1099,7 +1126,6 @@ impl Lab {
             collaboration,
             control,
             input_details: (false, false),
-            track_desktop_encoding: false,
             legacy_window_visibility: false,
             window_choice: (false, false),
             stage: (false, false),
@@ -1162,12 +1188,9 @@ impl Lab {
         let actions = Arc::default();
         let mut resources = resources(Arc::clone(&actions), 320, 180);
         resources.capturer = Box::new(Displays::new(self.state.clone()));
-        if self.track_desktop_encoding || self.stage.0 {
-            resources.encoders = Box::new(DesktopEncoders {
-                inner: resources.encoders,
-                state: self.state.clone(),
-            });
-        }
+        resources.encoders = Box::new(DesktopEncoders {
+            state: self.state.clone(),
+        });
         let mut host = host_hello(&*resources.encoders);
         host.platform = Platform::Macos as i32;
         if multi {
@@ -1215,6 +1238,9 @@ impl Lab {
         policy.lock().unwrap().permissions = grants.clone();
         let mut viewer = viewer_hello(&grants);
         viewer.platform = platform as i32;
+        if matches!(platform, Platform::Macos | Platform::Windows) {
+            advertise_app_view_window_visibility(&mut viewer);
+        }
         if capabilities.matching {
             advertise_match_window(&mut viewer);
         }
@@ -1392,9 +1418,11 @@ impl Peer {
 }
 
 async fn app_lab(exercise: impl Future<Output = ()>) {
+    // Fill the process-wide decoder cache before any exercise starts its deadline.
+    viewer_hello(&[Permission::View]);
     tokio::time::timeout(Duration::from_secs(25), LocalSet::new().run_until(exercise))
         .await
-        .unwrap();
+        .expect("application view exercise timed out");
 }
 
 async fn next_caret(events: &mut broadcast::Receiver<SessionEvent>) -> wire::AppViewCaret {
@@ -1532,34 +1560,36 @@ async fn caret_sampling_respects_the_rate_limit_and_only_clears_a_previous_caret
         let peer = lab.join("owner", true, true, true).await;
         let mut events = peer.viewer.subscribe();
         peer.start().await;
-        {
+        let mut reads = {
             let mut desk = lab.state.lock().unwrap();
             desk.foreground = Some(application(PID));
             desk.caret.continuous = true;
-        }
-        wait_for(|| lab.state.lock().unwrap().caret.reads.len() >= 6).await;
-        while let Ok(event) = events.try_recv() {
-            assert!(!matches!(event, SessionEvent::AppViewCaret(_)));
-        }
+            desk.caret.reads.subscribe()
+        };
         {
-            let mut desk = lab.state.lock().unwrap();
-            let reads = &desk.caret.reads;
+            let samples = reads.wait_for(|samples| samples.len() >= 6).await.unwrap();
             // Thirty gaps of at least 34 ms keep 31 samples out of any one-second interval.
             assert!(
-                reads
+                samples
                     .windows(2)
                     .all(|pair| pair[1] - pair[0] >= Duration::from_millis(34))
             );
-            desk.caret.sample = Some((41, LogicalPoint { x: 40.0, y: 50.0 }, (0.0, 16.0)));
         }
+        lab.state.lock().unwrap().caret.sample =
+            Some((41, LogicalPoint { x: 40.0, y: 50.0 }, (0.0, 16.0)));
+        // No empty caret should precede the first visible one.
         assert!(next_caret(&mut events).await.rect.is_some());
         lab.state.lock().unwrap().caret.sample = None;
         assert_eq!(next_caret(&mut events).await, wire::AppViewCaret::default());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(150), next_caret(&mut events))
-                .await
-                .is_err()
-        );
+        let after_clear = reads.borrow().len();
+        reads
+            .wait_for(|samples| samples.len() >= after_clear + 4)
+            .await
+            .unwrap();
+        lab.state.lock().unwrap().caret.sample =
+            Some((41, LogicalPoint { x: 45.0, y: 50.0 }, (0.0, 16.0)));
+        // Any duplicate clear would arrive before the next visible caret.
+        assert_eq!(next_caret(&mut events).await.rect.unwrap().x, 45.0);
         peer.close().await;
     })
     .await;
@@ -1649,7 +1679,7 @@ async fn legacy_hello_ignores_unnegotiated_caret_and_files_in_both_directions() 
                     .await
                     .is_err()
             );
-            assert!(lab.state.lock().unwrap().caret.reads.is_empty());
+            assert!(lab.state.lock().unwrap().caret.reads.borrow().is_empty());
             peer.close().await;
         }
     })
@@ -1854,8 +1884,7 @@ async fn app_view_activity_reaches_only_its_owner_and_stops_when_view_is_revoked
 async fn app_views_keep_the_desktop_subscription_and_encoder() {
     app_lab(async {
         for seamless in [false, true] {
-            let mut lab = Lab::new();
-            lab.track_desktop_encoding = true;
+            let lab = Lab::new();
             lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
             let peer = lab
                 .join_with_seamless("owner", true, true, true, Platform::Macos, (true, true))
@@ -2211,19 +2240,20 @@ async fn enforces_occupancy_and_control_and_shares_only_filtered_capture_with_ne
             Err(Error::AppView(Status::ControlRequired))
         ));
         let list = other.viewer.wait_displays().await.unwrap();
-        let shared = list
+        let shared_id = list
             .displays
             .iter()
             .find(|display| display.kind() == wire::DisplayKind::AppView)
-            .unwrap();
+            .unwrap()
+            .id;
         other
             .viewer
-            .subscribe_displays(vec![shared.id])
+            .subscribe_displays(vec![shared_id])
             .await
             .unwrap();
         other
             .frame(&AppViewDisplay {
-                id: shared.id,
+                id: shared_id,
                 ..first
             })
             .await;
@@ -2247,13 +2277,42 @@ async fn enforces_occupancy_and_control_and_shares_only_filtered_capture_with_ne
                 .iter()
                 .all(|display| display.kind() != wire::DisplayKind::AppView)
         );
+        legacy.close().await;
 
         lab.transfer(&other).await;
         assert!(matches!(
             other.viewer.take_over_app_view(99, MODE).await,
             Err(Error::AppView(Status::AppNotFound))
         ));
-        other.viewer.take_over_app_view(APP_ID, MODE).await.unwrap();
+        let (enumeration, release) = TestEnumeration::blocked();
+        let mut progress = enumeration.progress.subscribe();
+        lab.state.lock().unwrap().app_enumeration = Some(enumeration);
+        let mut events = other.viewer.subscribe();
+        let viewer = other.viewer.clone();
+        let takeover =
+            tokio::task::spawn_local(async move { viewer.take_over_app_view(APP_ID, MODE).await });
+        progress
+            .wait_for(|progress| progress.attempts == 1)
+            .await
+            .unwrap();
+        // Deliver the removal of the old shared display while its replacement is pending.
+        let mut displays = list;
+        displays.displays.retain(|display| display.id != shared_id);
+        other
+            .host_control
+            .send_wait(wire::SessionMessage {
+                payload: Some(Payload::DisplayList(displays)),
+            })
+            .await
+            .unwrap();
+        while !matches!(
+            events.recv().await.unwrap(),
+            SessionEvent::Displays(displays) if displays.displays.iter().all(|display| display.id != shared_id)
+        ) {}
+        assert!(other.viewer.subscribed_displays().is_empty());
+        lab.state.lock().unwrap().app_enumeration = None;
+        release.send(()).unwrap();
+        let replacement = takeover.await.unwrap().unwrap();
         let ended = owner
             .viewer
             .app_view_changes()
@@ -2263,16 +2322,11 @@ async fn enforces_occupancy_and_control_and_shares_only_filtered_capture_with_ne
             .clone();
         assert!(ended.display.is_none());
         assert_eq!(ended.taken_over_by_participant_id, Some(other.participant));
-        wait_for(|| {
-            lab.state
-                .lock()
-                .unwrap()
-                .steps
-                .contains(&Step::CaptureStarted(2))
-        })
-        .await;
+        other.viewer.list_app_view_apps().await.unwrap();
+        other.frame(&replacement).await;
+        let steps = lab.state.lock().unwrap().steps.clone();
         assert_eq!(
-            lab.state.lock().unwrap().steps,
+            steps,
             [
                 Step::Created(1),
                 Step::CaptureStarted(1),
@@ -2285,7 +2339,6 @@ async fn enforces_occupancy_and_control_and_shares_only_filtered_capture_with_ne
         );
         other.close().await;
         assert!(lab.state.lock().unwrap().views.is_empty());
-        legacy.close().await;
         owner.close().await;
     })
     .await;
@@ -2334,6 +2387,7 @@ async fn app_exit_panel_end_and_capture_failure_restore_the_desktop() {
 
 #[tokio::test]
 async fn twenty_second_app_enumeration_keeps_desktop_video_and_heartbeats_live() {
+    viewer_hello(&[Permission::View]);
     tokio::time::timeout(
         Duration::from_secs(40),
         LocalSet::new().run_until(async {
@@ -2344,55 +2398,56 @@ async fn twenty_second_app_enumeration_keeps_desktop_video_and_heartbeats_live()
             let mut frames = peer.viewer.frames_for_display(desktop);
             let mut previous_pts = frames.recv().await.unwrap().pixels.pts;
             peer.viewer.list_app_view_apps().await.unwrap();
-            let enumeration = TestEnumeration::new(Duration::from_secs(20), Ok(()));
+            let (enumeration, release) = TestEnumeration::blocked();
+            let mut enumeration_progress = enumeration.progress.subscribe();
             lab.state.lock().unwrap().app_enumeration = Some(enumeration.clone());
             let viewer = peer.viewer.clone();
             let opening =
                 tokio::task::spawn_local(async move { viewer.start_app_view(APP_ID, MODE).await });
-            wait_for(|| enumeration.attempts.load(Ordering::SeqCst) == 1).await;
+            enumeration_progress
+                .wait_for(|progress| progress.attempts == 1)
+                .await
+                .unwrap();
             let generation = peer.viewer.take_diagnostics().unwrap().path_generation;
-            let started = tokio::time::Instant::now();
-            for elapsed in [0, 4, 8, 12, 16] {
-                tokio::time::sleep_until(started + Duration::from_secs(elapsed)).await;
+            for elapsed in [4, 8, 12, 16, 20] {
                 let checkpoint = Instant::now();
+                peer.viewer.take_diagnostics().unwrap();
+                // Exercise the session timers while the capture worker is gated. Resume
+                // before waiting for the OS-thread capture and encoder.
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(4)).await;
+                tokio::time::resume();
                 let mut received_frame = false;
-                let mut observed_heartbeat = false;
-                let video = async {
-                    loop {
+                let mut replied = false;
+                let progress = tokio::time::timeout(Duration::from_secs(3), async {
+                    while !received_frame || !replied {
                         let frame = frames.recv().await.expect("desktop frame stream closed");
                         assert_eq!(frame.path_generation, generation);
                         if frame.decoded_at >= checkpoint && frame.pixels.pts > previous_pts {
                             previous_pts = frame.pixels.pts;
                             received_frame = true;
-                            break;
                         }
-                    }
-                };
-                let heartbeat = async {
-                    loop {
                         let diagnostics = peer.viewer.take_diagnostics().unwrap();
                         assert_eq!(diagnostics.path_generation, generation);
-                        if !diagnostics.heartbeat_max.is_zero() {
-                            observed_heartbeat = true;
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        // Completed waits are drained by the first read. Both reads include
+                        // a pending heartbeat, and no session task can run between them.
+                        replied |= !diagnostics.heartbeat_max.is_zero()
+                            && peer.viewer.take_diagnostics().unwrap().heartbeat_max.is_zero();
                     }
-                };
-                let progress = tokio::time::timeout(Duration::from_secs(3), async {
-                    tokio::join!(video, heartbeat);
                 })
                 .await;
                 assert!(
                     progress.is_ok(),
-                    "enumeration checkpoint at {elapsed}s: desktop frame={received_frame}, heartbeat={observed_heartbeat}, session={:?}",
+                    "enumeration checkpoint at {elapsed}s: desktop frame={received_frame}, heartbeat reply={replied}, session={:?}",
                     peer.viewer.end()
                 );
-                assert_eq!(enumeration.completed.load(Ordering::SeqCst), 0);
+                assert_eq!(enumeration_progress.borrow().completed, 0);
+                assert!(!opening.is_finished());
             }
+            release.send(()).unwrap();
             let display = opening.await.unwrap().unwrap();
             peer.frame(&display).await;
-            assert_eq!(enumeration.completed.load(Ordering::SeqCst), 1);
+            assert_eq!(enumeration_progress.borrow().completed, 1);
             assert_eq!(
                 peer.viewer.take_diagnostics().unwrap().path_generation,
                 generation
@@ -2401,7 +2456,7 @@ async fn twenty_second_app_enumeration_keeps_desktop_video_and_heartbeats_live()
         }),
     )
     .await
-    .unwrap();
+    .expect("application enumeration exercise timed out");
 }
 
 #[tokio::test]
@@ -2412,16 +2467,24 @@ async fn closing_app_view_cancels_enumeration_retries() {
             Duration::from_millis(250),
             Err(CaptureError::Timeout("enumerating capture content")),
         );
+        let mut progress = enumeration.progress.subscribe();
         lab.state.lock().unwrap().app_enumeration = Some(enumeration.clone());
         let peer = lab.join("owner", true, true, false).await;
         peer.start().await;
-        wait_for(|| enumeration.attempts.load(Ordering::SeqCst) >= 2).await;
+        progress
+            .wait_for(|progress| progress.attempts >= 2)
+            .await
+            .unwrap();
         peer.viewer.end_app_view().await.unwrap();
         assert!(lab.state.lock().unwrap().views.is_empty());
-        let attempts = enumeration.attempts.load(Ordering::SeqCst);
-        assert_eq!(attempts, enumeration.completed.load(Ordering::SeqCst));
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        assert_eq!(enumeration.attempts.load(Ordering::SeqCst), attempts);
+        let stopped = *progress.borrow_and_update();
+        assert_eq!(stopped.attempts, stopped.completed);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(800), progress.changed())
+                .await
+                .is_err(),
+            "enumeration continued after closing the application"
+        );
         peer.close().await;
     })
     .await;
@@ -2439,9 +2502,13 @@ async fn app_display_delivers_its_first_frame_after_repeated_enumeration_timeout
             Duration::from_millis(200),
             Err(CaptureError::Timeout("enumerating capture content")),
         );
+        let mut progress = enumeration.progress.subscribe();
         lab.state.lock().unwrap().app_enumeration = Some(enumeration.clone());
         let display = peer.viewer.start_app_view(SECOND_APP, MODE).await.unwrap();
-        wait_for(|| enumeration.completed.load(Ordering::SeqCst) >= 2).await;
+        progress
+            .wait_for(|progress| progress.completed >= 2)
+            .await
+            .unwrap();
         while other_frames.recv().await.unwrap().pixels.pts <= previous_pts {}
         lab.state.lock().unwrap().app_enumeration.take();
         peer.frame(&display).await;
@@ -2466,6 +2533,10 @@ async fn app_view_keeps_its_display_and_privacy_leases_through_screen_lock() {
             let guest_features = guest.features.as_ref().unwrap();
             let display = peer.start().await;
             peer.frame(&display).await;
+            peer.viewer
+                .focus_app_view_display(Some(display.id))
+                .await
+                .unwrap();
             peer_features.set_privacy(true, false).await.unwrap();
             guest_features.set_privacy(true, false).await.unwrap();
             assert_eq!(Arc::strong_count(&system.privacy_leases), 3);
@@ -2483,21 +2554,28 @@ async fn app_view_keeps_its_display_and_privacy_leases_through_screen_lock() {
             peer.input.lock().unwrap().clear();
             key(&peer.viewer, 4, wire::KeyState::Down).await;
             key(&peer.viewer, 4, wire::KeyState::Up).await;
-            // Allow a display refresh to run while the stage is absent.
-            tokio::time::sleep(Duration::from_millis(1100)).await;
-            assert_eq!(
-                peer.viewer.app_view_changes().borrow().display.as_ref(),
-                Some(&display)
-            );
+            // The focus acknowledgement is ordered behind the keys on the input channel.
+            peer.viewer
+                .focus_app_view_display(Some(display.id))
+                .await
+                .unwrap();
             assert!(peer.input.lock().unwrap().is_empty());
             guest.close().await;
             assert_eq!(Arc::strong_count(&system.privacy_leases), 2);
 
-            {
+            let mut availability = lab.state.lock().unwrap().availability_checked.subscribe();
+            availability.changed().await.unwrap();
+            assert_eq!(
+                peer.viewer.app_view_changes().borrow().display.as_ref(),
+                Some(&display)
+            );
+
+            let (native_id, mut recovery) = {
                 let mut state = lab.state.lock().unwrap();
                 state.primary_app().info = Some(info);
                 state.fail_capture = true;
-            }
+                (state.next_id, state.app_capture_result.subscribe())
+            };
             let mut events = peer.viewer.subscribe();
             system.locked.send_replace(false);
             // Polling must recover even if macOS did not deliver the unlock notification.
@@ -2505,34 +2583,47 @@ async fn app_view_keeps_its_display_and_privacy_leases_through_screen_lock() {
                 events.recv().await.unwrap(),
                 SessionEvent::MacosScreenLocked(Some(false))
             ) {}
-            let native_id = lab.state.lock().unwrap().next_id;
-            wait_for(|| {
+            recovery
+                .wait_for(|&result| result == Some((native_id, false)))
+                .await
+                .unwrap();
+            assert!(
                 lab.state
                     .lock()
                     .unwrap()
                     .steps
                     .contains(&Step::CaptureStopped(native_id))
-            })
-            .await;
+            );
             assert_eq!(
                 peer.viewer.app_view_changes().borrow().display.as_ref(),
                 Some(&display)
             );
             lab.state.lock().unwrap().fail_capture = false;
-            wait_for(|| {
+            recovery
+                .wait_for(|&result| result == Some((native_id, true)))
+                .await
+                .unwrap();
+            assert_eq!(
                 lab.state
                     .lock()
                     .unwrap()
                     .steps
                     .iter()
                     .filter(|step| **step == Step::CaptureStarted(native_id))
-                    .count()
-                    == 2
-            })
-            .await;
+                    .count(),
+                2
+            );
             key(&peer.viewer, 4, wire::KeyState::Down).await;
             key(&peer.viewer, 4, wire::KeyState::Up).await;
-            wait_for(|| !peer.input.lock().unwrap().is_empty()).await;
+            peer.viewer
+                .focus_app_view_display(Some(display.id))
+                .await
+                .unwrap();
+            let usage = kd_input::HidUsage::keyboard(4);
+            assert_eq!(
+                peer.input.lock().unwrap().as_slice(),
+                [Action::Key(usage, true), Action::Key(usage, false)]
+            );
             peer_features.set_privacy(false, false).await.unwrap();
             assert_eq!(Arc::strong_count(&system.privacy_leases), 1);
             peer.close().await;
@@ -3692,7 +3783,6 @@ async fn legacy_host_restores_closed_stream_but_only_sends_hidden_video() {
     app_lab(async {
         let mut lab = Lab::new();
         lab.legacy_window_visibility = true;
-        lab.track_desktop_encoding = true;
         lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
         let peer = lab
             .join_with_app_features(
@@ -4355,11 +4445,12 @@ async fn seamless_capture_starts_at_the_observed_frame_and_follows_moves() {
             .windows[0]
             .stream_id
             .unwrap();
-        {
+        let mut filter = {
             let mut desktop = lab.state.lock().unwrap();
             desktop.windows[0].origin = moved;
             desktop.publish_windows();
-        }
+            desktop.window_filter_origin.subscribe()
+        };
         let snapshot = windows
             .wait_for(|snapshot| {
                 snapshot
@@ -4372,6 +4463,10 @@ async fn seamless_capture_starts_at_the_observed_frame_and_follows_moves() {
             .unwrap();
         assert_eq!(snapshot.windows[0].stream_id, Some(stream_id));
         assert_eq!(snapshot.windows[0].y_points, moved.y);
+        filter
+            .wait_for(|&origin| origin == Some(moved))
+            .await
+            .unwrap();
         let regions: Vec<_> = lab
             .state
             .lock()
@@ -4697,6 +4792,7 @@ async fn seamless_capture_does_not_retry_a_missing_window() {
     app_lab(async {
         let lab = Lab::new();
         let enumeration = TestEnumeration::new(Duration::ZERO, Err(CaptureError::WindowNotFound));
+        let mut progress = enumeration.progress.subscribe();
         {
             let mut desktop = lab.state.lock().unwrap();
             desktop.windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
@@ -4723,8 +4819,13 @@ async fn seamless_capture_does_not_retry_a_missing_window() {
                 break;
             }
         }
-        tokio::time::sleep(Duration::from_millis(1200)).await;
-        assert_eq!(enumeration.attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(progress.borrow_and_update().attempts, 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1200), progress.changed())
+                .await
+                .is_err(),
+            "capture retried a missing window"
+        );
         peer.close().await;
     })
     .await;
