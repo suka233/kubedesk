@@ -4880,6 +4880,8 @@ async fn session_loop(
                     let latest = frames.latest();
                     transition.presentation = Some(MatchPresentation { target, frames, outcome, reply });
                     if let Some(frame) = latest {
+                        #[cfg(target_os = "windows")]
+                        textures.observe_decoder(&frame);
                         transition.present(frame, &output, &textures, &match_gate);
                     }
                 } else {
@@ -4898,6 +4900,8 @@ async fn session_loop(
                 match_transition.as_mut()?.presentation.as_mut()?.frames.recv().await
             }, if match_display.is_some() => {
                 if let Some(transition) = &mut match_transition {
+                    #[cfg(target_os = "windows")]
+                    textures.observe_decoder(&frame);
                     transition.present(frame, &output, &textures, &match_gate);
                 }
             }
@@ -5107,6 +5111,8 @@ async fn session_loop(
             }),
             frame = presentation.recv() => {
                 let Some(frame) = frame else { break; };
+                #[cfg(target_os = "windows")]
+                textures.observe_decoder(&frame);
                 if match_gate.blocked.get() && match_display.is_none() {
                     if let Some(transition) = &mut match_transition {
                         transition.present(frame, &output, &textures, &match_gate);
@@ -5125,6 +5131,8 @@ async fn session_loop(
                 textures.publish(&id, match_gate.current());
             }
             _ = tick.tick() => {
+                #[cfg(target_os = "windows")]
+                textures.log_gpu_resources(&id, Some(&output));
                 emit_health(&id, session.link_status(), session.host_input_status(), session.macos_screen_locked());
                 let inventory = session.displays().now_or_never().and_then(Result::ok).map(displays);
                 let stats = session.statistics();
@@ -5225,6 +5233,12 @@ async fn session_loop(
     assistance.emit(&id);
     textures.clear().await;
     output.close().await;
+    #[cfg(target_os = "windows")]
+    {
+        drop(presentation);
+        drop(session);
+        textures.log_gpu_resources(&id, None);
+    }
     textures.log_resources(&id, false);
     sessions.borrow_mut().remove(&id);
     features.borrow_mut().remove(&id);
@@ -6174,6 +6188,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     unsafe extern "C" fn test_dxgi_submit(
         _: i64,
         _: *const std::ffi::c_void,
@@ -6183,6 +6198,20 @@ mod tests {
         _: u32,
         _: texture::SubmissionGuard,
     ) -> bool {
+        false
+    }
+    #[cfg(target_os = "windows")]
+    unsafe extern "C" fn test_dxgi_submit(
+        _: i64,
+        _: usize,
+        _: u64,
+        _: u32,
+        _: u32,
+        _: texture::SubmissionGuard,
+        lease: texture::DxgiLease,
+    ) -> bool {
+        // SAFETY: ownership of the input lease transfers even on rejection.
+        unsafe { lease.finish(true) };
         false
     }
     fn command(kind: &str) -> SessionCommand {
@@ -6433,13 +6462,15 @@ mod tests {
                 assert!(SECOND_DISPLAY_UNREGISTERED.load(Ordering::Relaxed));
 
                 let callbacks = texture::TextureSurfaceCallbacks {
-                    abi_version: 1,
+                    abi_version: texture::SURFACE_ABI_VERSION,
                     struct_size: size_of::<texture::TextureSurfaceCallbacks>(),
                     register_video: None,
                     backend: Some(test_texture_backend),
                     submit_bgra: None,
                     submit_macos: None,
                     submit_dxgi: Some(test_dxgi_submit),
+                    #[cfg(target_os = "windows")]
+                    resources: None,
                 };
                 // SAFETY: both test callbacks remain valid through texture shutdown.
                 assert!(unsafe { texture::kd_flutter_set_texture_surface_callbacks(&callbacks) });

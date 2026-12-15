@@ -243,6 +243,7 @@ fn verify_window_outputs(
     if let Some(reason) = decoder.native_output_fallback() {
         anyhow::bail!("native output unavailable: {reason}");
     }
+    let mut decoder_texture = None;
     for (index, packet) in packets.iter().enumerate() {
         let frame = decoder
             .decode_for_presentation(packet)
@@ -262,6 +263,16 @@ fn verify_window_outputs(
             }
             (DecodeTarget::D3d11(_), DecoderOutput::Native(frame)) => {
                 let crate::DecodedSurface::D3d11(surface) = &frame.surface;
+                let handle = surface
+                    .shared_bgra()
+                    .map_err(|e| error("share BGRA", e))?
+                    .handle();
+                let count = surface.output_texture_count();
+                if let Some((previous, _)) = &decoder_texture {
+                    assert_eq!(handle, *previous);
+                }
+                assert_eq!(count.live(), 1);
+                decoder_texture = Some((handle, count));
                 // Import before readback can flush more work on the decoder's device.
                 let imported = consumer.read_shared_bgra(surface);
                 let local = frame.read_bgra().context("read decoder BGRA texture")?;
@@ -279,6 +290,10 @@ fn verify_window_outputs(
                 packet.pts
             );
         }
+    }
+    drop(decoder);
+    if let Some((_, count)) = decoder_texture {
+        assert_eq!(count.live(), 0);
     }
     println!("  verified pixels and PTS for {} pictures", packets.len());
     Ok(())
@@ -409,7 +424,7 @@ fn verify_av1_outputs(
                     .shared_bgra()
                     .map_err(|reason| error("share decoded texture", reason))?;
                 ensure!(shared.adapter() == adapter, "unexpected output adapter");
-                // Keep more frames than a typical decoder texture pool can hold.
+                // Keep older decoded pictures leased while processing new ones.
                 if retained.len() < 8 {
                     retained.push(frame);
                 }

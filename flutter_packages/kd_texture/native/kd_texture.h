@@ -33,8 +33,22 @@ typedef struct KdTextureSubmissionGuard {
   const void* context;
 } KdTextureSubmissionGuard;
 
-// Optional desktop capabilities. A successful submission retains the native
-// resource before return. A DXGI share handle is owned by its texture.
+#ifdef _WIN32
+// Ownership transfers on every submission attempt. Mark a lease nonreusable
+// if a GPU read was submitted but its completion could not be confirmed.
+typedef struct KdTextureDxgiLease {
+  const void* context;
+  void (*release)(const void* context, bool reusable);
+} KdTextureDxgiLease;
+
+typedef struct KdTextureResources {
+  size_t frames;
+  uint64_t consumed;
+  uint64_t shared_surfaces_created;
+} KdTextureResources;
+#endif
+
+// Optional desktop capabilities. A DXGI share handle is owned by its texture.
 typedef struct KdTextureSurfaceCallbacks {
   uint32_t abi_version;
   size_t struct_size;
@@ -43,8 +57,15 @@ typedef struct KdTextureSurfaceCallbacks {
   bool (*submit_bgra)(int64_t texture_id, const uint8_t* bytes, size_t length,
                       uint32_t width, uint32_t height, size_t stride, KdTextureSubmissionGuard guard);
   bool (*submit_macos)(int64_t texture_id, const void* pixel_buffer, KdTextureSubmissionGuard guard);
+#ifdef _WIN32
+  bool (*submit_dxgi)(int64_t texture_id, uintptr_t handle, uint64_t adapter,
+                      uint32_t width, uint32_t height, KdTextureSubmissionGuard guard,
+                      KdTextureDxgiLease lease);
+  KdTextureResources (*resources)(int64_t texture_id);
+#else
   bool (*submit_dxgi)(int64_t texture_id, const void* texture, uintptr_t handle,
                       uint64_t adapter, uint32_t width, uint32_t height, KdTextureSubmissionGuard guard);
+#endif
 } KdTextureSurfaceCallbacks;
 typedef bool (*KdFlutterSetTextureSurfaceCallbacks)(const KdTextureSurfaceCallbacks*);
 
