@@ -123,18 +123,7 @@ struct Applied {
     roots: Option<Arc<BTreeSet<u64>>>,
 }
 
-#[derive(Default)]
-struct FilterCoverage {
-    windows: BTreeSet<(u64, u32)>,
-    applications: BTreeSet<u32>,
-}
-
-impl FilterCoverage {
-    fn excludes(&self, target: WindowTarget) -> bool {
-        self.applications.contains(&target.owner_pid)
-            || self.windows.contains(&(target.id, target.owner_pid))
-    }
-}
+type FilterCoverage = BTreeSet<(u64, u32)>;
 
 #[derive(Default)]
 pub(super) struct Regions {
@@ -444,7 +433,7 @@ impl StageScene {
             .iter()
             .find(|(window, _, layer_zero)| {
                 region.excludes(window.id, Some(window.owner_pid), *layer_zero, roots)
-                    && !covered.excludes(*window)
+                    && !covered.contains(&(window.id, window.owner_pid))
             })
             .map(|(window, _, _)| *window)
     }
@@ -642,7 +631,7 @@ fn filter_from_content(
     region: &Region,
     roots: Option<&BTreeSet<u64>>,
 ) -> Result<StageFilter> {
-    // SAFETY: The display, applications and windows are retained ScreenCaptureKit objects.
+    // SAFETY: The display and windows are retained ScreenCaptureKit objects.
     unsafe {
         let display = snapshot
             .content()
@@ -650,63 +639,45 @@ fn filter_from_content(
             .into_iter()
             .find(|d| d.displayID() == region.display())
             .ok_or_else(|| CaptureError::DisplayNotFound(region.display().to_string()))?;
+        let stage_only = matches!(region, Region::Stage(_));
+        // Exclude only windows on the stage display. Listing windows from other displays
+        // can make ScreenCaptureKit drop the target app's surface as well.
+        let stage_bounds = stage_only.then(|| display.frame());
         let windows = snapshot.content().windows();
-        let apps: Vec<_> = if let Region::Stage(stage) = region {
-            snapshot
-                .content()
-                .applications()
-                .into_iter()
-                .filter(|app| application_pid(app) != stage.pid)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut covered = FilterCoverage {
-            windows: snapshot.observed_windows.as_ref().clone(),
-            applications: apps.iter().map(|app| application_pid(app)).collect(),
-        };
+        // Quartz also lists windows without a filterable SCWindow. Remember which
+        // were already present so they do not trigger repeated enumerations.
+        let mut covered = snapshot.observed_windows.as_ref().clone();
         let excluded: Vec<_> = windows
             .iter()
             .filter(|window| {
+                if stage_bounds.is_some_and(|bounds| !CGRectIntersectsRect(bounds, window.frame()))
+                {
+                    return false;
+                }
                 let id = u64::from(window.windowID());
                 let mut pid = window.owningApplication().as_deref().map(application_pid);
-                if pid.is_none() && !covered.applications.is_empty() {
+                if pid.is_none() && stage_only {
                     // Quartz can identify the owner when ScreenCaptureKit omits it.
                     pid = snapshot
                         .observed_windows
                         .range((id, 0)..=(id, u32::MAX))
                         .next()
                         .map(|&(_, pid)| pid);
-                    if pid.is_none() {
-                        return false;
-                    }
                 }
                 let excluded = region.excludes(id, pid, window.windowLayer() == 0, roots);
                 if excluded {
-                    covered.windows.insert((id, pid.unwrap_or(0)));
+                    covered.insert((id, pid.unwrap_or(0)));
                 }
-                // An exception for an already excluded app would put its window back.
-                excluded && pid.is_none_or(|pid| !covered.applications.contains(&pid))
+                excluded
             })
             .collect();
-        // Display inclusion filters can return complete, empty surfaces on a secondary
-        // virtual screen. Capture the composited stage with the other windows removed.
-        let excluded = NSArray::from_retained_slice(&excluded);
-        let native = if apps.is_empty() {
-            SCContentFilter::initWithDisplay_excludingWindows(
-                SCContentFilter::alloc(),
-                &display,
-                &excluded,
-            )
-        } else {
-            // Exclude later surfaces from known background apps without changing the filter.
-            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
-                SCContentFilter::alloc(),
-                &display,
-                &NSArray::from_retained_slice(&apps),
-                &excluded,
-            )
-        };
+        // ScreenCaptureKit can attribute a stage window's surface to a different app.
+        // App-level filters can drop that surface and return complete black frames.
+        let native = SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::alloc(),
+            &display,
+            &NSArray::from_retained_slice(&excluded),
+        );
         if objc2::available!(macos = 14.2) {
             native.setIncludeMenuBar(false);
         }
@@ -1180,16 +1151,23 @@ mod tests {
         assert!(regions.needs_sample(2));
     }
 
-    #[test]
-    fn retiling_a_stage_at_the_same_size_and_rate_keeps_its_capture_configuration() {
-        let original = AppStageCapture {
+    fn stage_region() -> AppStageCapture {
+        AppStageCapture {
             display: 7,
             pid: 85,
             pixels: (1280, 800),
             generation: 1,
             fps: 60,
-            windows: Vec::new(),
-        };
+            windows: vec![(
+                41,
+                AppStageCapture::rect(LogicalPoint { x: 0.0, y: 30.0 }, (440.0, 260.0), 1.0),
+            )],
+        }
+    }
+
+    #[test]
+    fn retiling_a_stage_at_the_same_size_and_rate_keeps_its_capture_configuration() {
+        let original = stage_region();
         let retiled = AppStageCapture {
             generation: 2,
             ..original.clone()
@@ -1203,27 +1181,46 @@ mod tests {
     }
 
     #[test]
-    fn app_exclusions_cover_later_windows_without_excluding_other_owners() {
-        let filter = FilterCoverage {
-            windows: BTreeSet::from([(32, 7)]),
-            applications: BTreeSet::from([9]),
+    fn a_new_window_from_a_known_process_refreshes_the_latest_stage_layout() {
+        let stage = stage_region();
+        let mut regions = Regions::default();
+        regions.request(Region::Stage(stage.clone()));
+        let applied = regions.pending.take().unwrap();
+        let covered = Arc::new(FilterCoverage::from([(32, 7)]));
+        regions.confirm(&applied, Some(10), covered.clone(), None);
+
+        let known_window = WindowTarget {
+            id: 32,
+            owner_pid: 7,
         };
-        assert!(filter.excludes(WindowTarget {
+        let new_window = WindowTarget {
             id: 42,
-            owner_pid: 9
-        }));
-        assert!(filter.excludes(WindowTarget {
-            id: 32,
-            owner_pid: 7
-        }));
-        assert!(!filter.excludes(WindowTarget {
-            id: 42,
-            owner_pid: 7
-        }));
-        assert!(!filter.excludes(WindowTarget {
-            id: 32,
-            owner_pid: 8
-        }));
+            owner_pid: 7,
+        };
+        let scene = StageScene {
+            bounds: CGRect::default(),
+            windows: vec![
+                (known_window, CGRect::default(), false),
+                (new_window, CGRect::default(), false),
+            ],
+        };
+        assert_eq!(
+            scene.unfiltered_window(&applied.region, None, &covered),
+            Some(new_window)
+        );
+
+        let mut retiled = stage;
+        retiled.generation += 1;
+        retiled.windows[0].1.x += 20;
+        regions.request(Region::Stage(retiled.clone()));
+        regions.refresh_filter(&applied);
+
+        let refreshed = regions.pending.take().unwrap();
+        assert!(refreshed.refresh_filter);
+        let Region::Stage(stage) = &*refreshed.region else {
+            unreachable!()
+        };
+        assert_eq!(stage, &retiled);
     }
 
     #[test]
