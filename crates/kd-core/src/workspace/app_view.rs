@@ -2243,6 +2243,8 @@ impl SavedWindow {
                     .map(|window| window.as_ref().map(windows::frame))
                     .map_err(display_error)
             },
+            Instant::now,
+            thread::sleep,
         )?;
         let Some(actual) = visible else {
             // A window can close while AppKit and Quartz are updating its position.
@@ -2477,32 +2479,34 @@ fn settle_window_placement(
     accepts: impl Fn(LogicalRect) -> bool,
     mut request: impl FnMut(usize, Option<LogicalRect>) -> Outcome<()>,
     mut read: impl FnMut() -> Outcome<Option<LogicalRect>>,
+    mut now: impl FnMut() -> Instant,
+    mut sleep: impl FnMut(Duration),
 ) -> Outcome<Option<LogicalRect>> {
     let mut attempt = 1;
     let mut actual = None;
     loop {
-        if attempt > 1 && Instant::now() >= deadline {
+        if attempt > 1 && now() >= deadline {
             return Ok(actual);
         }
         request(attempt, actual)?;
-        let check_until = (Instant::now() + AX_RETRY_INTERVAL).min(deadline);
+        let check_until = (now() + AX_RETRY_INTERVAL).min(deadline);
         let mut previous = None;
         loop {
             actual = read()?;
-            let now = Instant::now();
+            let observed_at = now();
             let fits = actual.is_some_and(&accepts);
             // AX can acknowledge the write before Quartz publishes the new frame.
             if fits && actual == previous && actual.is_some_and(|frame| same_rect(frame, wanted)) {
                 return Ok(actual);
             }
-            if now >= check_until {
-                if fits || now >= deadline {
+            if observed_at >= check_until {
+                if fits || observed_at >= deadline {
                     return Ok(actual);
                 }
                 break;
             }
             previous = actual;
-            thread::sleep((check_until - now).min(WINDOW_POLL));
+            sleep((check_until - observed_at).min(WINDOW_POLL));
         }
         attempt += 1;
     }
@@ -2690,8 +2694,10 @@ mod tests {
             ..fitted
         };
         let mut frames = [Some(old), None, Some(centered), Some(fitted), Some(fitted)].into_iter();
+        let started = Instant::now();
+        let clock = Cell::new(started);
         let actual = settle_window_placement(
-            Instant::now() + Duration::from_secs(1),
+            started + Duration::from_secs(1),
             fitted,
             |frame| windows::frame_fits(frame, STAGE),
             |attempt, _| {
@@ -2699,15 +2705,20 @@ mod tests {
                 Ok(())
             },
             || Ok(frames.next().expect("window became visible on the stage")),
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
         )
         .unwrap();
         assert_eq!(actual, Some(fitted));
+        assert_eq!(clock.get() - started, 4 * WINDOW_POLL);
         let invisible = settle_window_placement(
-            Instant::now(),
+            clock.get(),
             fitted,
             |frame| windows::frame_fits(frame, STAGE),
             |_, _| Ok(()),
             || Ok(None),
+            || clock.get(),
+            |_| panic!("placement already reached its deadline"),
         )
         .unwrap();
         assert_eq!(invisible, None);
@@ -2725,15 +2736,20 @@ mod tests {
             y: wanted.y + 128.0,
             ..wanted
         };
+        let started = Instant::now();
+        let clock = Cell::new(started);
         let actual = settle_window_placement(
-            Instant::now() + WINDOW_POLL,
+            started + WINDOW_POLL,
             wanted,
             |frame| windows::frame_fits(frame, STAGE),
             |_, _| Ok(()),
             || Ok(Some(constrained)),
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
         )
         .unwrap();
         assert_eq!(actual, Some(constrained));
+        assert_eq!(clock.get() - started, WINDOW_POLL);
     }
 
     #[test]
@@ -2748,8 +2764,10 @@ mod tests {
             ..wanted
         };
         let attempts = Cell::new(0);
+        let started = Instant::now();
+        let clock = Cell::new(started);
         let actual = settle_window_placement(
-            Instant::now() + Duration::from_secs(1),
+            started + Duration::from_secs(1),
             wanted,
             |frame| windows::frame_fits(frame, STAGE),
             |attempt, previous| {
@@ -2760,10 +2778,13 @@ mod tests {
                 Ok(())
             },
             || Ok(Some(if attempts.get() == 1 { outside } else { wanted })),
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
         )
         .unwrap();
         assert_eq!(attempts.get(), 2);
         assert_eq!(actual, Some(wanted));
+        assert_eq!(clock.get() - started, AX_RETRY_INTERVAL + WINDOW_POLL);
     }
 
     #[test]
@@ -2777,8 +2798,9 @@ mod tests {
             x: STAGE.x + STAGE.width + 27.0,
             ..wanted
         };
+        let deadline = Instant::now();
         let actual = settle_window_placement(
-            Instant::now(),
+            deadline,
             wanted,
             |frame| windows::frame_fits(frame, STAGE),
             |attempt, _| {
@@ -2786,6 +2808,8 @@ mod tests {
                 Ok(())
             },
             || Ok(Some(outside)),
+            || deadline,
+            |_| panic!("placement already reached its deadline"),
         )
         .unwrap();
         assert_eq!(actual, Some(outside));

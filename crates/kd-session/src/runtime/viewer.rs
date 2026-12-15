@@ -1403,6 +1403,7 @@ impl ViewerSession {
         let app_view = self.app_view_control.supported;
         let app_view_multi = self.app_view.borrow().multi_supported;
         let mut app_requests = HashMap::new();
+        let mut fallback_after_app_open = false;
         let mut app_input_controls = false;
         let mut app_focus = None;
         let mut app_nonce = 0_u64;
@@ -1554,10 +1555,19 @@ impl ViewerSession {
                                     multi_match && present(matched.id))
                             {
                                 let mut retained: Vec<_> = selection.iter().flatten().copied().filter(|&id| present(id)).collect();
-                                let fallback = (retained.is_empty()
+                                let mut fallback = (retained.is_empty()
                                     && self.app_view.borrow().display.as_ref().is_none_or(|app| !app.seamless)
                                     && selection.as_ref().map_or(self.windows_sessions.is_some(), |ids| !ids.is_empty()))
                                     .then(|| primary_display(&list));
+                                if fallback.is_some() && app_requests.values().any(|(action, _)| {
+                                    matches!(action, wire::AppViewAction::Start | wire::AppViewAction::TakeOver)
+                                }) {
+                                    // A shared app display can disappear before the new app
+                                    // result arrives. A desktop selection here would replace
+                                    // the subscription installed by the host for that result.
+                                    fallback_after_app_open = true;
+                                    fallback = None;
+                                }
                                 if let Some(id) = fallback { retained.push(id); }
                                 if let Some(selection) = selection.or_else(|| self.windows_sessions.as_ref().map(|_| Vec::new()))
                                     && selection != retained
@@ -1705,6 +1715,9 @@ impl ViewerSession {
                             if !response_only {
                                 let previous = self.app_view_display(result.app_view_id).map(|display| display.id);
                                 self.update_app_view(&result, &sender).await?;
+                                if result.subscription.is_some() {
+                                    fallback_after_app_open = false;
+                                }
                                 if self.app_view_display(result.app_view_id).is_none() {
                                     legacy_closed_windows.retain(|&(app, _), _| app != result.app_view_id);
                                 }
@@ -1714,6 +1727,16 @@ impl ViewerSession {
                                 }
                             }
                             if let Some((_, reply)) = pending {
+                                if app_requests.is_empty() && std::mem::take(&mut fallback_after_app_open)
+                                    && desktop_active && self.grants.borrow().contains(&Permission::View)
+                                    && self.selected.borrow().as_ref().is_some_and(Vec::is_empty)
+                                {
+                                    let fallback = self.displays.borrow().as_ref().map(primary_display);
+                                    if let Some(display_id) = fallback {
+                                        self.set_selected(vec![display_id]);
+                                        sender.send(message(Payload::SelectDisplay(wire::SelectDisplay { display_id }))).await?;
+                                    }
+                                }
                                 let response = match result.status() {
                                     wire::AppViewStatus::Success => Ok(result),
                                     status => Err(Error::AppView(status)),
