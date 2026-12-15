@@ -566,19 +566,29 @@ fn restore_bounds(
     rect: LogicalRect,
     display: Option<LogicalRect>,
 ) -> Result<()> {
-    let deadline = Instant::now() + FRAME_RESTORE_BUDGET;
+    restore_bounds_with_clock(frame, rect, display, Instant::now, thread::sleep)
+}
+
+fn restore_bounds_with_clock(
+    frame: &impl WindowFrame,
+    rect: LogicalRect,
+    display: Option<LogicalRect>,
+    mut now: impl FnMut() -> Instant,
+    mut sleep: impl FnMut(Duration),
+) -> Result<()> {
+    let deadline = now() + FRAME_RESTORE_BUDGET;
     let mut result = restore_frame(frame, rect, display);
     for _ in 1..FRAME_RESTORE_ATTEMPTS {
         let error = match &result {
             Err(error @ (Error::CannotComplete | Error::Platform(_))) => error,
             _ => break,
         };
-        if deadline.saturating_duration_since(Instant::now()) <= FRAME_RESTORE_INTERVAL {
+        if deadline.saturating_duration_since(now()) <= FRAME_RESTORE_INTERVAL {
             break;
         }
         tracing::debug!(%error, "retrying window frame restoration");
-        thread::sleep(FRAME_RESTORE_INTERVAL);
-        if Instant::now() >= deadline {
+        sleep(FRAME_RESTORE_INTERVAL);
+        if now() >= deadline {
             break;
         }
         result = restore_frame(frame, rect, display);
@@ -963,9 +973,19 @@ mod tests {
         frame.ignored_moves.set(1);
         frame.ignored_widths.set(1);
 
-        restore_bounds(&frame, saved, Some(display)).unwrap();
+        let started = Instant::now();
+        let elapsed = Cell::new(Duration::ZERO);
+        restore_bounds_with_clock(
+            &frame,
+            saved,
+            Some(display),
+            || started + elapsed.get(),
+            |delay| elapsed.set(elapsed.get() + delay),
+        )
+        .unwrap();
 
         assert_eq!(frame.actual.get(), saved);
+        assert_eq!(elapsed.get(), 2 * FRAME_RESTORE_INTERVAL);
         let calls = frame.calls.borrow();
         assert!(calls.starts_with(&[
             ReadBounds,

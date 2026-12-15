@@ -70,7 +70,12 @@ async fn pump(
         let frame = if let Some(deadline) = deadline {
             tokio::select! {
                 frame = incoming.next(), if pending.len() < 64 => frame,
-                _ = tokio::time::sleep_until(deadline) => {
+                _ = async {
+                    // An already due frame should not wait for the next timer tick.
+                    if deadline > Instant::now() {
+                        tokio::time::sleep_until(deadline).await;
+                    }
+                } => {
                     let (_, frame) = pending.pop_front().expect("scheduled frame");
                     if outgoing.send(frame).await.is_err() { return; }
                     continue;
@@ -99,6 +104,17 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_latency_frames_do_not_wait_for_a_timer_tick() {
+        let (a, b) = memory_link_pair(MemoryOptions::default()).unwrap();
+        tokio::time::advance(Duration::from_micros(500)).await;
+        let start = Instant::now();
+
+        a.send_datagram(Bytes::from_static(b"frame")).await.unwrap();
+        assert_eq!(b.recv_datagram().await.unwrap(), b"frame"[..]);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn latency_and_serialized_bandwidth_are_applied() {

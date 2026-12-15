@@ -883,19 +883,24 @@ impl Capturer for Displays {
         if let Some(enumeration) = enumeration {
             enumeration.read()?;
         }
-        assert_eq!(self.state.lock().unwrap().views[&pid].id, display);
-        let info = self.app_view_display_info(display)?;
         let mut state = self.state.lock().unwrap();
         if state.fail_capture {
             return Err(CaptureError::Unsupported);
         }
-        assert!(!std::mem::replace(
-            &mut state.views.get_mut(&pid).unwrap().captured,
-            true
-        ));
+        // The view can be restored while enumeration is blocked.
+        let view = state
+            .views
+            .get_mut(&pid)
+            .filter(|view| view.id == display)
+            .ok_or_else(|| CaptureError::DisplayNotFound(display.to_string()))?;
+        let info = view
+            .info
+            .as_ref()
+            .ok_or_else(|| CaptureError::DisplayNotFound(display.to_string()))?;
+        self.pattern = PatternCapturer::new(info.width, info.height)?;
+        assert!(!std::mem::replace(&mut view.captured, true));
         state.steps.push(Step::CaptureStarted(display));
         self.app_capture = Some(display);
-        self.pattern = PatternCapturer::new(info.width, info.height)?;
         self.pattern.start("pattern-display", options)
     }
 
@@ -1364,10 +1369,17 @@ impl Peer {
 
     async fn frame(&self, display: &AppViewDisplay) {
         let mut frames = self.viewer.frames_for_display(display.id);
-        loop {
-            let frame = frames.recv().await.unwrap();
-            if (frame.pixels.width, frame.pixels.height) == (display.width, display.height) {
-                break;
+        tokio::select! {
+            () = async {
+                loop {
+                    let frame = frames.recv().await.expect("display frame stream closed");
+                    if (frame.pixels.width, frame.pixels.height) == (display.width, display.height) {
+                        break;
+                    }
+                }
+            } => {},
+            end = self.viewer.ended() => {
+                panic!("session ended while waiting for a frame from display {}: {end:?}", display.id);
             }
         }
     }
@@ -2342,20 +2354,41 @@ async fn twenty_second_app_enumeration_keeps_desktop_video_and_heartbeats_live()
             let started = tokio::time::Instant::now();
             for elapsed in [0, 4, 8, 12, 16] {
                 tokio::time::sleep_until(started + Duration::from_secs(elapsed)).await;
-                tokio::time::timeout(Duration::from_secs(3), async {
+                let checkpoint = Instant::now();
+                let mut received_frame = false;
+                let mut observed_heartbeat = false;
+                let video = async {
                     loop {
-                        let pts = frames.recv().await.unwrap().pixels.pts;
-                        let diagnostics = peer.viewer.take_diagnostics().unwrap();
-                        assert_eq!(diagnostics.path_generation, generation);
-                        assert_eq!(enumeration.completed.load(Ordering::SeqCst), 0);
-                        if pts > previous_pts && !diagnostics.heartbeat_max.is_zero() {
-                            previous_pts = pts;
+                        let frame = frames.recv().await.expect("desktop frame stream closed");
+                        assert_eq!(frame.path_generation, generation);
+                        if frame.decoded_at >= checkpoint && frame.pixels.pts > previous_pts {
+                            previous_pts = frame.pixels.pts;
+                            received_frame = true;
                             break;
                         }
                     }
+                };
+                let heartbeat = async {
+                    loop {
+                        let diagnostics = peer.viewer.take_diagnostics().unwrap();
+                        assert_eq!(diagnostics.path_generation, generation);
+                        if !diagnostics.heartbeat_max.is_zero() {
+                            observed_heartbeat = true;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                };
+                let progress = tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(video, heartbeat);
                 })
-                .await
-                .expect("desktop video and heartbeat while enumeration is blocked");
+                .await;
+                assert!(
+                    progress.is_ok(),
+                    "enumeration checkpoint at {elapsed}s: desktop frame={received_frame}, heartbeat={observed_heartbeat}, session={:?}",
+                    peer.viewer.end()
+                );
+                assert_eq!(enumeration.completed.load(Ordering::SeqCst), 0);
             }
             let display = opening.await.unwrap().unwrap();
             peer.frame(&display).await;
@@ -2982,15 +3015,12 @@ async fn remembers_foreground_by_display_and_guards_keys_and_committed_text() {
                 .unwrap()
                 .contains(&Action::Text("你好".into()))
         );
+        let foreground_changed_at = Instant::now();
         lab.state.lock().unwrap().foreground = Some(application(EDITOR));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(850), next_notice(&mut events))
-                .await
-                .is_err()
-        );
         let changed = next_notice(&mut events).await;
         assert_eq!(changed.kind, AppViewNoticeKind::ForegroundChanged);
         assert_eq!(changed.owner, "Editor");
+        assert!(foreground_changed_at.elapsed() >= Duration::from_secs(1));
         assert!(
             tokio::time::timeout(Duration::from_millis(650), next_notice(&mut events))
                 .await
@@ -3106,37 +3136,41 @@ async fn polls_all_displays_and_delivers_each_system_window_once() {
         assert_eq!(second.display_id, Some(app.id), "{first:?}, {second:?}");
         assert_eq!(second.seq, first.seq + 1);
 
-        assert!(
-            tokio::time::timeout(Duration::from_millis(650), next_notice(&mut events))
-                .await
-                .is_err()
-        );
         lab.state
             .lock()
             .unwrap()
             .windows
             .push(notification_window(34));
         let third = next_notice(&mut events).await;
+        assert_eq!(third.kind, AppViewNoticeKind::SystemWindow);
+        assert_eq!(third.owner, "UserNotificationCenter");
         assert_eq!(third.seq, second.seq + 1);
         assert_eq!(third.display_id, Some(main));
 
         peer.viewer
             .resize_app_view(MatchWindowSize { width: 384, ..MODE })
             .await
-            .unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(650), next_notice(&mut events))
-                .await
-                .is_err()
-        );
+            .unwrap_or_else(|error| {
+                panic!("resize failed: {error:?}, session={:?}", peer.viewer.end())
+            });
+        // Earlier windows precede the new one in the same snapshot.
+        let mut new_window = visible_window(36, AUTH, 1000, 0.0);
+        new_window.owner.name = "AuthorizationHost".into();
+        lab.state.lock().unwrap().windows.push(new_window);
+        let after_resize = next_notice(&mut events).await;
+        assert_eq!(after_resize.kind, AppViewNoticeKind::SystemWindow);
+        assert_eq!(after_resize.owner, "AuthorizationHost");
+        assert_eq!(after_resize.seq, third.seq + 1);
 
         peer.viewer.end_app_view().await.unwrap();
         peer.start().await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(650), next_notice(&mut events))
-                .await
-                .is_err()
-        );
+        let mut new_window = visible_window(37, AUTH, 1000, 0.0);
+        new_window.owner.name = "Open and Save Panel Service".into();
+        lab.state.lock().unwrap().windows.push(new_window);
+        let after_restart = next_notice(&mut events).await;
+        assert_eq!(after_restart.kind, AppViewNoticeKind::SystemWindow);
+        assert_eq!(after_restart.owner, "Open and Save Panel Service");
+        assert_eq!(after_restart.seq, after_resize.seq + 1);
         peer.close().await;
     })
     .await;

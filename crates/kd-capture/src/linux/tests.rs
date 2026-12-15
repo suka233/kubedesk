@@ -148,7 +148,7 @@ async fn x11_capture_changes_with_window() {
     .unwrap();
     let changed = direct.frame(false).unwrap();
     assert_eq!(&changed.data[pixel..pixel + 4], &[0, 0, 255, 255]);
-    if let Some(rects) = changed.dirty_rects {
+    if let Some(rects) = &changed.dirty_rects {
         assert!(
             rects.iter().any(|r| r.x <= 100
                 && r.y <= 100
