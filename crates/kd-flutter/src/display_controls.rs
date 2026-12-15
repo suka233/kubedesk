@@ -984,39 +984,31 @@ async fn submit_cpu(
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-async fn submit_native(
+fn submit_native(
     texture_id: i64,
     next: Arc<TextureFrame>,
     received: watch::Receiver<Option<Arc<TextureFrame>>>,
     timing: Option<VideoMeasurement>,
     needs_frame: bool,
 ) -> Result<Option<Submission>, String> {
-    let submit = move || {
-        let start = Instant::now();
-        let frame = &next.frame;
-        let surface = frame.native().expect("native decoded frame");
-        if !texture::submit_native(texture_id, surface, || {
-            next.stale_reason(&received, needs_frame).is_none()
-        })? {
-            return Ok(None);
-        }
-        mark_submitted(frame, timing.as_ref());
-        Ok(Some(Submission {
-            path: if cfg!(target_os = "macos") {
-                "iosurface"
-            } else {
-                "dxgi_shared"
-            },
-            conversion_ms: 0.0,
-            submit_ms: start.elapsed().as_secs_f64() * 1000.0,
-        }))
-    };
-    #[cfg(target_os = "macos")]
-    return submit();
-    #[cfg(target_os = "windows")]
-    tokio::task::spawn_blocking(submit)
-        .await
-        .map_err(|error| error.to_string())?
+    let start = Instant::now();
+    let frame = &next.frame;
+    let surface = frame.native().expect("native decoded frame");
+    if !texture::submit_native(texture_id, surface, || {
+        next.stale_reason(&received, needs_frame).is_none()
+    })? {
+        return Ok(None);
+    }
+    mark_submitted(frame, timing.as_ref());
+    Ok(Some(Submission {
+        path: if cfg!(target_os = "macos") {
+            "iosurface"
+        } else {
+            "dxgi_shared"
+        },
+        conversion_ms: 0.0,
+        submit_ms: start.elapsed().as_secs_f64() * 1000.0,
+    }))
 }
 
 impl Output {
@@ -1103,9 +1095,7 @@ impl Output {
                         received.clone(),
                         timing.clone(),
                         needs_frame,
-                    )
-                    .await
-                    {
+                    ) {
                         Ok(Some(submission)) => Some(submission),
                         Ok(None) => {
                             let reason = next
@@ -1547,9 +1537,11 @@ impl Textures {
         }
         state.last_log = Some(Instant::now());
         let mut decode_output_textures = 0;
+        let mut decode_output_imports = 0;
         state.decoders.retain(|counter| {
             let live = counter.live();
             decode_output_textures += live;
+            decode_output_imports += counter.imports_created();
             live > 0
         });
         let mut totals = texture::TextureResources::default();
@@ -1563,7 +1555,7 @@ impl Textures {
             totals.shared_surfaces_created += resources.shared_surfaces_created;
         }
         tracing::info!(target: "kd_flutter::texture", event = "gpu_video_resources", %session_id,
-            decoder_pools = state.decoders.len(), decode_output_textures,
+            decoder_pools = state.decoders.len(), decode_output_textures, decode_output_imports,
             plugin_frames = totals.frames, raster_frames = totals.consumed,
             shared_surfaces_created = totals.shared_surfaces_created, closing = main.is_none(),
             "Windows video texture resources");

@@ -43,7 +43,7 @@ pub struct TextureSurfaceCallbacks {
     >,
     #[cfg(target_os = "windows")]
     pub submit_dxgi:
-        Option<unsafe extern "C" fn(i64, usize, u64, u32, u32, SubmissionGuard, DxgiLease) -> bool>,
+        Option<unsafe extern "C" fn(i64, u64, u32, u32, SubmissionGuard, DxgiLease) -> bool>,
     #[cfg(target_os = "windows")]
     pub resources: Option<unsafe extern "C" fn(i64) -> TextureResources>,
 }
@@ -53,6 +53,7 @@ pub struct TextureSurfaceCallbacks {
 #[repr(C)]
 pub struct DxgiLease {
     context: *const c_void,
+    open: unsafe extern "C" fn(*const c_void, *mut c_void) -> *mut c_void,
     release: unsafe extern "C" fn(*const c_void, bool),
 }
 
@@ -96,7 +97,7 @@ impl SubmissionGuard {
 }
 
 static SURFACES: Mutex<Option<TextureSurfaceCallbacks>> = Mutex::new(None);
-pub(crate) const SURFACE_ABI_VERSION: u32 = if cfg!(target_os = "windows") { 2 } else { 1 };
+pub(crate) const SURFACE_ABI_VERSION: u32 = if cfg!(target_os = "windows") { 3 } else { 1 };
 
 fn surface_callbacks() -> Option<TextureSurfaceCallbacks> {
     *SURFACES.lock().expect("surface callbacks poisoned")
@@ -207,6 +208,20 @@ impl TextureSurfaceCallbacks {
                 if !current() {
                     return Ok(false);
                 }
+                unsafe extern "C" fn open_dxgi(
+                    context: *const c_void,
+                    device: *mut c_void,
+                ) -> *mut c_void {
+                    // SAFETY: the caller holds the lease and the upload device.
+                    let surface = unsafe { &*context.cast::<D3dDecodedSurface>() };
+                    match unsafe { surface.open_shared_bgra(device) } {
+                        Ok(texture) => texture,
+                        Err(error) => {
+                            tracing::warn!(%error, "could not import a decoder texture");
+                            std::ptr::null_mut()
+                        }
+                    }
+                }
                 unsafe extern "C" fn release_dxgi(context: *const c_void, reusable: bool) {
                     // SAFETY: a submission transfers exactly one lease to the callback.
                     let surface =
@@ -218,13 +233,13 @@ impl TextureSurfaceCallbacks {
                 SubmissionGuard::with(&current, |guard| {
                     let lease = DxgiLease {
                         context: Box::into_raw(Box::new(surface.clone())).cast(),
+                        open: open_dxgi,
                         release: release_dxgi,
                     };
                     // SAFETY: the lease owns the source texture until the plugin releases it.
                     unsafe {
                         submit(
                             id,
-                            shared.handle(),
                             shared.adapter(),
                             frame.width,
                             frame.height,

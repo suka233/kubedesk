@@ -38,6 +38,8 @@ typedef struct KdTextureSubmissionGuard {
 // if a GPU read was submitted but its completion could not be confirmed.
 typedef struct KdTextureDxgiLease {
   const void* context;
+  // Return an owning ID3D11Texture2D reference on the specified device.
+  void* (*open)(const void* context, void* device);
   void (*release)(const void* context, bool reusable);
 } KdTextureDxgiLease;
 
@@ -58,7 +60,7 @@ typedef struct KdTextureSurfaceCallbacks {
                       uint32_t width, uint32_t height, size_t stride, KdTextureSubmissionGuard guard);
   bool (*submit_macos)(int64_t texture_id, const void* pixel_buffer, KdTextureSubmissionGuard guard);
 #ifdef _WIN32
-  bool (*submit_dxgi)(int64_t texture_id, uintptr_t handle, uint64_t adapter,
+  bool (*submit_dxgi)(int64_t texture_id, uint64_t adapter,
                       uint32_t width, uint32_t height, KdTextureSubmissionGuard guard,
                       KdTextureDxgiLease lease);
   KdTextureResources (*resources)(int64_t texture_id);

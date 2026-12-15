@@ -664,7 +664,7 @@ impl RunningCodec {
                 }
                 match packet {
                     Some(packet) => self.decode(&packet),
-                    None => transform.poll_decoder(Duration::ZERO),
+                    None => transform.poll_decoder(),
                 }
                 .map(Response::Frame)
                 .map_err(|error| {
@@ -1184,6 +1184,13 @@ impl MftIdentity {
 enum TransformOutput {
     Produced(Option<IMFSample>),
     NeedInput,
+}
+
+struct DecodedGeometry {
+    width: u32,
+    height: u32,
+    aperture: (u32, u32, u32, u32),
+    pts: i64,
 }
 
 #[derive(Default)]
@@ -2182,15 +2189,17 @@ impl Transform {
                 )?;
             }
         }
-        if let Some(device) = &mut self.decode_device {
-            device.release_completed_samples()?;
-        }
+        let completed = self
+            .decode_device
+            .as_mut()
+            .map(DecodeDevice::before_input)
+            .transpose()?
+            .flatten();
         self.submit(&sample)?;
         self.base_pts = Some(base);
-        if self.decode_device.is_some() {
-            // Give the GPU a short head start. Drivers that request additional
-            // inputs can keep receiving ordered packets while output is pending.
-            return self.poll_decoder(Duration::from_millis(1));
+        if let Some(device) = &mut self.decode_device {
+            device.accepted_input();
+            return Ok(self.poll_decoder()?.or(completed));
         }
 
         let mut diagnostics = OutputDiagnostics::default();
@@ -2242,28 +2251,45 @@ impl Transform {
                 "Media Foundation decoder returned no frame for its first keyframe"
             );
         }
-        frame
-            .map(|sample| {
-                let media = self.decoded_media_type()?;
-                self.decoded_frame(sample, base, &media)
-            })
-            .transpose()
+        let Some(sample) = frame else {
+            return Ok(None);
+        };
+        let media = self.decoded_media_type()?;
+        self.decoded_cpu_frame(&sample, base, &media).map(Some)
     }
 
-    fn poll_decoder(&mut self, wait: Duration) -> Result<Option<DecoderOutput>> {
+    fn decoded_cpu_frame(
+        &self,
+        sample: &IMFSample,
+        base: i64,
+        media: &IMFMediaType,
+    ) -> Result<DecoderOutput> {
+        let DecodedGeometry {
+            width,
+            height,
+            aperture,
+            pts,
+        } = self.decoded_geometry(sample, base, media)?;
+        // SAFETY: the output type is NV12 and its stride is a scalar attribute.
+        let stride = unsafe { media.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.unwrap_or(width) as i32;
+        if stride < width as i32 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(Error::InvalidFrame(
+                "decoder returned unsupported NV12 stride or dimensions",
+            ));
+        }
+        let bytes = sample_bytes(sample)?;
+        native::visible_nv12(&bytes, (width, height), stride as usize, aperture, pts)
+            .map(DecoderOutput::Cpu)
+    }
+
+    fn poll_decoder(&mut self) -> Result<Option<DecoderOutput>> {
         let Some((base, device)) = self.base_pts.zip(self.decode_device.as_mut()) else {
             return Ok(None);
         };
-        device.release_completed_samples()?;
+        let completed = device.poll_completed()?;
         if let Some(events) = &mut self.events {
-            let deadline = Instant::now() + wait;
             loop {
-                let timeout = if self.have_output > 0 {
-                    Duration::ZERO
-                } else {
-                    deadline.saturating_duration_since(Instant::now())
-                };
-                let event = match events.next(timeout) {
+                let event = match events.next(Duration::ZERO) {
                     Ok(event) => event,
                     Err(Error::WorkerTimedOut { .. }) => break,
                     Err(error) => return Err(error),
@@ -2284,12 +2310,18 @@ impl Transform {
                 }
             }
         }
-        let mut latest = None;
         while self.events.is_none() || self.have_output > 0 {
             match self.process_output(None)? {
                 TransformOutput::Produced(Some(sample)) => {
-                    // Keep this sample's format across any later renegotiation.
-                    latest = Some((sample, self.decoded_media_type()?));
+                    // Capture geometry before a later output can change the
+                    // media type. Replacing this sample releases its NV12 slice.
+                    let media = self.decoded_media_type()?;
+                    let DecodedGeometry { aperture, pts, .. } =
+                        self.decoded_geometry(&sample, base, &media)?;
+                    self.decode_device
+                        .as_mut()
+                        .expect("native decoder")
+                        .offer_sample(sample, aperture, pts);
                 }
                 TransformOutput::Produced(None) => {}
                 TransformOutput::NeedInput => {
@@ -2298,10 +2330,11 @@ impl Transform {
                 }
             }
         }
-        // Only the newest sample will be delivered. Spend one GPU wait on it.
-        latest
-            .map(|(sample, media)| self.decoded_frame(sample, base, &media))
-            .transpose()
+        let device = self.decode_device.as_mut().expect("native decoder");
+        let completed = device.poll_completed()?.or(completed);
+        device.start_latest_conversion()?;
+        device.log_gpu_stats(false);
+        Ok(completed)
     }
 
     fn decoded_media_type(&self) -> Result<IMFMediaType> {
@@ -2311,14 +2344,13 @@ impl Transform {
         })
     }
 
-    fn decoded_frame(
-        &mut self,
-        sample: IMFSample,
+    fn decoded_geometry(
+        &self,
+        sample: &IMFSample,
         base: i64,
         media: &IMFMediaType,
-    ) -> Result<DecoderOutput> {
-        // SAFETY: the selected output is NV12. All reported geometry is checked
-        // before indexing the copied buffer, including padded row strides.
+    ) -> Result<DecodedGeometry> {
+        // SAFETY: the media type and sample belong to this MTA.
         unsafe {
             let dimensions = mf("decoded dimensions", media.GetUINT64(&MF_MT_FRAME_SIZE))?;
             let width = (dimensions >> 32) as u32;
@@ -2332,25 +2364,21 @@ impl Transform {
                 (visible_width, visible_height),
                 self.visible_size,
             );
-            let rect = (x, y, visible_width, visible_height);
-            if let Some(device) = &mut self.decode_device {
-                return device.frame(sample, rect, pts);
-            }
-            let stride = media.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width) as i32;
-            if stride < width as i32 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-                return Err(Error::InvalidFrame(
-                    "decoder returned unsupported NV12 stride or dimensions",
-                ));
-            }
-            let bytes = sample_bytes(&sample)?;
-            native::visible_nv12(&bytes, (width, height), stride as usize, rect, pts)
-                .map(DecoderOutput::Cpu)
+            Ok(DecodedGeometry {
+                width,
+                height,
+                aperture: (x, y, visible_width, visible_height),
+                pts,
+            })
         }
     }
 }
 
 impl Drop for Transform {
     fn drop(&mut self) {
+        if let Some(device) = &mut self.decode_device {
+            device.log_gpu_stats(true);
+        }
         // SAFETY: teardown stays on the owner MTA, before MFShutdown/CoUninitialize.
         setup_step(self.setup_trace(), "shut down transform", || unsafe {
             if self.streaming {
