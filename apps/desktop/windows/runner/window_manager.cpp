@@ -542,6 +542,12 @@ LRESULT ViewWindow::MessageHandler(HWND hwnd, UINT const message,
                                    WPARAM const wparam,
                                    LPARAM const lparam) noexcept {
   if (kind_ == WindowKind::kRemoteApp) {
+    // The shell can deliver activation after the foreground has moved on.
+    // SetFocus on the Flutter child would activate its parent again.
+    if (message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE &&
+        HIWORD(wparam) == 0 && GetForegroundWindow() != hwnd) {
+      return 0;
+    }
     if (message == WM_NCCALCSIZE) {
       // Keep the shell's caption and sizing styles, but make the whole window
       // client area. At maximum size the system's outer frame extends past the
@@ -776,7 +782,8 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
            {{Value("viewId"), Value(entry->view_id)},
             {Value("focused"), Value(focused)},
             {Value("remoteApp"), Value(remote)}});
-      SendVisibility(*entry);
+      // The remote visibility timer checks occlusion outside activation dispatch.
+      if (!remote) SendVisibility(*entry);
       return false;  // the base class moves keyboard focus to the view
     }
     case WM_WINDOWPOSCHANGED:
