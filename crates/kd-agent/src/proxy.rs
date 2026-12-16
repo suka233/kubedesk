@@ -3,7 +3,7 @@
 use std::{
     io,
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -11,7 +11,7 @@ use std::{
 };
 
 use kd_core::internal::{
-    kd_capture::{self as capture, Capturer, CursorSource},
+    kd_capture::{self as capture, Capturer, CursorReader},
     kd_codec::{self as codec, VideoEncoder},
     kd_input::{self as input, InputInjector},
     kd_session::runtime::{
@@ -34,6 +34,7 @@ pub trait Rpc: Send + Sync {
 
 struct Lease {
     rpc: Arc<dyn Rpc>,
+    cursor: Arc<HelperCursor>,
     slot: u64,
     codecs: Vec<codec::CodecKind>,
     independent_capture: bool,
@@ -123,7 +124,7 @@ fn resources_from_lease(lease: Arc<Lease>) -> HostResources {
             display: None,
             worker: None,
         }),
-        cursor: Box::new(Cursor(lease.clone())),
+        cursor: lease.cursor.reader.clone(),
         input: Box::new(Injector {
             lease: lease.clone(),
             modifiers: 0,
@@ -162,7 +163,8 @@ fn open_lease(rpc: Arc<dyn Rpc>, slot: u64, desktop_video: bool) -> kd_core::Res
             )));
         }
     };
-    Ok(Arc::new(Lease {
+    let lease = Arc::new(Lease {
+        cursor: HelperCursor::for_rpc(&rpc),
         rpc,
         slot,
         codecs: codecs.into_iter().map(Into::into).collect(),
@@ -173,7 +175,12 @@ fn open_lease(rpc: Arc<dyn Rpc>, slot: u64, desktop_video: bool) -> kd_core::Res
         next_capture: AtomicU64::new(1),
         next_frame: AtomicU64::new(1),
         main_capture: AtomicU64::new(0),
-    }))
+    });
+    let mut leases = lease.cursor.leases.lock().unwrap();
+    leases.retain(|lease| lease.strong_count() != 0);
+    leases.push(Arc::downgrade(&lease));
+    drop(leases);
+    Ok(lease)
 }
 
 struct Capture {
@@ -367,11 +374,44 @@ mod tests {
     }
 }
 
-struct Cursor(Arc<Lease>);
-impl CursorSource for Cursor {
-    fn poll(&mut self) -> capture::Result<capture::CursorState> {
-        let packet = self
-            .0
+struct HelperCursor {
+    rpc: Weak<dyn Rpc>,
+    leases: Arc<Mutex<Vec<Weak<Lease>>>>,
+    reader: CursorReader,
+}
+
+impl HelperCursor {
+    fn for_rpc(rpc: &Arc<dyn Rpc>) -> Arc<Self> {
+        static CURSORS: Mutex<Vec<Weak<HelperCursor>>> = Mutex::new(Vec::new());
+        let rpc = Arc::downgrade(rpc);
+        let mut cursors = CURSORS.lock().unwrap();
+        cursors.retain(|cursor| cursor.strong_count() != 0);
+        if let Some(cursor) = cursors
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|cursor| cursor.rpc.ptr_eq(&rpc))
+        {
+            return cursor;
+        }
+        let leases = Arc::new(Mutex::new(Vec::<Weak<Lease>>::new()));
+        let active = leases.clone();
+        let reader = CursorReader::polling(move || {
+            move || {
+                let lease = active.lock().unwrap().iter().find_map(Weak::upgrade);
+                lease.as_deref().map(Self::sample).transpose()
+            }
+        });
+        let cursor = Arc::new(Self {
+            rpc,
+            leases,
+            reader,
+        });
+        cursors.push(Arc::downgrade(&cursor));
+        cursor
+    }
+
+    fn sample(lease: &Lease) -> capture::Result<capture::CursorState> {
+        let packet = lease
             .call(Command::Cursor, Vec::new())
             .map_err(capture_error)?;
         let Response::Cursor(meta) = packet.message else {

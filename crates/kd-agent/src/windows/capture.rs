@@ -8,13 +8,11 @@ use kd_core::internal::{
     native_resources_with_capture,
 };
 use std::{
-    cell::RefCell,
     io,
     mem::size_of,
     ptr,
-    rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -25,6 +23,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SetProcessDPIAware},
 };
 
+static RDP_LAYOUT: Mutex<Vec<DisplayInfo>> = Mutex::new(Vec::new());
+
 pub(crate) fn native_resources() -> kd_core::Result<HostResources> {
     let session = super::process::Token::current()?.session()?;
     let remote = super::process::active_session() != Some(session)
@@ -34,12 +34,16 @@ pub(crate) fn native_resources() -> kd_core::Result<HostResources> {
     }
     // SAFETY: configure the session helper before it creates capture and input resources.
     unsafe { SetProcessDPIAware() };
-    let layout = Rc::new(RefCell::new(Vec::new()));
-    let mut resources = native_resources_with_capture(Box::new(RdpCapture {
-        layout: layout.clone(),
-        worker: None,
-    }))?;
-    let map = DisplayMap::new(layout.borrow().clone())?;
+    let cursor = capture::shared_windows_cursor_with_layout(|point| {
+        RDP_LAYOUT
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|display| display.contains_pixel(point))
+            .cloned()
+    });
+    let mut resources = native_resources_with_capture(Box::new(RdpCapture { worker: None }))?;
+    let map = DisplayMap::new(RDP_LAYOUT.lock().unwrap().clone())?;
     let input = |displays| -> kd_input::Result<Box<dyn kd_input::InputInjector>> {
         Ok(Box::new(kd_input::NativeInjector::with_physical_cursor(
             displays,
@@ -48,44 +52,36 @@ pub(crate) fn native_resources() -> kd_core::Result<HostResources> {
     resources.input =
         input(map.input_geometries()).map_err(kd_core::internal::kd_session::Error::from)?;
     resources.rebuild_input = Box::new(input);
-    resources.cursor = capture::windows_cursor_source_with_layout(move |point| {
-        layout
-            .borrow()
-            .iter()
-            .find(|display| display.contains_pixel(point))
-            .cloned()
-    });
+    resources.cursor = cursor;
     Ok(resources)
 }
 
 struct RdpCapture {
-    layout: Rc<RefCell<Vec<DisplayInfo>>>,
     worker: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
 }
 
 impl Capturer for RdpCapture {
     fn displays(&self) -> capture::Result<Vec<DisplayInfo>> {
         let displays = desktop_displays()?;
-        if *self.layout.borrow() != displays {
+        let mut layout = RDP_LAYOUT.lock().unwrap();
+        if *layout != displays {
+            layout.clone_from(&displays);
+            drop(layout);
             tracing::info!(?displays, "RDP session display layout");
-            self.layout.replace(displays.clone());
         }
         Ok(displays)
     }
 
     fn independent_display_capturer(&self) -> Option<Box<dyn Capturer>> {
-        Some(Box::new(Self {
-            layout: self.layout.clone(),
-            worker: None,
-        }))
+        Some(Box::new(Self { worker: None }))
     }
 
     fn start(&mut self, id: &str, options: CaptureOptions) -> capture::Result<FrameReceiver> {
         options.validate()?;
         self.stop()?;
-        let monitor = self
-            .layout
-            .borrow()
+        let monitor = RDP_LAYOUT
+            .lock()
+            .unwrap()
             .iter()
             .find(|display| display.id == id)
             .cloned()

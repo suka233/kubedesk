@@ -12,7 +12,7 @@ use kd_assist::{
     system::{PowerAction, PrivacyGuard, SystemBackend},
 };
 use kd_capture::{
-    CaptureError, CaptureOptions, Capturer, CursorSource, CursorState, DisplayInfo, FrameReceiver,
+    CaptureError, CaptureOptions, Capturer, CursorReader, CursorState, DisplayInfo, FrameReceiver,
     FrameSender, frame_channel,
 };
 use kd_proto::v1::{self as wire, Permission as P, session_message::Payload};
@@ -285,13 +285,13 @@ struct PortableDesktop {
 #[derive(Clone)]
 struct PortableBackend(Arc<PortableDesktop>);
 
-impl CursorSource for PortableBackend {
-    fn poll(&mut self) -> kd_capture::Result<CursorState> {
+impl PortableBackend {
+    fn cursor(&self) -> kd_capture::Result<Option<CursorState>> {
         if self.0.inaccessible.load(Ordering::SeqCst) {
             self.0.cursor_errors.fetch_add(1, Ordering::SeqCst);
             return Err(CaptureError::PermissionDenied);
         }
-        support::FakeCursor.poll()
+        Ok(Some(support::fake_cursor()))
     }
 }
 
@@ -344,7 +344,8 @@ async fn portable_elevation_survives_desktop_loss_and_abandons_handoff_on_discon
             let backend = PortableBackend(Arc::default());
             let actions = Arc::new(Mutex::new(Vec::new()));
             let mut resources = support::resources(actions.clone(), 320, 180);
-            resources.cursor = Box::new(backend.clone());
+            let cursor = backend.clone();
+            resources.cursor = CursorReader::polling(move || move || cursor.cursor());
             resources.capturer = Box::new(backend.clone());
             let callbacks = host_ui.callbacks.clone();
             let (host, _) = HostSession::new(pair.host, resources, Box::new(host_ui)).unwrap();
@@ -358,7 +359,7 @@ async fn portable_elevation_survives_desktop_loss_and_abandons_handoff_on_discon
             assert!(frames.recv().await.is_some());
 
             let (stages, mut progress) = tokio::sync::mpsc::unbounded_channel();
-            let (result, ()) = tokio::join!(
+            let (result, pending_reads) = tokio::join!(
                 features.request_elevation(|stage| stages.send(stage).unwrap()),
                 async {
                     let prompt = requests.recv().await.unwrap();
@@ -371,15 +372,19 @@ async fn portable_elevation_survives_desktop_loss_and_abandons_handoff_on_discon
                     let mut chat = host_features.subscribe();
                     features.send_chat("while waiting for UAC").await.unwrap();
                     assert!(matches!(chat.recv().await.unwrap(), FeatureEvent::Chat(text) if text == "while waiting for UAC"));
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    // The sampler finishes its last active interval after the host stops asking.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let pending_reads = backend.0.cursor_errors.load(Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(150)).await;
                     assert!(prompt.is_pending());
-                    assert_eq!(backend.0.cursor_errors.load(Ordering::SeqCst), 0);
+                    assert_eq!(backend.0.cursor_errors.load(Ordering::SeqCst), pending_reads);
                     prompt.report(ElevationProgress::Failed { reason: "uac_timeout".into() }).await.unwrap();
+                    pending_reads
                 },
             );
             assert_eq!(result.unwrap(), ElevationProgress::Failed { reason: "uac_timeout".into() });
             // Windows may still show the secure desktop after the request times out.
-            until(|| backend.0.cursor_errors.load(Ordering::SeqCst) > 0).await;
+            until(|| backend.0.cursor_errors.load(Ordering::SeqCst) > pending_reads).await;
             backend.0.inaccessible.store(false, Ordering::SeqCst);
             assert!(frames.recv().await.is_some());
             handle.send_input(Payload::TextInput(wire::TextInput { text: "restored".into() })).await.unwrap();

@@ -1,13 +1,15 @@
 mod cursor;
 mod stream;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use kd_portal::{Monitor, PortalSession};
+use tokio::sync::watch;
 
 use crate::{
-    CaptureError, CaptureOptions, Capturer, CursorShape, CursorSource, CursorState,
-    DisplayCaptureFactory, DisplayInfo, FrameReceiver, LogicalPoint, Point, Result, frame_channel,
+    CaptureError, CaptureOptions, Capturer, CursorPublisher, CursorReader, CursorState,
+    DisplayCaptureFactory, DisplayInfo, FrameReceiver, LogicalPoint, Point, Result, cursor_channel,
+    frame_channel,
 };
 
 use self::stream::{Dimensions, Output, Worker};
@@ -39,19 +41,20 @@ impl PortalCapturer {
         for (_, ready) in &probes {
             stream::wait_until_ready(ready)?;
         }
+        let cursor = PortalCursor::shared(&session);
         Ok(Self {
             desktop: Arc::new(Desktop {
                 session,
                 displays,
-                cursor: Mutex::new(hidden_cursor()),
+                cursor,
             }),
             worker: None,
         })
     }
 
     /// Shares cursor updates produced by this capturer and its independent streams.
-    pub fn cursor_source(&self) -> Box<dyn CursorSource> {
-        Box::new(PortalCursor(self.desktop.clone()))
+    pub fn cursor_source(&self) -> CursorReader {
+        self.desktop.cursor.reader.clone()
     }
 }
 
@@ -118,7 +121,7 @@ struct Display {
 struct Desktop {
     session: PortalSession,
     displays: Vec<Arc<Display>>,
-    cursor: Mutex<CursorState>,
+    cursor: Arc<PortalCursor>,
 }
 
 impl Desktop {
@@ -166,10 +169,13 @@ impl Desktop {
     }
 
     fn hide_cursor(&self, display: &str) {
-        let mut cursor = self.cursor.lock().unwrap();
-        if cursor.display_id.as_deref() == Some(display) {
-            cursor.visible = false;
-        }
+        self.cursor.updates.update(|state| {
+            let mut state = state
+                .filter(|state| state.visible && state.display_id.as_deref() == Some(display))?
+                .clone();
+            state.visible = false;
+            Some(state)
+        });
     }
 }
 
@@ -199,22 +205,35 @@ fn display_info(
     }
 }
 
-struct PortalCursor(Arc<Desktop>);
-
-impl CursorSource for PortalCursor {
-    fn poll(&mut self) -> Result<CursorState> {
-        self.0.check_open()?;
-        Ok(self.0.cursor.lock().unwrap().clone())
-    }
+struct PortalCursor {
+    closed: watch::Receiver<bool>,
+    updates: CursorPublisher,
+    reader: CursorReader,
 }
 
-fn hidden_cursor() -> CursorState {
-    CursorState {
-        shape: CursorShape::new(1, 1, Point::default(), bytes::Bytes::from_static(&[0; 4])),
-        position_pixels: Point::default(),
-        position_points: LogicalPoint::default(),
-        display_id: None,
-        visible: false,
+impl PortalCursor {
+    fn shared(session: &PortalSession) -> Arc<Self> {
+        static CURSORS: Mutex<Vec<Weak<PortalCursor>>> = Mutex::new(Vec::new());
+        let closed = session.closed();
+        let mut cursors = CURSORS.lock().unwrap();
+        cursors.retain(|cursor| cursor.strong_count() != 0);
+        // The revocation channel is shared only by leases on the same authorized session.
+        if let Some(cursor) = cursors
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|cursor| cursor.closed.same_channel(&closed))
+        {
+            return cursor;
+        }
+        let (updates, reader) = cursor_channel();
+        updates.publish(CursorState::hidden());
+        let cursor = Arc::new(Self {
+            closed,
+            updates,
+            reader,
+        });
+        cursors.push(Arc::downgrade(&cursor));
+        cursor
     }
 }
 

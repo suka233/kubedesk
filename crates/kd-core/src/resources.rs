@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use kd_capture::{CursorSource, CursorState};
+use kd_capture::{CursorReader, CursorState};
 use kd_input::{HidUsage, InputInjector, MomentumPhase, MouseButton, ScrollPhase, ScrollUnit};
 use kd_session::runtime::{DisplayMap, HostResources, RegistryEncoderFactory};
 
@@ -101,9 +101,9 @@ pub fn native_resources_with_capture(
         },
         capturer,
         cursor: if cfg!(feature = "screen") {
-            kd_capture::default_cursor_source().map_err(kd_session::Error::from)?
+            kd_capture::shared_cursor()
         } else {
-            Box::new(HiddenCursor)
+            CursorReader::fixed(CursorState::hidden())
         },
         encoders: native_encoders(),
         rebuild_input: Box::new(|displays| {
@@ -164,7 +164,7 @@ pub fn sized_pattern_resources(width: u32, height: u32) -> Result<HostResources>
 fn pattern_host_resources(capture: kd_testkit::pattern::PatternCapturer) -> HostResources {
     HostResources {
         capturer: Box::new(capture),
-        cursor: Box::new(HiddenCursor),
+        cursor: CursorReader::fixed(CursorState::hidden()),
         input: Box::new(NullInput),
         encoders: Box::new(RegistryEncoderFactory),
         rebuild_input: Box::new(|_| Ok(Box::new(NullInput))),
@@ -177,19 +177,6 @@ pub fn two_display_pattern_resources() -> Result<HostResources> {
     resources.capturer =
         Box::new(kd_testkit::pattern::PatternCapturer::default().with_second_display());
     Ok(resources)
-}
-
-struct HiddenCursor;
-impl CursorSource for HiddenCursor {
-    fn poll(&mut self) -> kd_capture::Result<CursorState> {
-        Ok(CursorState {
-            shape: kd_capture::CursorShape::new(1, 1, Default::default(), vec![0; 4].into()),
-            position_pixels: Default::default(),
-            position_points: Default::default(),
-            display_id: None,
-            visible: false,
-        })
-    }
 }
 
 struct NullInput;

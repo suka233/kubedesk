@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use kd_capture::{CursorSource, CursorState, LogicalPoint, Point};
+use kd_capture::{CursorPublisher, CursorReader, LogicalPoint, Point, cursor_channel};
 use kd_input::{HidUsage, InputInjector, MouseButton, ScrollUnit};
 use kd_proto::v1::{self as wire, CloseReason, Permission, session_message::Payload};
 use kd_session::{
@@ -20,40 +20,65 @@ use kd_session::{
     },
 };
 use kd_testkit::MemoryOptions;
-use support::{FakeCursor, HostUi, ViewerUi, pair, policy, resources};
+use support::{HostUi, ViewerUi, fake_cursor, pair, policy, resources};
 use tokio::sync::broadcast;
 
 #[derive(Clone)]
 struct Pointer {
     position: Rc<Cell<Point>>,
     visible: Rc<Cell<bool>>,
+    updates: CursorPublisher,
+    reader: CursorReader,
     /// Like macOS and Windows after typing: a moved pointer shows itself again.
     reveal_on_move: bool,
 }
 
-impl CursorSource for Pointer {
-    fn poll(&mut self) -> kd_capture::Result<CursorState> {
+impl Pointer {
+    fn new(reveal_on_move: bool) -> Self {
+        let (updates, reader) = cursor_channel();
+        let pointer = Self {
+            position: Rc::new(Cell::new(Point { x: 17, y: 23 })),
+            visible: Rc::new(Cell::new(true)),
+            updates,
+            reader,
+            reveal_on_move,
+        };
+        pointer.publish();
+        pointer
+    }
+
+    fn publish(&self) {
         let point = self.position.get();
-        let mut state = FakeCursor.poll()?;
+        let mut state = fake_cursor();
         state.visible = self.visible.get();
         state.position_pixels = point;
         state.position_points = LogicalPoint {
             x: f64::from(point.x),
             y: f64::from(point.y),
         };
-        Ok(state)
+        self.updates.publish(state);
+    }
+
+    fn move_to(&self, point: Point) {
+        self.position.set(point);
+        self.publish();
+    }
+
+    fn set_visible(&self, visible: bool) {
+        self.visible.set(visible);
+        self.publish();
     }
 }
 
 impl InputInjector for Pointer {
     fn mouse_move(&mut self, _: u64, x: f64, y: f64) -> kd_input::Result<()> {
-        self.position.set(Point {
-            x: x as i32,
-            y: y as i32,
-        });
         if self.reveal_on_move {
             self.visible.set(true);
         }
+        self.move_to(Point {
+            x: x as i32,
+            y: y as i32,
+        });
         Ok(())
     }
     fn mouse_button(&mut self, _: MouseButton, _: bool) -> kd_input::Result<()> {
@@ -103,7 +128,7 @@ async fn connected(pointer: &Pointer, follow: bool) -> (HostSession, ViewerSessi
 
     let mut resources = resources(Arc::new(Mutex::new(Vec::new())), 320, 180);
     resources.input = Box::new(pointer.clone());
-    resources.cursor = Box::new(pointer.clone());
+    resources.cursor = pointer.reader.clone();
     let (host, _) = HostSession::new(pair.host, resources, Box::new(host_ui)).unwrap();
     let (viewer, handle, _) = ViewerSession::new(pair.viewer).unwrap();
     (host, viewer, handle)
@@ -135,6 +160,7 @@ fn assert_no_positions(events: &mut broadcast::Receiver<SessionEvent>) {
             Ok(SessionEvent::CursorPosition(unexpected)) => {
                 panic!("received a cursor echo: {unexpected:?}")
             }
+            Ok(SessionEvent::CursorShape(_)) => panic!("received the same cursor shape again"),
             Ok(_) => {}
             Err(error) => panic!("cursor events unavailable: {error}"),
         }
@@ -143,11 +169,7 @@ fn assert_no_positions(events: &mut broadcast::Receiver<SessionEvent>) {
 
 #[tokio::test(start_paused = true)]
 async fn cursor_feedback_is_per_controller_and_opt_in() {
-    let pointer = Pointer {
-        position: Rc::new(Cell::new(Point { x: 17, y: 23 })),
-        visible: Rc::new(Cell::new(true)),
-        reveal_on_move: false,
-    };
+    let pointer = Pointer::new(false);
     let (host_a, viewer_a, a) = connected(&pointer, true).await;
     let (host_b, viewer_b, b) = connected(&pointer, true).await;
     let (old_host, old_viewer, old) = connected(&pointer, false).await;
@@ -187,7 +209,7 @@ async fn cursor_feedback_is_per_controller_and_opt_in() {
 
         // Move the same pointer without any injection. Both upgraded viewers
         // see the host-side movement.
-        pointer.position.set(Point { x: 110, y: 120 });
+        pointer.move_to(Point { x: 110, y: 120 });
         assert_eq!(position(&mut a_events).await, expected(110, 120, true));
         assert_eq!(position(&mut b_events).await, expected(110, 120, true));
 
@@ -202,7 +224,7 @@ async fn cursor_feedback_is_per_controller_and_opt_in() {
         // Legacy clients still receive periodic positions for their own movement.
         assert_eq!(position(&mut old_events).await, expected(140, 150, false));
 
-        pointer.visible.set(false);
+        pointer.set_visible(false);
         for events in [&mut a_events, &mut b_events, &mut old_events] {
             loop {
                 if matches!(events.recv().await.unwrap(), SessionEvent::CursorHidden) {
@@ -210,8 +232,8 @@ async fn cursor_feedback_is_per_controller_and_opt_in() {
                 }
             }
         }
-        pointer.position.set(Point { x: 150, y: 160 });
-        pointer.visible.set(true);
+        pointer.move_to(Point { x: 150, y: 160 });
+        pointer.set_visible(true);
         assert_eq!(position(&mut a_events).await, expected(150, 160, true));
         assert_eq!(position(&mut b_events).await, expected(150, 160, true));
 
@@ -240,11 +262,7 @@ async fn cursor_feedback_is_per_controller_and_opt_in() {
 
 #[tokio::test(start_paused = true)]
 async fn a_cursor_hidden_by_typing_returns_when_the_controller_moves_it() {
-    let pointer = Pointer {
-        position: Rc::new(Cell::new(Point { x: 17, y: 23 })),
-        visible: Rc::new(Cell::new(true)),
-        reveal_on_move: true,
-    };
+    let pointer = Pointer::new(true);
     let (host, viewer, handle) = connected(&pointer, true).await;
     let mut events = handle.subscribe();
 
@@ -253,7 +271,7 @@ async fn a_cursor_hidden_by_typing_returns_when_the_controller_moves_it() {
         position(&mut events).await;
 
         // The system hides the pointer while the user types.
-        pointer.visible.set(false);
+        pointer.set_visible(false);
         loop {
             if matches!(events.recv().await.unwrap(), SessionEvent::CursorHidden) {
                 break;

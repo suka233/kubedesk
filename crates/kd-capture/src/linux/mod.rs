@@ -15,7 +15,7 @@ use x11rb::{
         damage::{self, ConnectionExt as _},
         randr::{self, ConnectionExt as _},
         shm::ConnectionExt as _,
-        xfixes::ConnectionExt as _,
+        xfixes::{self, ConnectionExt as _},
         xproto::*,
     },
     rust_connection::RustConnection,
@@ -552,6 +552,10 @@ fn cursor_image(conn: &RustConnection) -> Result<CursorState> {
         .map_err(platform)?
         .reply()
         .map_err(platform)?;
+    decode_cursor_image(cursor)
+}
+
+fn decode_cursor_image(cursor: xfixes::GetCursorImageReply) -> Result<CursorState> {
     if cursor.cursor_image.len() != usize::from(cursor.width) * usize::from(cursor.height) {
         return Err(platform("truncated cursor image"));
     }
@@ -612,6 +616,9 @@ fn blend(pixels: &mut [u8], info: &DisplayInfo, cursor: &CursorState) {
 pub(crate) struct X11CursorSource {
     conn: RustConnection,
     screen: usize,
+    image: Option<(u32, CursorState)>,
+    cursor_serial: Option<u32>,
+    displays: Option<Vec<DisplayInfo>>,
 }
 
 impl X11CursorSource {
@@ -621,24 +628,103 @@ impl X11CursorSource {
             .map_err(platform)?
             .reply()
             .map_err(platform)?;
-        Ok(Self { conn, screen })
+        let root = conn.setup().roots[screen].root;
+        conn.xfixes_select_cursor_input(root, xfixes::CursorNotifyMask::DISPLAY_CURSOR)
+            .map_err(platform)?
+            .check()
+            .map_err(platform)?;
+        conn.randr_select_input(
+            root,
+            randr::NotifyMask::SCREEN_CHANGE
+                | randr::NotifyMask::CRTC_CHANGE
+                | randr::NotifyMask::OUTPUT_CHANGE,
+        )
+        .map_err(platform)?
+        .check()
+        .map_err(platform)?;
+        Ok(Self {
+            conn,
+            screen,
+            image: None,
+            cursor_serial: None,
+            displays: None,
+        })
     }
 }
 
 impl CursorSource for X11CursorSource {
     fn poll(&mut self) -> Result<CursorState> {
-        let mut state = cursor_image(&self.conn)?;
-        state.display_id = enumerate(&self.conn, self.screen)?
-            .into_iter()
-            .find(|info| {
-                state.position_pixels.x >= info.position_pixels.x
-                    && state.position_pixels.y >= info.position_pixels.y
-                    && state.position_pixels.x < info.position_pixels.x + info.width as i32
-                    && state.position_pixels.y < info.position_pixels.y + info.height as i32
-            })
-            .map(|info| info.id);
+        let root = self.conn.setup().roots[self.screen].root;
+        let pointer = self
+            .conn
+            .query_pointer(root)
+            .map_err(platform)?
+            .reply()
+            .map_err(platform)?;
+        // The reply orders cursor changes that precede this position query.
+        while let Some(event) = self.conn.poll_for_event().map_err(platform)? {
+            match event {
+                Event::XfixesCursorNotify(event) => self.cursor_serial = Some(event.cursor_serial),
+                Event::RandrNotify(_) | Event::RandrScreenChangeNotify(_) => self.displays = None,
+                _ => {}
+            }
+        }
+        if self
+            .image
+            .as_ref()
+            .is_none_or(|(serial, _)| Some(*serial) != self.cursor_serial)
+        {
+            let image = self
+                .conn
+                .xfixes_get_cursor_image()
+                .map_err(platform)?
+                .reply()
+                .map_err(platform)?;
+            let serial = image.cursor_serial;
+            self.image = Some((serial, decode_cursor_image(image)?));
+            self.cursor_serial = Some(serial);
+        }
+        if self.displays.is_none() {
+            self.displays = Some(enumerate(&self.conn, self.screen)?);
+        }
+        let mut state = self
+            .image
+            .as_ref()
+            .expect("cursor image was read")
+            .1
+            .clone();
+        state.position_pixels = Point {
+            x: i32::from(pointer.root_x),
+            y: i32::from(pointer.root_y),
+        };
+        state.position_points = LogicalPoint {
+            x: f64::from(pointer.root_x),
+            y: f64::from(pointer.root_y),
+        };
+        state.display_id = self
+            .displays
+            .iter()
+            .flatten()
+            .find(|info| pointer.same_screen && info.contains_pixel(state.position_pixels))
+            .map(|info| info.id.clone());
         Ok(state)
     }
+}
+
+pub(super) fn shared_cursor() -> CursorReader {
+    CursorReader::polling(|| {
+        let mut source = None;
+        move || {
+            if source.is_none() {
+                source = Some(X11CursorSource::new()?);
+            }
+            let result = source.as_mut().expect("connected cursor source").poll();
+            if result.is_err() {
+                source = None;
+            }
+            result.map(Some)
+        }
+    })
 }
 
 #[cfg(test)]
