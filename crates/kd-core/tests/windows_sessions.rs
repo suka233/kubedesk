@@ -36,7 +36,7 @@ struct TestWindows {
     reads: Cell<usize>,
     accessed: Arc<Mutex<Vec<u32>>>,
     annotation: HashMap<u64, Arc<InkLog>>,
-    fail_next_rdp_rate: RefCell<Option<Arc<AtomicBool>>>,
+    rdp_encoder_failed: RefCell<Option<Arc<AtomicBool>>>,
 }
 
 struct InkLog {
@@ -77,9 +77,13 @@ impl WindowsSessionProvider for TestWindows {
         let width = if candidate.id == 2 { 320 } else { 384 };
         resources.capturer = Box::new(PatternCapturer::new(width, 180).unwrap());
         if candidate.kind() == WindowsSessionKind::Rdp
-            && let Some(failed) = self.fail_next_rdp_rate.borrow_mut().take()
+            && let Some(failed) = self.rdp_encoder_failed.borrow().as_ref()
         {
-            resources.encoders = Box::new(FailingRateFactory(resources.encoders, failed));
+            if failed.load(Ordering::Relaxed) {
+                return Err(kd_session::Error::Unavailable);
+            }
+            resources.encoders =
+                Box::new(FailingEncoderFactory(resources.encoders, failed.clone()));
         }
         Ok(WindowsDesktop {
             local_input: None,
@@ -100,9 +104,9 @@ impl WindowsSessionProvider for TestWindows {
     }
 }
 
-struct FailingRateFactory(Box<dyn EncoderFactory>, Arc<AtomicBool>);
+struct FailingEncoderFactory(Box<dyn EncoderFactory>, Arc<AtomicBool>);
 
-impl EncoderFactory for FailingRateFactory {
+impl EncoderFactory for FailingEncoderFactory {
     fn available(&self) -> &[CodecKind] {
         self.0.available()
     }
@@ -112,6 +116,12 @@ impl EncoderFactory for FailingRateFactory {
         kind: CodecKind,
         config: EncoderConfig,
     ) -> kd_codec::Result<Box<dyn VideoEncoder>> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(kd_codec::Error::Codec {
+                operation: "create encoder",
+                message: "desktop temporarily unavailable".into(),
+            });
+        }
         Ok(Box::new(FailingRate(
             self.0.create(kind, config)?,
             self.1.clone(),
@@ -198,7 +208,7 @@ fn windows(candidates: Vec<WindowsSessionCandidate>) -> Rc<TestWindows> {
         reads: Cell::default(),
         accessed: Arc::default(),
         annotation,
-        fail_next_rdp_rate: RefCell::default(),
+        rdp_encoder_failed: RefCell::default(),
     })
 }
 
@@ -255,7 +265,7 @@ async fn phase(
         changes.wait_for(|state| state.status.phase() == expected),
     )
     .await
-    .unwrap()
+    .unwrap_or_else(|_| panic!("timed out waiting for Windows session phase {expected:?}"))
     .unwrap()
     .clone()
 }
@@ -345,8 +355,8 @@ async fn connections_choose_independently_switch_and_follow_their_selected_login
             let console = candidate(2, WindowsSessionKind::Console, "EXAMPLE\\console");
             let rdp = candidate(7, WindowsSessionKind::Rdp, "EXAMPLE\\remote");
             let windows = windows(vec![console.clone(), rdp.clone()]);
-            let fail_rate = Arc::new(AtomicBool::new(false));
-            *windows.fail_next_rdp_rate.borrow_mut() = Some(fail_rate.clone());
+            let encoder_failed = Arc::new(AtomicBool::new(false));
+            *windows.rdp_encoder_failed.borrow_mut() = Some(encoder_failed.clone());
             let mut host = device
                 .host(HostConfig {
                     approval: Approval::Mode(ApprovalMode::AlwaysConfirm),
@@ -390,7 +400,8 @@ async fn connections_choose_independently_switch_and_follow_their_selected_login
             check_user(&first, &directory, &windows, &[2]).await;
             check_user(&second, &directory, &windows, &[2, 7]).await;
 
-            fail_rate.store(true, Ordering::Relaxed);
+            // Keep encoder rebuilds and desktop reattachment failing until the login disconnects.
+            encoder_failed.store(true, Ordering::Relaxed);
             second
                 .request_quality(QualityRequest {
                     preset: QualityPreset::Low.into(),
@@ -402,15 +413,24 @@ async fn connections_choose_independently_switch_and_follow_their_selected_login
             let interrupted = phase(&mut second_state, WindowsSessionPhase::Unavailable).await;
             assert_eq!(interrupted.current(), Some(&rdp));
 
-            windows.candidates.borrow_mut()[1].connection =
-                WindowsSessionConnection::Disconnected as i32;
+            let mut disconnected = rdp.clone();
+            disconnected.connection = WindowsSessionConnection::Disconnected as i32;
+            windows.candidates.borrow_mut()[1] = disconnected.clone();
             let paused = phase(&mut second_state, WindowsSessionPhase::Disconnected).await;
             assert_eq!(paused.current().unwrap().key, rdp.key);
             assert_eq!(paused.current().unwrap().kind(), WindowsSessionKind::Rdp);
+            tokio::time::timeout(
+                WAIT,
+                first_state.wait_for(|state| state.candidates().contains(&disconnected)),
+            )
+            .await
+            .expect("console connection receives the disconnected RDP login")
+            .unwrap();
             assert_eq!(
                 first.select_windows_session(&rdp).await.unwrap(),
                 WindowsSessionSelection::Disconnected
             );
+            assert_eq!(*windows.confirmations.borrow(), [2, 7]);
             assert!(
                 second
                     .send_input(InputEvent::Text("paused".into()))
@@ -424,7 +444,8 @@ async fn connections_choose_independently_switch_and_follow_their_selected_login
                     .await
                     .is_err()
             );
-            assert_eq!(Arc::strong_count(&fail_rate), 1);
+            windows.rdp_encoder_failed.borrow_mut().take();
+            assert_eq!(Arc::strong_count(&encoder_failed), 1);
             assert_eq!(frame(&mut first, 320).await, first_display);
 
             windows.candidates.borrow_mut()[1] = rdp.clone();
@@ -447,11 +468,18 @@ async fn connections_choose_independently_switch_and_follow_their_selected_login
 
             let mut reused = rdp.clone();
             reused.key += 100;
-            windows.candidates.borrow_mut()[1] = reused;
+            windows.candidates.borrow_mut()[1] = reused.clone();
             tokio::time::timeout(WAIT, async { while first.next_frame().await.is_some() {} })
                 .await
                 .unwrap();
             assert_eq!(first.close_reason(), Some("windows_session_ended"));
+            tokio::time::timeout(
+                WAIT,
+                second_state.wait_for(|state| state.candidates().contains(&reused)),
+            )
+            .await
+            .expect("console connection receives the replacement RDP login")
+            .unwrap();
             assert_eq!(
                 second.select_windows_session(&rdp).await.unwrap(),
                 WindowsSessionSelection::Stale
