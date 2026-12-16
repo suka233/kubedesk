@@ -131,21 +131,27 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
         final tip = permissionGuide.value;
         for (final FlutterView view in WidgetsBinding.instance.platformDispatcher.views) {
           final window = ws.windowByView(view.viewId);
-          final content = ws.auxWindows[view.viewId]?.builder ?? appViews.builderFor(view.viewId);
+          final aux = ws.auxWindows[view.viewId];
+          final content = aux?.builder ?? appViews.builderFor(view.viewId);
           if (window != null) {
             views.add(
               View(
                 key: ValueKey('view-${view.viewId}'),
                 view: view,
-                child: KdApp(
-                  home: WindowScope(
-                    controls: window.controls,
-                    child: _TabbedWindow(
-                      workspace: ws,
-                      window: window,
-                      tabBuilder: _tabContent,
-                      bannerBuilder: widget.bannerBuilder,
-                      launchArguments: window.isMain ? widget.launchArguments : null,
+                // A window that is not on screen keeps its state but runs no animation.
+                child: ListenableBuilder(
+                  listenable: window,
+                  builder: (context, home) => TickerMode(enabled: window.visible, child: home!),
+                  child: KdApp(
+                    home: WindowScope(
+                      controls: window.controls,
+                      child: _TabbedWindow(
+                        workspace: ws,
+                        window: window,
+                        tabBuilder: _tabContent,
+                        bannerBuilder: widget.bannerBuilder,
+                        launchArguments: window.isMain ? widget.launchArguments : null,
+                      ),
                     ),
                   ),
                 ),
@@ -161,11 +167,19 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
               ),
             );
           } else if (content != null) {
+            final app = KdApp(home: Builder(builder: content));
             views.add(
               View(
                 key: ValueKey('view-${view.viewId}'),
                 view: view,
-                child: KdApp(home: Builder(builder: content)),
+                child: aux == null
+                    ? app
+                    : ValueListenableBuilder(
+                        valueListenable: aux.visible,
+                        builder: (context, visible, home) =>
+                            TickerMode(enabled: visible, child: home!),
+                        child: app,
+                      ),
               ),
             );
           }

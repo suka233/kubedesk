@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -120,7 +121,57 @@ class KdSectionHeader extends StatelessWidget {
   }
 }
 
+/// The beat that every pulsing [KdStatusDot] follows, one clock for all of them.
+///
+/// A pulse that follows the display refresh asks for a new frame at every
+/// refresh, and every frame redraws every window of the application, so a
+/// little dot would keep the whole interface busy. This clock moves in
+/// [sweep] steps from clear to faded, which is as smooth as a dot of nine
+/// pixels can show, and the dots that listen to it share one frame per step.
+/// The timer runs only while a dot listens, and a dot listens only while its
+/// window is on screen.
+class _PulseClock extends ChangeNotifier {
+  _PulseClock._();
+
+  static final _PulseClock instance = _PulseClock._();
+
+  /// Steps from clear to faded; a sweep takes 1100 ms.
+  static const int sweep = 16;
+  static const Duration _interval = Duration(microseconds: 68750);
+
+  Timer? _timer;
+  int _step = 0;
+
+  /// 0 (clear) to 1 (faded) and back, once in two sweeps.
+  double get value => (_step < sweep ? _step : 2 * sweep - _step) / sweep;
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    _timer ??= Timer.periodic(_interval, (_) {
+      _step = (_step + 1) % (2 * sweep);
+      notifyListeners();
+    });
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      _timer?.cancel();
+      _timer = null;
+      _step = 0;
+    }
+  }
+}
+
 /// A coloured dot, optionally pulsing (for "connecting" states).
+///
+/// The pulse stands still while the tickers of its part of the tree are off
+/// (the window is not on screen, the tab is not the shown one) and when the
+/// system asks for fewer animations. It is only repainted, in a layer of its
+/// own: a step builds and lays out nothing, and repaints nothing around the
+/// dot, however big the screen it sits on.
 class KdStatusDot extends StatefulWidget {
   const KdStatusDot({super.key, required this.tone, this.pulse = false, this.size = 8});
 
@@ -132,50 +183,89 @@ class KdStatusDot extends StatefulWidget {
   State<KdStatusDot> createState() => _KdStatusDotState();
 }
 
-class _KdStatusDotState extends State<KdStatusDot> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  );
+class _KdStatusDotState extends State<KdStatusDot> {
+  ValueListenable<TickerModeData>? _shown;
+  final ValueNotifier<double> _phase = ValueNotifier(0);
+  bool _calm = false;
+  bool _beating = false;
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.pulse) unawaited(_c.repeat(reverse: true));
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final shown = TickerMode.getValuesNotifier(context);
+    if (!identical(shown, _shown)) {
+      _shown?.removeListener(_sync);
+      _shown = shown..addListener(_sync);
+    }
+    _calm = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _sync();
   }
 
   @override
   void didUpdateWidget(KdStatusDot old) {
     super.didUpdateWidget(old);
-    if (widget.pulse && !_c.isAnimating) {
-      unawaited(_c.repeat(reverse: true));
-    } else if (!widget.pulse && _c.isAnimating) {
-      _c.stop();
-      _c.value = 0;
+    _sync();
+  }
+
+  /// Follows the beat while the dot pulses, is on screen and may move.
+  void _sync() {
+    final beat = widget.pulse && !_calm && _shown!.value.enabled;
+    if (beat == _beating) return;
+    _beating = beat;
+    final clock = _PulseClock.instance;
+    if (beat) {
+      _phase.value = clock.value;
+      clock.addListener(_onBeat);
+    } else {
+      clock.removeListener(_onBeat);
     }
   }
 
+  void _onBeat() => _phase.value = _PulseClock.instance.value;
+
   @override
   void dispose() {
-    _c.dispose();
+    _shown?.removeListener(_sync);
+    if (_beating) _PulseClock.instance.removeListener(_onBeat);
+    _phase.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final color = widget.tone.foreground(context.kd);
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (_, _) => Container(
+    if (!widget.pulse || _calm) {
+      return Container(
         width: widget.size,
         height: widget.size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: color.withValues(alpha: 1 - 0.55 * _c.value),
-        ),
+        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+      );
+    }
+    return RepaintBoundary(
+      child: SizedBox.square(
+        dimension: widget.size,
+        child: CustomPaint(painter: _DotPainter(color, _phase)),
       ),
     );
   }
+}
+
+/// Draws the dot, fading with the phase of its pulse (0 clear, 1 faded).
+class _DotPainter extends CustomPainter {
+  _DotPainter(this.color, this.phase) : super(repaint: phase);
+
+  final Color color;
+  final ValueListenable<double> phase;
+
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawCircle(
+    size.center(Offset.zero),
+    size.shortestSide / 2,
+    Paint()..color = color.withValues(alpha: 1 - 0.55 * phase.value),
+  );
+
+  @override
+  bool shouldRepaint(_DotPainter old) => old.color != color || old.phase != phase;
 }
 
 /// Rounded label with a status dot.

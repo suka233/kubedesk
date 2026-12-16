@@ -7,6 +7,9 @@ import 'brand_mark_pixels.dart';
 /// It is the same picture as the launcher icon, so it keeps its own colours in
 /// the light and the dark theme. The plate fades from the top colour to the
 /// bottom colour of the icon.
+///
+/// It is drawn in a layer of its own: the picture is a few hundred bricks and
+/// never changes, so a repaint of the page around it keeps the layer.
 class BrandMark extends StatelessWidget {
   const BrandMark({super.key, this.size = 48});
 
@@ -15,9 +18,11 @@ class BrandMark extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ExcludeSemantics(
-      child: SizedBox.square(
-        dimension: size,
-        child: CustomPaint(painter: _BrandMarkPainter(MediaQuery.devicePixelRatioOf(context))),
+      child: RepaintBoundary(
+        child: SizedBox.square(
+          dimension: size,
+          child: CustomPaint(painter: _BrandMarkPainter(MediaQuery.devicePixelRatioOf(context))),
+        ),
       ),
     );
   }

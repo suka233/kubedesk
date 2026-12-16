@@ -29,11 +29,15 @@ constexpr UINT kKeepWindowOrder =
 constexpr LONG_PTR kWindowShowState = WS_MINIMIZE | WS_MAXIMIZE;
 constexpr UINT_PTR kRemoteGeometryTimer = 0x52;
 constexpr UINT kGeometryIntervalMs = 16;
-constexpr UINT_PTR kRemoteVisibilityTimer = 0x53;
+constexpr UINT_PTR kVisibilityTimer = 0x53;
 constexpr UINT kVisibilityIntervalMs = 100;
 
 bool IsRemoteApp(WindowKind kind) {
   return kind == WindowKind::kRemoteApp || kind == WindowKind::kRemoteAppPopup;
+}
+
+bool TracksOcclusion(WindowKind kind) {
+  return kind == WindowKind::kRemoteApp || kind == WindowKind::kAux;
 }
 
 bool HasWindowSurface(HWND hwnd) {
@@ -763,6 +767,9 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
   Entry* entry = FindByHwnd(hwnd);
   if (!entry) return false;
   const bool remote = IsRemoteApp(entry->kind);
+  // The first auxiliary visibility timer tick follows the createWindow reply.
+  const bool visibility_ready =
+      entry->kind != WindowKind::kAux || entry->visible.has_value();
   switch (message) {
     case WM_CLOSE:
       // Dart decides (it may ask first) and then calls closeWindow or quit.
@@ -783,12 +790,12 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
             {Value("focused"), Value(focused)},
             {Value("remoteApp"), Value(remote)}});
       // The remote visibility timer checks occlusion outside activation dispatch.
-      if (!remote) SendVisibility(*entry);
+      if (!remote && visibility_ready) SendVisibility(*entry);
       return false;  // the base class moves keyboard focus to the view
     }
     case WM_WINDOWPOSCHANGED:
     case WM_DISPLAYCHANGE:
-      if (!remote) SendVisibility(*entry);
+      if (!remote && visibility_ready) SendVisibility(*entry);
       if (entry->fullscreen && !entry->positioning_fullscreen &&
           !IsIconic(hwnd)) {
         SetFullscreenBounds(*entry,
@@ -800,7 +807,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
         SendRemoteState(*entry);
         ApplyRemoteCorners(*entry);
       }
-      SendVisibility(*entry);
+      if (visibility_ready) SendVisibility(*entry);
       [[fallthrough]];
     case WM_MOVE:
     case WM_DPICHANGED:
@@ -810,7 +817,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       if (remote) SendRemoteGeometry(*entry);
       return false;
     case WM_TIMER:
-      if (entry->kind == WindowKind::kRemoteApp && wparam == kRemoteVisibilityTimer) {
+      if (wparam == kVisibilityTimer && TracksOcclusion(entry->kind)) {
         SendVisibility(*entry);
         *result = 0;
         return true;
@@ -843,7 +850,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       return true;
     }
     case WM_DESTROY:
-      if (entry->kind == WindowKind::kRemoteApp) KillTimer(hwnd, kRemoteVisibilityTimer);
+      if (TracksOcclusion(entry->kind)) KillTimer(hwnd, kVisibilityTimer);
       if (app_files_) app_files_->Remove(entry->view_id);
       SetImeSuppression(*entry, std::nullopt);
       if (entry->kind == WindowKind::kRemoteApp || entry->shell_grouped) ClearRemoteWindowGroup(hwnd);
@@ -866,10 +873,12 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
 }
 
 void WindowManager::SendVisibility(Entry& entry) {
-  const bool remote = entry.kind == WindowKind::kRemoteApp;
-  if (!remote && entry.kind != WindowKind::kMain && entry.kind != WindowKind::kSession) return;
-  bool visible = remote ? WindowHasVisiblePixels(entry.hwnd) : HasWindowSurface(entry.hwnd);
-  if (remote && !visible && HasWindowSurface(entry.hwnd)) {
+  const bool tracks_occlusion = TracksOcclusion(entry.kind);
+  if (!tracks_occlusion && entry.kind != WindowKind::kMain &&
+      entry.kind != WindowKind::kSession) return;
+  bool visible = tracks_occlusion ? WindowHasVisiblePixels(entry.hwnd)
+                                  : HasWindowSurface(entry.hwnd);
+  if (entry.kind == WindowKind::kRemoteApp && !visible && HasWindowSurface(entry.hwnd)) {
     for (const auto& item : entries_) {
       const auto& popup = item.second;
       if (popup.kind == WindowKind::kRemoteAppPopup &&
@@ -1320,6 +1329,9 @@ void WindowManager::CreateWindowFromArgs(const Map& args,
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
   }
   result->Success(Value(Map{{Value("viewId"), Value(id)}}));
+  if (kind == WindowKind::kAux) {
+    SetTimer(hwnd, kVisibilityTimer, kVisibilityIntervalMs, nullptr);
+  }
 }
 
 void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
@@ -1387,7 +1399,7 @@ void WindowManager::CreateRemoteWindow(const Map& args, WindowKind kind,
   SendRemoteGeometry(created);
   if (!popup) {
     SendVisibility(created);
-    SetTimer(hwnd, kRemoteVisibilityTimer, kVisibilityIntervalMs, nullptr);
+    SetTimer(hwnd, kVisibilityTimer, kVisibilityIntervalMs, nullptr);
   }
 }
 
