@@ -29,6 +29,7 @@ use kd_session::{
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
+use support::encode_failure::EncodeFailures;
 use support::{Action, HostUi, ViewerUi, pair, policy, resources, wait_for};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -75,6 +76,7 @@ struct Desktop {
     failure: Option<Status>,
     fail_move: bool,
     fail_capture: bool,
+    encode_failures: Option<EncodeFailures>,
     start_gate: Option<FirstFrameGate>,
     restore_gate: Option<CaptureGate>,
     capture_gate: Option<CaptureGate>,
@@ -552,6 +554,9 @@ async fn connect_match(
     let mut links = pair(MemoryOptions::default()).await;
     let mut resources = resources(actions, 320, 180);
     resources.capturer = Box::new(Displays::new(state.clone()));
+    if let Some(faults) = &state.lock().unwrap().encode_failures {
+        resources.encoders = faults.wrap(resources.encoders);
+    }
     let mut host = host_hello(&*resources.encoders);
     host.platform = Platform::Macos as i32;
     advertise_multi_display(&mut host);
@@ -1201,6 +1206,44 @@ async fn only_one_takeover_can_wait_for_release_and_control_is_rechecked() {
         lab.assert_released();
     })
     .await;
+}
+
+#[tokio::test]
+async fn matched_display_recovers_then_restores_after_persistent_encode_failure() {
+    let faults = EncodeFailures::default();
+    let state = State::default();
+    state.lock().unwrap().encode_failures = Some(faults.clone());
+    let (host, _, viewer, handle) = connect(state, "one", (true, true), true).await;
+    let mut changes = handle.match_window_changes();
+    let exercise = async {
+        let previous = subscribe(&handle).await;
+        let matched = handle.start_match_window(SIZE).await.unwrap();
+        let mut frames = handle.frames_for_display(matched.id);
+        let before = frames.recv().await.unwrap().pixels.pts;
+        let size = (matched.width, matched.height);
+        faults.timeout_next(size);
+        assert!(faults.recovered_keyframe(&mut frames).await > before);
+        assert_eq!(faults.counts(), (1, 1));
+        assert_eq!(changes.borrow().display, Some(matched));
+
+        faults.fail_every_frame(size);
+        changes
+            .wait_for(|state| {
+                state.display.is_none() && state.failure == Some(Status::CreationFailed)
+            })
+            .await
+            .unwrap();
+        assert_eq!(faults.counts(), (4, 3));
+        assert!(handle.subscribed_displays().contains(&previous[1]));
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
 }
 
 #[tokio::test]

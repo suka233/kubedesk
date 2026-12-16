@@ -2659,17 +2659,24 @@ impl ViewerSession {
 
     fn display_failed(&mut self, failure: wire::DisplayStreamFailure) {
         let display_id = failure.display_id;
-        if display_id == 1 << 40
-            || self
-                .displays
-                .borrow()
-                .as_ref()
-                .is_some_and(|list| list.displays.iter().any(|display| display.id == display_id))
-        {
+        let kind = self.displays.borrow().as_ref().and_then(|list| {
+            list.displays
+                .iter()
+                .find(|display| display.id == display_id)
+                .map(wire::Display::kind)
+        });
+        if display_id == 1 << 40 || kind.is_some() {
             self.failed_displays.insert(display_id);
         }
-        self.display_frames
-            .send_if_modified(|frames| frames.remove(&display_id).is_some());
+        // App windows keep their last picture until a replacement arrives or the stream leaves
+        // the subscription. A stage frame also owns the crops for its particular layout.
+        if !matches!(
+            kind,
+            Some(wire::DisplayKind::AppView | wire::DisplayKind::AppViewWindow)
+        ) {
+            self.display_frames
+                .send_if_modified(|frames| frames.remove(&display_id).is_some());
+        }
         let _ = self
             .session
             .events

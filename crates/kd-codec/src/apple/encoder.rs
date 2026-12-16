@@ -421,22 +421,13 @@ impl Encoder {
             self.replace_session(replacement);
             self.compress(image, relative, true, native)
         });
-        match result {
-            Err(error) if !matches!(error, Error::UnsupportedNativeFrame) => {
-                self.invalidate_session();
-                #[cfg(target_os = "macos")]
-                {
-                    // A frame error ends the host's display stream, so drop this
-                    // frame and let the next input start a fresh session.
-                    tracing::warn!(codec = ?self.output.kind, %error,
-                        "VideoToolbox encoder recovery failed, dropping frame");
-                    Ok(None)
-                }
-                #[cfg(target_os = "ios")]
-                Err(error)
-            }
-            result => result,
+        if let Err(error) = &result
+            && !matches!(error, Error::UnsupportedNativeFrame)
+        {
+            self.invalidate_session();
         }
+        // Surface a failed replacement so the session can bound subsequent retries.
+        result
     }
 
     fn compress(

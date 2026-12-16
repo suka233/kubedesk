@@ -1492,6 +1492,7 @@ class _RemoteVideoViewState extends State<RemoteVideoView> with TickerProviderSt
             session: widget.session,
             displayId: displayTexture,
             showFailure: own != null,
+            keepLastFrameOnFailure: widget.remoteApp,
             fallbackTextureId: own == null ? texture : null,
           ),
         )

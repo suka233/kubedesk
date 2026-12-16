@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod encode_failure;
+
 use std::{
     sync::{
         Arc, Mutex,

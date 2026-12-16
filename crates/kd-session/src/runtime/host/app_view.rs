@@ -693,6 +693,15 @@ impl HostSession {
             .find(|app| self.displays.id(&app.snapshot.id) == Some(id))
     }
 
+    pub(super) fn app_view_for_encode_failure(&self, display_id: u64) -> Option<(u64, bool)> {
+        let app = self.app_view_for_display(display_id)?;
+        if app.owner != self.collaboration().peer().id() {
+            return None;
+        }
+        let active = self.app_views.get(&app.id)?;
+        Some((active.id, active.lease.restoring()))
+    }
+
     pub(super) fn app_view_stream(&self, id: u64) -> kd_capture::Result<Rc<AppViewStream>> {
         if self.displays.is_app_view_window(id) {
             return self.window_stream(id);

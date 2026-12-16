@@ -801,6 +801,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
                         pixelRatio: _ratio,
                         cornerPx: _window.maximized ? 0 : appWindowCornerPx(info),
                         stretch: stretch,
+                        showFailure: !_first.shown,
                       ),
               );
               return Stack(
@@ -1119,6 +1120,7 @@ class _AppPopupViewState extends State<AppPopupView> {
                 region: region,
                 pixelRatio: _ratio,
                 cornerPx: radius,
+                showFailure: false,
               ),
       ),
     );
