@@ -34,6 +34,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     var cornerRadiusPx: CGFloat = 0
     var geometryTimer: Timer?
     var lastGeometry: Geometry?
+    var visibilityReady: Bool
     var reportedVisibility: Bool?
     var state = RemoteState.normal
     var pendingState: RemoteState?
@@ -44,6 +45,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
       self.window = window
       self.controller = controller
       self.kind = kind
+      self.visibilityReady = kind != .aux
     }
 
     var allowsRemotePlacement: Bool {
@@ -454,7 +456,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     let id = controller.viewIdentifier
-    entries[id] = Entry(window: window, controller: controller, kind: kind)
+    let entry = Entry(window: window, controller: controller, kind: kind)
+    entries[id] = entry
     if activate {
       window.makeKeyAndOrderFront(nil)
       NSApp.activate(ignoringOtherApps: true)
@@ -463,6 +466,14 @@ final class WindowManager: NSObject, NSWindowDelegate {
       window.orderFrontRegardless()
     }
     result(["viewId": id])
+    if kind == .aux {
+      // Give Dart the view ID before reporting the window's initial visibility.
+      DispatchQueue.main.async { [weak self, weak entry] in
+        guard let self, let entry else { return }
+        entry.visibilityReady = true
+        self.sendVisibility(entry.window)
+      }
+    }
   }
 
   private struct RemoteSpec {
@@ -950,13 +961,14 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   private func sendVisibility(_ window: NSWindow) {
     let root = window.parent ?? window
-    guard let (id, entry) = entry(for: root), !entry.closing,
-      entry.kind == .remoteApp || entry.kind.hasTabChrome else {
+    guard let (id, entry) = entry(for: root), !entry.closing, entry.visibilityReady,
+      entry.kind == .remoteApp || entry.kind == .aux || entry.kind.hasTabChrome else {
       return
     }
+    let children = entry.kind == .remoteApp ? (root.childWindows ?? []) : []
     let visible = !root.isMiniaturized && (entry.kind.hasTabChrome
       ? root.isVisible && !NSApp.isHidden
-      : ([root] + (root.childWindows ?? [])).contains {
+      : ([root] + children).contains {
         $0.isVisible && $0.occlusionState.contains(.visible)
       })
     guard entry.reportedVisibility != visible else { return }
