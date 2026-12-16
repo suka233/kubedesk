@@ -137,6 +137,10 @@ class WindowState extends ChangeNotifier {
   final List<TabState> tabs = [];
   String? activeTabId;
   bool _visible = true;
+
+  /// Whether the window is on screen: not minimized, not hidden in the tray.
+  /// What a window nobody sees would draw is not worth the frames.
+  bool get visible => _visible;
   Set<TabState> _mainTabs = {};
 
   /// Whether the window has keyboard focus.
@@ -281,6 +285,9 @@ class AuxWindowState {
   final String title;
   final WidgetBuilder builder;
   final VoidCallback? onClosed;
+
+  /// Whether the window is on screen, as far as the native layer tells.
+  final ValueNotifier<bool> visible = ValueNotifier(true);
 }
 
 /// Identifier of the home tab.
@@ -1263,6 +1270,7 @@ class Workspace extends ChangeNotifier {
         windowByView(viewId)?.fullscreen.value = value;
       case WindowVisibilityChanged(:final viewId, :final visible):
         windowByView(viewId)?._setVisible(visible);
+        auxWindows[viewId]?.visible.value = visible;
       case WindowFocusChanged() || WindowCloseRequested() || WindowClosed():
       case WindowGeometryChanged() || WindowDragEnded() || WindowStateChanged():
         break;

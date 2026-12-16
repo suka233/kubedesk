@@ -1,4 +1,7 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_ui/kd_ui.dart';
@@ -132,6 +135,130 @@ void main() {
     await tester.pumpWidget(build(false));
     await tester.pumpAndSettle();
   });
+
+  group('a pulsing KdStatusDot', () {
+    // One theme for the whole test: a new one would animate in.
+    final theme = KdTheme.light();
+    Widget host(Widget child) => _host(child, theme: theme);
+
+    /// How many frames [tester] draws in [span], one display refresh (60 Hz) at a time.
+    Future<int> framesIn(WidgetTester tester, Duration span) async {
+      // What the last change asked for is drawn first.
+      await tester.pump();
+      var frames = 0;
+      tester.binding.addPersistentFrameCallback((_) => frames++);
+      for (var spent = 0; spent < span.inMicroseconds; spent += 16667) {
+        await tester.pump(const Duration(microseconds: 16667));
+      }
+      return frames;
+    }
+
+    testWidgets('moves in a few steps a second, not at every refresh', (tester) async {
+      await tester.pumpWidget(host(const KdStatusDot(tone: KdTone.warning, pulse: true)));
+      final frames = await framesIn(tester, const Duration(seconds: 2));
+      expect(frames, inInclusiveRange(25, 35));
+    });
+
+    testWidgets('fades from clear to faded and back, like the pulse always did', (tester) async {
+      await tester.pumpWidget(host(const KdStatusDot(tone: KdTone.warning, pulse: true, size: 40)));
+      Future<double> alpha() async => (await tester.runAsync(() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find
+              .descendant(of: find.byType(KdStatusDot), matching: find.byType(RepaintBoundary))
+              .first,
+        );
+        final image = await boundary.toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        return data!.buffer.asUint8List(
+              (image.height ~/ 2 * image.width + image.width ~/ 2) * 4,
+            )[3] /
+            255;
+      }))!;
+
+      // A sweep is 16 steps over 1100 ms; the dot starts clear.
+      expect(await alpha(), closeTo(1, 0.01));
+      for (var step = 1; step <= 32; step++) {
+        await tester.pump(const Duration(microseconds: 68750));
+        final fade = (step <= 16 ? step : 32 - step) / 16;
+        expect(await alpha(), closeTo(1 - 0.55 * fade, 0.01), reason: 'step $step');
+      }
+    });
+
+    testWidgets('builds and lays out nothing around it while it pulses', (tester) async {
+      var builds = 0;
+      var surroundingPaints = 0;
+      await tester.pumpWidget(
+        host(
+          LayoutBuilder(
+            builder: (context, _) {
+              builds++;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CustomPaint(
+                    size: const Size(40, 40),
+                    painter: _CountingPainter(() => surroundingPaints++),
+                  ),
+                  const KdStatusDot(tone: KdTone.warning, pulse: true),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+      final built = builds;
+      final painted = surroundingPaints;
+      await framesIn(tester, const Duration(seconds: 2));
+      expect(builds, built);
+      expect(surroundingPaints, painted);
+    });
+
+    testWidgets('asks for no frame while the tickers of its part of the tree are off', (
+      tester,
+    ) async {
+      Widget build(bool on) => host(
+        TickerMode(
+          enabled: on,
+          child: const KdStatusDot(tone: KdTone.warning, pulse: true),
+        ),
+      );
+      await tester.pumpWidget(build(false));
+      expect(await framesIn(tester, const Duration(seconds: 3)), 0);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      await tester.pumpWidget(build(true));
+      expect(await framesIn(tester, const Duration(seconds: 1)), greaterThan(10));
+
+      await tester.pumpWidget(build(false));
+      await tester.pump();
+      expect(await framesIn(tester, const Duration(seconds: 1)), 0);
+    });
+
+    testWidgets('stands still when the system asks for fewer animations', (tester) async {
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: host(const KdStatusDot(tone: KdTone.warning, pulse: true)),
+        ),
+      );
+      expect(await framesIn(tester, const Duration(seconds: 2)), 0);
+    });
+
+    testWidgets('many pulsing dots share their steps', (tester) async {
+      await tester.pumpWidget(
+        host(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < 5; i++) const KdStatusDot(tone: KdTone.warning, pulse: true),
+            ],
+          ),
+        ),
+      );
+      final frames = await framesIn(tester, const Duration(seconds: 2));
+      expect(frames, inInclusiveRange(25, 35));
+    });
+  });
   testWidgets('KdCountBadge shows the count and caps it at nine', (tester) async {
     await tester.pumpWidget(
       _host(
@@ -155,4 +282,16 @@ void main() {
     expect(find.byType(KdCountBadge), findsOneWidget);
     expect(find.text('2'), findsOneWidget);
   });
+}
+
+class _CountingPainter extends CustomPainter {
+  _CountingPainter(this.onPaint);
+
+  final VoidCallback onPaint;
+
+  @override
+  void paint(Canvas canvas, Size size) => onPaint();
+
+  @override
+  bool shouldRepaint(_CountingPainter old) => false;
 }

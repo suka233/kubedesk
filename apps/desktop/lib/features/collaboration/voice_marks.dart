@@ -92,11 +92,14 @@ class SpeakingHalo extends StatefulWidget {
 }
 
 class _SpeakingHaloState extends State<SpeakingHalo> with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  );
+  late final AnimationController _controller;
   bool _calm = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
+  }
 
   @override
   void didChangeDependencies() {
@@ -121,17 +124,14 @@ class _SpeakingHaloState extends State<SpeakingHalo> with SingleTickerProviderSt
   Widget build(BuildContext context) => IgnorePointer(
     child: ExcludeSemantics(
       child: RepaintBoundary(
-        child: AnimatedBuilder(
-          animation: _controller,
-          builder: (context, _) => CustomPaint(
-            key: const ValueKey('speaking-halo'),
-            size: Size.square(widget.diameter),
-            painter: _HaloPainter(
-              color: widget.color,
-              diameter: widget.diameter,
-              reach: widget.reach,
-              phase: _calm ? null : Curves.easeInOut.transform(_controller.value),
-            ),
+        child: CustomPaint(
+          key: const ValueKey('speaking-halo'),
+          size: Size.square(widget.diameter),
+          painter: _HaloPainter(
+            color: widget.color,
+            diameter: widget.diameter,
+            reach: widget.reach,
+            breath: _calm ? null : _controller,
           ),
         ),
       ),
@@ -139,27 +139,29 @@ class _SpeakingHaloState extends State<SpeakingHalo> with SingleTickerProviderSt
   );
 }
 
+/// Repaints with the breath and nothing else: a step does not build or lay out
+/// anything, so the screen the halo sits on is not redrawn round it.
 class _HaloPainter extends CustomPainter {
-  const _HaloPainter({
+  _HaloPainter({
     required this.color,
     required this.diameter,
     required this.reach,
-    required this.phase,
-  });
+    required this.breath,
+  }) : super(repaint: breath);
 
   final Color color;
   final double diameter;
   final double reach;
 
   /// 0 to 1 through the breath; null for the still ring.
-  final double? phase;
+  final Animation<double>? breath;
 
   @override
   void paint(Canvas canvas, Size size) {
     final centre = size.center(Offset.zero);
     final radius = diameter / 2;
-    final phase = this.phase;
-    if (phase == null) {
+    final breath = this.breath;
+    if (breath == null) {
       canvas.drawCircle(
         centre,
         radius + 2,
@@ -170,6 +172,7 @@ class _HaloPainter extends CustomPainter {
       );
       return;
     }
+    final phase = Curves.easeInOut.transform(breath.value);
     canvas
       ..drawCircle(
         centre,
@@ -188,7 +191,7 @@ class _HaloPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_HaloPainter old) =>
-      old.color != color || old.diameter != diameter || old.reach != reach || old.phase != phase;
+      old.color != color || old.diameter != diameter || old.reach != reach || old.breath != breath;
 }
 
 /// The voice state of a participant as an icon for a row: bars that sway while
@@ -278,11 +281,14 @@ class VoiceWave extends StatefulWidget {
 }
 
 class _VoiceWaveState extends State<VoiceWave> with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  );
+  late final AnimationController _controller;
   bool _moving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+  }
 
   @override
   void didChangeDependencies() {
@@ -317,15 +323,14 @@ class _VoiceWaveState extends State<VoiceWave> with SingleTickerProviderStateMix
   Widget build(BuildContext context) {
     final color = widget.color ?? context.kd.success;
     return ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) => CustomPaint(
+      child: RepaintBoundary(
+        child: CustomPaint(
           key: const ValueKey('voice-wave'),
           size: Size(widget.size, widget.size),
           painter: _WavePainter(
             color: color,
             active: widget.active,
-            phase: _moving ? _controller.value : 0,
+            sway: _moving ? _controller : null,
           ),
         ),
       ),
@@ -333,15 +338,20 @@ class _VoiceWaveState extends State<VoiceWave> with SingleTickerProviderStateMix
   }
 }
 
+/// Repaints with the sway and nothing else, like [_HaloPainter].
 class _WavePainter extends CustomPainter {
-  const _WavePainter({required this.color, required this.active, required this.phase});
+  _WavePainter({required this.color, required this.active, required this.sway})
+    : super(repaint: sway);
 
   final Color color;
   final bool active;
-  final double phase;
+
+  /// 0 to 1 through the sway; null for the bars that stand still.
+  final Animation<double>? sway;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final phase = sway?.value ?? 0;
     final bar = size.width / 5;
     final paint = Paint()
       ..color = active ? color : color.withValues(alpha: 0.5)
@@ -365,5 +375,5 @@ class _WavePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_WavePainter old) =>
-      old.color != color || old.active != active || old.phase != phase;
+      old.color != color || old.active != active || old.sway != sway;
 }
