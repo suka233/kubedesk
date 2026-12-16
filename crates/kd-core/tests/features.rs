@@ -20,6 +20,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     task::LocalSet,
+    time::Instant,
 };
 use tower::ServiceExt;
 
@@ -467,6 +468,7 @@ fn server_inactivity_policy_is_enforced_and_intersects_live_host_preferences() {
                 .await
                 .unwrap();
             let activity = "start idle interval";
+            let activity_start = Instant::now();
             tokio::time::timeout(POLICY_WAIT, async {
                 remote.send_chat(activity).await.unwrap();
                 loop {
@@ -483,9 +485,12 @@ fn server_inactivity_policy_is_enforced_and_intersects_live_host_preferences() {
             let idle_limit = Duration::from_secs(effective * 60);
             let margin = Duration::from_secs(5);
             tokio::time::pause();
-            tokio::time::sleep(idle_limit - margin).await;
+            let latest_idle_deadline = Instant::now() + idle_limit;
+            tokio::time::sleep_until(activity_start + idle_limit - margin).await;
             assert_eq!(remote.close_reason(), None, "closed before {idle_limit:?}");
-            tokio::time::sleep(2 * margin).await;
+            // The QUIC driver runs on another runtime. Wake the idle timer
+            // in one jump and let the close exchange run on real time.
+            tokio::time::advance(latest_idle_deadline - Instant::now()).await;
             tokio::time::resume();
             tokio::time::timeout(margin, async {
                 let end = remote.wait_closed().await;
