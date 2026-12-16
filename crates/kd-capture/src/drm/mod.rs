@@ -7,7 +7,7 @@ mod pixels;
 use std::{
     fmt::Display,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -18,8 +18,8 @@ use std::{
 use bytes::Bytes;
 
 use crate::{
-    CaptureError, CaptureOptions, Capturer, CpuFrame, CursorShape, CursorSource, CursorState,
-    DisplayInfo, FrameReceiver, FrameSender, LogicalPoint, PixelFormat, Point, Result,
+    CaptureError, CaptureOptions, Capturer, CpuFrame, CursorReader, CursorShape, CursorState,
+    DisplayInfo, FrameReceiver, FrameSender, PixelFormat, Point, Result,
     cursor::{blend_cursor, unpremultiply},
     worker::Worker,
 };
@@ -180,30 +180,24 @@ impl Reader {
     }
 }
 
-struct DrmCursor {
-    outputs: Arc<[Output]>,
-    reader: Reader,
-}
-
-impl CursorSource for DrmCursor {
-    fn poll(&mut self) -> Result<CursorState> {
+impl Reader {
+    fn desktop_cursor(&mut self, outputs: &[Output]) -> Result<Option<CursorState>> {
         let mut edge = None;
-        for output in self.outputs.iter() {
-            if let Some(cursor) = self.reader.cursor(output)? {
+        for output in outputs {
+            if let Some(cursor) = self.cursor(output)? {
                 if output.info.contains_pixel(cursor.position_pixels) {
-                    return Ok(cursor);
+                    return Ok(Some(cursor));
                 }
                 edge = Some(cursor);
             }
         }
-        Ok(edge.unwrap_or_else(|| CursorState {
-            shape: CursorShape::new(1, 1, Point::default(), Bytes::from_static(&[0; 4])),
-            position_pixels: Point::default(),
-            position_points: LogicalPoint::default(),
-            display_id: None,
-            visible: false,
-        }))
+        Ok(Some(edge.unwrap_or_else(CursorState::hidden)))
     }
+}
+
+struct SharedCursor {
+    outputs: Arc<Mutex<Vec<Weak<[Output]>>>>,
+    reader: CursorReader,
 }
 
 /// Linux DRM capture for an explicitly selected seat0 root helper.
@@ -228,11 +222,32 @@ impl DrmCapturer {
     }
 
     /// Reads hardware cursor planes independently of the main framebuffer.
-    pub fn cursor_source(&self) -> Box<dyn CursorSource> {
-        Box::new(DrmCursor {
-            outputs: self.outputs.clone(),
-            reader: Reader::default(),
-        })
+    pub fn cursor_source(&self) -> CursorReader {
+        static CURSOR: OnceLock<SharedCursor> = OnceLock::new();
+        let cursor = CURSOR.get_or_init(|| {
+            let outputs = Arc::new(Mutex::new(Vec::<Weak<[Output]>>::new()));
+            let available = outputs.clone();
+            let reader = CursorReader::polling(move || {
+                let mut reader = Reader::default();
+                move || {
+                    let outputs = available
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .rev()
+                        .find_map(Weak::upgrade);
+                    match outputs {
+                        Some(outputs) => reader.desktop_cursor(&outputs),
+                        None => Ok(None),
+                    }
+                }
+            });
+            SharedCursor { outputs, reader }
+        });
+        let mut outputs = cursor.outputs.lock().unwrap();
+        outputs.retain(|outputs| outputs.strong_count() != 0);
+        outputs.push(Arc::downgrade(&self.outputs));
+        cursor.reader.clone()
     }
 }
 

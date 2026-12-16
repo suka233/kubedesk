@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures::FutureExt;
-use kd_capture::{CaptureOptions, Capturer, CursorSource, FrameDemand};
+use kd_capture::{CaptureOptions, Capturer, CursorReader, FrameDemand};
 use kd_codec::EncoderConfig;
 use kd_input::{DisplayGeometry, InputInjector, MouseButton};
 use kd_proto::v1::{
@@ -86,7 +86,8 @@ pub type InputRebuilder =
 /// Platform dependencies. Construct and poll them on their required owner thread.
 pub struct HostResources {
     pub capturer: Box<dyn Capturer>,
-    pub cursor: Box<dyn CursorSource>,
+    /// Cached desktop cursor, shared by sessions on the same desktop.
+    pub cursor: CursorReader,
     pub input: Box<dyn InputInjector>,
     pub encoders: Box<dyn EncoderFactory>,
     /// Must build against every display in the supplied snapshot.
@@ -95,7 +96,7 @@ pub struct HostResources {
 
 pub(super) struct SessionResources {
     capturer: Box<dyn Capturer>,
-    cursor: Box<dyn CursorSource>,
+    cursor: CursorReader,
     input: Rc<RefCell<Box<dyn InputInjector>>>,
     encoders: Rc<dyn EncoderFactory>,
     rebuild_input: InputRebuilder,
@@ -2099,7 +2100,6 @@ impl HostSession {
             .as_ref()
             .is_some_and(super::features::Features::portable_elevation);
         let mut desktop_paused = false;
-        let mut cursor_unavailable = false;
         let mut retry_display = None;
         let mut migration = self.session.migration_status();
         let mut video_generation = migration
@@ -3148,20 +3148,9 @@ impl HostSession {
                     let caps = &self.session.ready().expect("authenticated constructor").negotiated;
                     let cursor_channel = caps.channels.contains(&wire::ChannelKind::Cursor);
                     if !cursor_channel && !collaboration::negotiated(caps) { continue; }
-                    let state = match self.resources.cursor.poll() {
-                        Ok(state) => state,
-                        Err(_) if !cursor_channel => continue,
-                        Err(_) if self.windows_sessions.is_some() => continue,
-                        Err(error) if portable => {
-                            if !cursor_unavailable {
-                                tracing::info!(%error, "portable cursor temporarily unavailable");
-                                cursor_unavailable = true;
-                            }
-                            continue;
-                        },
-                        Err(error) => return Err(error.into()),
+                    let Some(state) = self.resources.cursor.latest() else {
+                        continue;
                     };
-                    cursor_unavailable = false;
                     let position = state.display_id.as_deref().and_then(|id| {
                         let id = self.displays.id(id)?;
                         let display = self.displays.get(id)?;

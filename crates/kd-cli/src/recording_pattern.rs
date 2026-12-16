@@ -1,6 +1,10 @@
 //! Synthetic inputs for exercising a local session.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::Result;
 use kd_sdk::{
@@ -9,7 +13,7 @@ use kd_sdk::{
         ResourceFactory,
         internal::{
             kd_capture::{
-                self, CaptureFrame as Frame, CaptureOptions, Capturer, CursorShape, CursorSource,
+                self, CaptureFrame as Frame, CaptureOptions, Capturer, CursorReader, CursorShape,
                 CursorState, DisplayInfo, FrameReceiver, PixelFormat, Point,
             },
             kd_codec::{self, CodecKind, EncoderConfig, VideoEncoder},
@@ -29,14 +33,15 @@ mod macos;
 pub(crate) use macos::native;
 
 pub(crate) fn two_displays() -> ResourceFactory {
-    let position = Rc::new(Cell::new((1, Point::default())));
+    let position = Arc::new(Mutex::new((1, Point::default())));
     Rc::new(move || {
         let mut resources = two_display_pattern_resources()?;
         let displays = DisplayMap::new(resources.capturer.displays().map_err(SessionError::from)?)?;
-        resources.cursor = Box::new(PatternCursor {
+        let cursor = PatternCursor {
             displays,
             position: position.clone(),
-        });
+        };
+        resources.cursor = CursorReader::polling(move || move || Ok(Some(cursor.snapshot())));
         resources.input = Box::new(PatternInput(position.clone()));
         let position = position.clone();
         resources.rebuild_input = Box::new(move |_| Ok(Box::new(PatternInput(position.clone()))));
@@ -58,14 +63,14 @@ pub(crate) fn sized(width: u32, height: u32) -> Result<ResourceFactory> {
 
 struct PatternCursor {
     displays: DisplayMap,
-    position: Rc<Cell<(u64, Point)>>,
+    position: Arc<Mutex<(u64, Point)>>,
 }
 
-impl CursorSource for PatternCursor {
-    fn poll(&mut self) -> kd_capture::Result<CursorState> {
-        let (id, point) = self.position.get();
+impl PatternCursor {
+    fn snapshot(&self) -> CursorState {
+        let (id, point) = *self.position.lock().unwrap();
         let display = self.displays.get(id).expect("pattern display");
-        Ok(CursorState {
+        CursorState {
             shape: CursorShape::new(1, 1, Point::default(), vec![255; 4].into()),
             position_pixels: Point {
                 x: point.x + display.position_pixels.x,
@@ -74,21 +79,21 @@ impl CursorSource for PatternCursor {
             position_points: display.local_pixel_to_point(point),
             display_id: Some(display.id.clone()),
             visible: true,
-        })
+        }
     }
 }
 
-struct PatternInput(Rc<Cell<(u64, Point)>>);
+struct PatternInput(Arc<Mutex<(u64, Point)>>);
 
 impl InputInjector for PatternInput {
     fn mouse_move(&mut self, display: u64, x: f64, y: f64) -> input::Result<()> {
-        self.0.set((
+        *self.0.lock().unwrap() = (
             display,
             Point {
                 x: x as i32,
                 y: y as i32,
             },
-        ));
+        );
         Ok(())
     }
     fn mouse_button(&mut self, _: MouseButton, _: bool) -> input::Result<()> {

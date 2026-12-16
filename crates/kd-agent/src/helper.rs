@@ -575,8 +575,11 @@ impl Desktop {
                 return stream.describe(token, measured, accepts_native).await;
             }
             Command::Cursor => {
-                let state = platform.cursor.poll()?;
-                let shape = state.shape;
+                let state = platform
+                    .cursor
+                    .latest()
+                    .context("cursor is not available yet")?;
+                let shape = &state.shape;
                 response.message = Response::Cursor(protocol::Cursor {
                     id: shape.id,
                     width: shape.width,
@@ -584,13 +587,13 @@ impl Desktop {
                     hotspot: [shape.hotspot.x, shape.hotspot.y],
                     pixels: [state.position_pixels.x, state.position_pixels.y],
                     points: [state.position_points.x, state.position_points.y],
-                    display: state.display_id,
+                    display: state.display_id.clone(),
                     visible: state.visible,
                     xor: shape.xor_mask.is_some(),
                 });
                 response.blob = shape.rgba.to_vec();
-                if let Some(mask) = shape.xor_mask {
-                    response.blob.extend_from_slice(&mask);
+                if let Some(mask) = &shape.xor_mask {
+                    response.blob.extend_from_slice(mask);
                 }
             }
             Command::Input(event) => inject(&mut *platform.input, event)?,
@@ -934,7 +937,6 @@ fn enter_desktop(
                     | Command::Open
                     | Command::OpenWithCapabilities
                     | Command::Displays
-                    | Command::Cursor
             )))
     .then(input::switch_to_input_desktop)
     .transpose()

@@ -5,7 +5,7 @@ mod desktop;
 mod texture;
 mod window;
 
-pub(crate) use cursor::WindowsCursorSource;
+pub(crate) use cursor::{WindowsCursorSource, shared_cursor};
 pub use desktop::InputDesktopGuard;
 pub use texture::BgraTextureUploader;
 pub(crate) use window::window_capture_supported;

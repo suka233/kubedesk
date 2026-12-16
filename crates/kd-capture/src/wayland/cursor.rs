@@ -68,7 +68,7 @@ impl CursorUpdate {
         });
         if let Some(shape) = shape {
             self.position = Some(position);
-            *desktop.cursor.lock().unwrap() = CursorState {
+            desktop.cursor.updates.publish(CursorState {
                 shape,
                 position_pixels: Point {
                     x: display.position_pixels.x.saturating_add(position.x),
@@ -77,7 +77,7 @@ impl CursorUpdate {
                 position_points: display.local_pixel_to_point(position),
                 display_id: Some(display.id),
                 visible: true,
-            };
+            });
         } else {
             self.position = None;
             desktop.hide_cursor(display_id);

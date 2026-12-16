@@ -40,6 +40,7 @@ pub(super) mod window_preview;
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 static DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
+static DISPLAY_NOTIFICATIONS_REGISTERED: OnceLock<bool> = OnceLock::new();
 static DISPLAY_INVENTORY: Mutex<DisplayInventory> = Mutex::new(DisplayInventory {
     unreadable: BTreeSet::new(),
     snapshot: None,
@@ -262,38 +263,43 @@ fn with_display_inventory<T>(
     let notifications = display_notifications_registered();
     let generation = DISPLAY_GENERATION.load(Ordering::Relaxed);
     let names = (!use_cache).then(|| screen_names(generation)).flatten();
-    let use_cache = use_cache && notifications;
     let mut inventory = DISPLAY_INVENTORY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match inventory.read(generation, use_cache, |unreadable| {
-        session_inventory(
-            unreadable,
-            &active_display_ids()?,
-            virtual_display::is_hidden_display,
-            |id| {
-                let mut info = display_info(id)?;
-                if !info.is_virtual
-                    && let Some(names) = &names
-                {
-                    info.name = display_name(id, None, Some(names));
-                }
-                Ok(info)
-            },
-        )
+    match inventory.read(generation, use_cache && notifications, |unreadable| {
+        read_display_inventory(unreadable, names.as_deref())
     }) {
         Ok(displays) => Ok(select(displays)),
         Err(error) => Err(error.clone()),
     }
 }
 
+fn read_display_inventory(
+    unreadable: &mut BTreeSet<u32>,
+    names: Option<&ScreenNames>,
+) -> Result<Vec<DisplayInfo>> {
+    session_inventory(
+        unreadable,
+        &active_display_ids()?,
+        virtual_display::is_hidden_display,
+        |id| {
+            let mut info = display_info(id)?;
+            if !info.is_virtual
+                && let Some(names) = names
+            {
+                info.name = display_name(id, None, Some(names));
+            }
+            Ok(info)
+        },
+    )
+}
+
 fn display_notifications_registered() -> bool {
-    static REGISTERED: OnceLock<bool> = OnceLock::new();
-    if let Some(&registered) = REGISTERED.get() {
+    if let Some(&registered) = DISPLAY_NOTIFICATIONS_REGISTERED.get() {
         return registered;
     }
     let register = || {
-        *REGISTERED.get_or_init(|| {
+        *DISPLAY_NOTIFICATIONS_REGISTERED.get_or_init(|| {
             // SAFETY: The callback and its atomic state live for the process and need no context.
             let error = unsafe {
                 CGDisplayRegisterReconfigurationCallback(
@@ -333,6 +339,7 @@ extern "C-unwind" fn display_reconfigured(
     }
 }
 
+#[derive(Default)]
 struct DisplayInventory {
     unreadable: BTreeSet<u32>,
     snapshot: Option<(u64, Result<Vec<DisplayInfo>>)>,
@@ -1460,74 +1467,205 @@ impl CursorSource for MacCursorSource {
 }
 
 impl MacCursorSource {
-    fn poll_on_main(_main: MainThreadMarker) -> Result<CursorState> {
-        // This public API remains the only system-wide cursor bitmap source in AppKit.
-        #[allow(deprecated)]
-        let cursor = NSCursor::currentSystemCursor()
-            .ok_or_else(|| CaptureError::Platform("system cursor unavailable".into()))?;
-        let image = cursor.image();
-        // SAFETY: Null requests the image's default rectangle; no context or hint pointers are supplied.
-        let cg_image =
-            unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }
-                .ok_or_else(|| CaptureError::Platform("cursor image unavailable".into()))?;
-        let width = CGImage::width(Some(&cg_image));
-        let height = CGImage::height(Some(&cg_image));
-        let rgba = rgba_image(&cg_image, width, height)?;
-        let size = image.size();
-        let hotspot = cursor.hotSpot();
-        let shape = CursorShape::new(
-            width as u32,
-            height as u32,
-            Point {
-                x: (hotspot.x * width as f64 / size.width).round() as i32,
-                y: (hotspot.y * height as f64 / size.height).round() as i32,
-            },
-            rgba.into(),
-        );
-        let event = CGEvent::new(None)
-            .ok_or_else(|| CaptureError::Platform("cursor event unavailable".into()))?;
-        let position = CGEvent::location(Some(&event));
-        let position_points = LogicalPoint {
-            x: position.x,
-            y: position.y,
-        };
-        let (position_pixels, display_id) = with_display_inventory(true, |displays| {
-            let display = displays.iter().find(|info| {
-                position.x >= info.position_points.x
-                    && position.y >= info.position_points.y
-                    && position.x
-                        < info.position_points.x + f64::from(info.width) / info.scale_factor
-                    && position.y
-                        < info.position_points.y + f64::from(info.height) / info.scale_factor
-            });
-            if let Some(info) = display {
-                let local = info.point_to_local_pixel(position_points);
-                (
-                    Point {
-                        x: info.position_pixels.x + local.x,
-                        y: info.position_pixels.y + local.y,
-                    },
-                    Some(info.id.clone()),
-                )
-            } else {
-                (
-                    Point {
-                        x: position.x.round() as i32,
-                        y: position.y.round() as i32,
-                    },
-                    None,
-                )
-            }
-        })?;
-        #[allow(deprecated)]
-        let visible = CGCursorIsVisible();
+    fn poll_on_main(main: MainThreadMarker) -> Result<CursorState> {
+        let shape = cursor_shape(main)?;
+        let position = cursor_location()?;
+        let (position_pixels, display_id) =
+            with_display_inventory(true, |displays| cursor_display(position, displays))?;
         Ok(CursorState {
             shape,
             position_pixels,
-            position_points,
+            position_points: position,
+            display_id,
+            visible: cursor_visible(),
+        })
+    }
+}
+
+fn cursor_shape(_main: MainThreadMarker) -> Result<CursorShape> {
+    // This public API remains the only system-wide cursor bitmap source in AppKit.
+    #[allow(deprecated)]
+    let cursor = NSCursor::currentSystemCursor()
+        .ok_or_else(|| CaptureError::Platform("system cursor unavailable".into()))?;
+    let image = cursor.image();
+    // SAFETY: Null requests the image's default rectangle; no context or hint pointers are supplied.
+    let cg_image =
+        unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }
+            .ok_or_else(|| CaptureError::Platform("cursor image unavailable".into()))?;
+    let width = CGImage::width(Some(&cg_image));
+    let height = CGImage::height(Some(&cg_image));
+    let rgba = rgba_image(&cg_image, width, height)?;
+    let size = image.size();
+    let hotspot = cursor.hotSpot();
+    Ok(CursorShape::new(
+        width as u32,
+        height as u32,
+        Point {
+            x: (hotspot.x * width as f64 / size.width).round() as i32,
+            y: (hotspot.y * height as f64 / size.height).round() as i32,
+        },
+        rgba.into(),
+    ))
+}
+
+fn cursor_location() -> Result<LogicalPoint> {
+    let event = CGEvent::new(None)
+        .ok_or_else(|| CaptureError::Platform("cursor event unavailable".into()))?;
+    let position = CGEvent::location(Some(&event));
+    Ok(LogicalPoint {
+        x: position.x,
+        y: position.y,
+    })
+}
+
+fn cursor_display(position: LogicalPoint, displays: &[DisplayInfo]) -> (Point, Option<String>) {
+    let display = displays.iter().find(|info| {
+        position.x >= info.position_points.x
+            && position.y >= info.position_points.y
+            && position.x < info.position_points.x + f64::from(info.width) / info.scale_factor
+            && position.y < info.position_points.y + f64::from(info.height) / info.scale_factor
+    });
+    if let Some(info) = display {
+        let local = info.point_to_local_pixel(position);
+        (
+            Point {
+                x: info.position_pixels.x + local.x,
+                y: info.position_pixels.y + local.y,
+            },
+            Some(info.id.clone()),
+        )
+    } else {
+        (
+            Point {
+                x: position.x.round() as i32,
+                y: position.y.round() as i32,
+            },
+            None,
+        )
+    }
+}
+
+fn cursor_visible() -> bool {
+    #[allow(deprecated)]
+    CGCursorIsVisible()
+}
+
+const MOVING_SHAPE_INTERVAL: Duration = Duration::from_millis(30);
+const IDLE_SHAPE_INTERVAL: Duration = Duration::from_millis(60);
+const MOTION_WINDOW: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+struct CursorSampler {
+    displays: DisplayInventory,
+    shape: Option<CursorShape>,
+    pending: Option<mpsc::Receiver<Result<CursorShape>>>,
+    last_request: Option<Instant>,
+    last_motion: Option<Instant>,
+    last_position: Option<LogicalPoint>,
+    was_visible: bool,
+}
+
+pub(super) fn shared_cursor() -> CursorReader {
+    CursorReader::polling(|| {
+        let mut sampler = CursorSampler::default();
+        move || sampler.sample()
+    })
+}
+
+impl CursorSampler {
+    fn sample(&mut self) -> Result<Option<CursorState>> {
+        let position = cursor_location()?;
+        let visible = cursor_visible();
+        if let Some(pending) = &self.pending {
+            match pending.try_recv() {
+                Ok(result) => {
+                    self.pending = None;
+                    if let Ok(shape) = result
+                        && self.shape.as_ref().is_none_or(|last| last.id != shape.id)
+                    {
+                        self.shape = Some(shape);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.shape_due(position, visible, Instant::now()) {
+            let (done, shape) = mpsc::sync_channel(1);
+            self.pending = Some(shape);
+            tracing::trace!(target: "cursor_sampling", scheduled = true, "queued macOS cursor shape");
+            match_recovery::dispatch_macos_main(move || {
+                let started =
+                    tracing::event_enabled!(target: "cursor_sampling", tracing::Level::TRACE)
+                        .then(Instant::now);
+                display_notifications_registered();
+                let shape = cursor_shape(MainThreadMarker::new().expect("AppKit queue"));
+                if let Some(started) = started {
+                    tracing::trace!(target: "cursor_sampling", main_ns = started.elapsed().as_nanos() as u64,
+                        succeeded = shape.is_ok(), "read macOS cursor shape");
+                }
+                let _ = done.send(shape);
+            });
+        }
+        let Some(shape) = self.shape.clone() else {
+            return Ok(None);
+        };
+        let (position_pixels, display_id) = self.display_at(position)?;
+        Ok(Some(CursorState {
+            shape,
+            position_pixels,
+            position_points: position,
             display_id,
             visible,
-        })
+        }))
+    }
+
+    fn display_at(&mut self, position: LogicalPoint) -> Result<(Point, Option<String>)> {
+        let use_cache = DISPLAY_NOTIFICATIONS_REGISTERED.get() == Some(&true);
+        let generation = DISPLAY_GENERATION.load(Ordering::Relaxed);
+        // Reuse any fresh layout from the host. Refresh on the sampler's own inventory
+        // so that Quartz never holds the host's layout lock during a cursor read.
+        if use_cache
+            && let Ok(inventory) = DISPLAY_INVENTORY.try_lock()
+            && let Some((seen, Ok(displays))) = &inventory.snapshot
+            && *seen == generation
+        {
+            return Ok(cursor_display(position, displays));
+        }
+        let displays = self
+            .displays
+            .read(generation, use_cache, |unreadable| {
+                read_display_inventory(unreadable, None)
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(cursor_display(position, displays))
+    }
+
+    fn shape_due(&mut self, position: LogicalPoint, visible: bool, now: Instant) -> bool {
+        let moving = self
+            .last_motion
+            .is_some_and(|last| now - last < MOTION_WINDOW);
+        let moved = self.last_position.is_some_and(|last| last != position);
+        self.last_position = Some(position);
+        if moved {
+            self.last_motion = Some(now);
+        }
+        let just_shown = visible && !self.was_visible;
+        self.was_visible = visible;
+        let interval = if moved || moving {
+            MOVING_SHAPE_INTERVAL
+        } else {
+            IDLE_SHAPE_INTERVAL
+        };
+        let due = self.pending.is_none()
+            && (self.last_request.is_none_or(|last| now - last >= interval)
+                || just_shown
+                || (moved && !moving));
+        if due {
+            self.last_request = Some(now);
+        }
+        due
     }
 }
 
@@ -1540,6 +1678,25 @@ mod tests {
         field::Field,
         span::{Attributes, Id, Record},
     };
+
+    #[test]
+    fn shape_sampling_slows_at_rest_and_resumes_on_movement_or_visibility() {
+        let mut sampler = CursorSampler::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let still = LogicalPoint::default();
+        let moved = LogicalPoint { x: 1.0, y: 0.0 };
+        assert!(sampler.shape_due(still, true, at(0)));
+        assert!(!sampler.shape_due(still, true, at(50)));
+        assert!(sampler.shape_due(still, true, at(67)));
+        assert!(sampler.shape_due(moved, true, at(83)));
+        assert!(!sampler.shape_due(moved, false, at(100)));
+        assert!(sampler.shape_due(moved, true, at(105)));
+
+        let (_done, pending) = mpsc::sync_channel(1);
+        sampler.pending = Some(pending);
+        assert!(!sampler.shape_due(moved, true, at(500)));
+    }
 
     #[test]
     fn a_callback_after_intentional_stop_cannot_close_the_replacement_output() {

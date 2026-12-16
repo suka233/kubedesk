@@ -20,6 +20,7 @@ mod channel;
     test
 ))]
 mod cursor;
+mod cursor_reader;
 #[cfg(all(feature = "drm", target_os = "linux"))]
 mod drm;
 #[cfg(all(feature = "drm", target_os = "linux"))]
@@ -57,6 +58,7 @@ mod worker;
 pub use channel::{
     DxgiCaptureTiming, FrameDemand, FrameReceiver, FrameSender, FrameSource, frame_channel,
 };
+pub use cursor_reader::{CursorPublisher, CursorReader, cursor_channel};
 #[cfg(all(feature = "native", target_os = "macos"))]
 pub use frame::MacPixelBuffer;
 pub use frame::{CpuFrame, Frame, NativeFrame, PixelFormat};
@@ -589,7 +591,7 @@ impl CursorShape {
 }
 
 /// A cursor snapshot. Position identifies the hotspot rather than the image corner.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CursorState {
     /// The latest known cursor shape, even while hidden.
     pub shape: CursorShape,
@@ -603,7 +605,20 @@ pub struct CursorState {
     pub visible: bool,
 }
 
-/// Polls the current system cursor. macOS polling must run on the main thread.
+impl CursorState {
+    /// A hidden cursor with no known position or bitmap.
+    pub fn hidden() -> Self {
+        Self {
+            shape: CursorShape::new(1, 1, Point::default(), Bytes::from_static(&[0; 4])),
+            position_pixels: Point::default(),
+            position_points: LogicalPoint::default(),
+            display_id: None,
+            visible: false,
+        }
+    }
+}
+
+/// Synchronously polls the current system cursor on a platform worker.
 pub trait CursorSource {
     /// Returns the current shape, hotspot, position and visibility.
     fn poll(&mut self) -> Result<CursorState>;
@@ -662,12 +677,35 @@ pub fn default_cursor_source() -> Result<Box<dyn CursorSource>> {
     Err(CaptureError::Unsupported)
 }
 
-/// Reads the Windows cursor with the caller's capture inventory for display lookup.
+/// Subscribes to the process's shared native desktop cursor sampler.
+pub fn shared_cursor() -> CursorReader {
+    #[cfg(all(feature = "native", target_os = "windows"))]
+    return windows::shared_cursor(None);
+    #[cfg(not(all(feature = "native", target_os = "windows")))]
+    {
+        static CURSOR: std::sync::OnceLock<CursorReader> = std::sync::OnceLock::new();
+        CURSOR
+            .get_or_init(|| {
+                #[cfg(all(feature = "native", target_os = "macos"))]
+                return macos::shared_cursor();
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                return linux::shared_cursor();
+                #[cfg(not(all(
+                    feature = "native",
+                    any(target_os = "macos", target_os = "linux")
+                )))]
+                CursorReader::fixed(CursorState::hidden())
+            })
+            .clone()
+    }
+}
+
+/// Initializes the Windows cursor sampler with the desktop helper's display inventory.
 #[cfg(all(feature = "native", target_os = "windows"))]
-pub fn windows_cursor_source_with_layout(
-    display_at: impl Fn(Point) -> Option<DisplayInfo> + 'static,
-) -> Box<dyn CursorSource> {
-    Box::new(windows::WindowsCursorSource::with_layout(display_at))
+pub fn shared_windows_cursor_with_layout(
+    display_at: impl Fn(Point) -> Option<DisplayInfo> + Send + 'static,
+) -> CursorReader {
+    windows::shared_cursor(Some(Box::new(display_at)))
 }
 
 /// Checks screen-recording authorization without prompting.

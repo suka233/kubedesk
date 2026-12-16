@@ -1,12 +1,33 @@
-use super::{enumerate, platform};
+use super::{InputDesktopGuard, enumerate, platform};
 use crate::{cursor::masked_shape, *};
 use ::windows::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
-use std::mem::size_of;
+use std::{mem::size_of, sync::OnceLock};
+
+type DisplayLookup = Box<dyn Fn(Point) -> Option<DisplayInfo> + Send>;
 
 #[derive(Default)]
 pub(crate) struct WindowsCursorSource {
+    last_handle: Option<usize>,
     last_shape: Option<CursorShape>,
-    display_at: Option<Box<dyn Fn(Point) -> Option<DisplayInfo>>>,
+    display_at: Option<DisplayLookup>,
+}
+
+pub(crate) fn shared_cursor(display_at: Option<DisplayLookup>) -> CursorReader {
+    static CURSOR: OnceLock<CursorReader> = OnceLock::new();
+    CURSOR
+        .get_or_init(|| {
+            CursorReader::polling(move || {
+                let mut source = WindowsCursorSource {
+                    display_at,
+                    ..Default::default()
+                };
+                move || {
+                    let _desktop = InputDesktopGuard::attach_current_thread()?;
+                    source.poll().map(Some)
+                }
+            })
+        })
+        .clone()
 }
 
 struct Icon(ICONINFO);
@@ -157,13 +178,6 @@ fn cursor_shape(cursor: HCURSOR) -> Result<CursorShape> {
 }
 
 impl WindowsCursorSource {
-    pub(crate) fn with_layout(display_at: impl Fn(Point) -> Option<DisplayInfo> + 'static) -> Self {
-        Self {
-            last_shape: None,
-            display_at: Some(Box::new(display_at)),
-        }
-    }
-
     pub(super) fn snapshot(&mut self) -> Result<(CursorShape, Point, bool)> {
         let mut info = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
@@ -172,6 +186,7 @@ impl WindowsCursorSource {
         // SAFETY: cbSize matches the writable output structure.
         unsafe { GetCursorInfo(&mut info) }.map_err(platform)?;
         let shape = if info.hCursor.is_invalid() {
+            self.last_handle = None;
             if let Some(shape) = &self.last_shape {
                 shape.clone()
             } else {
@@ -179,8 +194,14 @@ impl WindowsCursorSource {
                 let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.map_err(platform)?;
                 cursor_shape(cursor)?
             }
+        } else if self.last_handle == Some(info.hCursor.0 as usize) {
+            self.last_shape
+                .clone()
+                .expect("cursor shape for cached handle")
         } else {
-            cursor_shape(info.hCursor)?
+            let shape = cursor_shape(info.hCursor)?;
+            self.last_handle = Some(info.hCursor.0 as usize);
+            shape
         };
         self.last_shape = Some(shape.clone());
         let mut position = info.ptScreenPos;

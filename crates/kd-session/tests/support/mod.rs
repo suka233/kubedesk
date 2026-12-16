@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use kd_capture::{CursorSource, CursorState, LogicalPoint, Point};
+use kd_capture::{CursorReader, CursorState, LogicalPoint, Point};
 use kd_crypto::{DeviceIdentity, MemoryKnownPeers, PasswordParams, PasswordVerifier};
 use kd_input::{HidUsage, InputInjector, MomentumPhase, MouseButton, ScrollPhase, ScrollUnit};
 use kd_proto::v1::{PasswordKind, Permission};
@@ -320,19 +320,16 @@ impl InputInjector for FakeInput {
     }
 }
 
-pub struct FakeCursor;
-impl CursorSource for FakeCursor {
-    fn poll(&mut self) -> kd_capture::Result<CursorState> {
-        let mut shape =
-            kd_capture::CursorShape::new(2, 2, Point { x: 1, y: 1 }, Bytes::from(vec![255; 16]));
-        shape.xor_mask = Some(Bytes::from_static(&[0, 1, 0, 0]));
-        Ok(CursorState {
-            shape,
-            display_id: Some("pattern-display".into()),
-            visible: true,
-            position_pixels: Point { x: 17, y: 23 },
-            position_points: LogicalPoint { x: 17.0, y: 23.0 },
-        })
+pub fn fake_cursor() -> CursorState {
+    let mut shape =
+        kd_capture::CursorShape::new(2, 2, Point { x: 1, y: 1 }, Bytes::from(vec![255; 16]));
+    shape.xor_mask = Some(Bytes::from_static(&[0, 1, 0, 0]));
+    CursorState {
+        shape,
+        display_id: Some("pattern-display".into()),
+        visible: true,
+        position_pixels: Point { x: 17, y: 23 },
+        position_points: LogicalPoint { x: 17.0, y: 23.0 },
     }
 }
 
@@ -340,7 +337,7 @@ pub fn resources(actions: Arc<Mutex<Vec<Action>>>, width: u32, height: u32) -> H
     let rebuilt = actions.clone();
     HostResources {
         capturer: Box::new(PatternCapturer::new(width, height).unwrap()),
-        cursor: Box::new(FakeCursor),
+        cursor: CursorReader::fixed(fake_cursor()),
         input: Box::new(FakeInput(actions)),
         encoders: Box::new(RegistryEncoderFactory),
         rebuild_input: Box::new(move |geometry| {
