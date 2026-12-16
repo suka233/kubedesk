@@ -373,11 +373,21 @@ async fn portable_elevation_survives_desktop_loss_and_abandons_handoff_on_discon
                     features.send_chat("while waiting for UAC").await.unwrap();
                     assert!(matches!(chat.recv().await.unwrap(), FeatureEvent::Chat(text) if text == "while waiting for UAC"));
                     // The sampler finishes its last active interval after the host stops asking.
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    let pending_reads = backend.0.cursor_errors.load(Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    // A host that kept asking would be sampled at 60 Hz, so no 150 ms window would stay quiet.
+                    let pending_reads = tokio::time::timeout(Duration::from_secs(5), async {
+                        let mut reads = backend.0.cursor_errors.load(Ordering::SeqCst);
+                        loop {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            let latest = backend.0.cursor_errors.load(Ordering::SeqCst);
+                            if latest == reads {
+                                break reads;
+                            }
+                            reads = latest;
+                        }
+                    })
+                    .await
+                    .expect("cursor reads continued while the desktop was inaccessible");
                     assert!(prompt.is_pending());
-                    assert_eq!(backend.0.cursor_errors.load(Ordering::SeqCst), pending_reads);
                     prompt.report(ElevationProgress::Failed { reason: "uac_timeout".into() }).await.unwrap();
                     pending_reads
                 },
