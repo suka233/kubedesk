@@ -11,11 +11,16 @@ use kd_session::{HostSession, ViewerSession, core::ChannelKind, runtime::*};
 use kd_testkit::terminal::terminal_lines;
 use std::{
     io::Read,
-    sync::{Arc, Mutex, atomic::Ordering},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf},
     task::LocalSet,
 };
 
@@ -1151,9 +1156,37 @@ async fn unauthorized_wire_requests_are_refused_by_host() {
 }).await;
 }
 
+#[derive(Default)]
+struct ClosingSnapshot {
+    wrap_next_stream: AtomicBool,
+    ready: AtomicBool,
+    observed: AtomicBool,
+}
+
+struct ClosingSnapshotReader {
+    reader: kd_transport::BoxRecvStream,
+    snapshot: Arc<ClosingSnapshot>,
+}
+
+impl AsyncRead for ClosingSnapshotReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let remaining = buf.remaining();
+        let result = Pin::new(&mut self.reader).poll_read(cx, buf);
+        if matches!(result, Poll::Ready(Ok(()))) && remaining > 0 && buf.remaining() == remaining {
+            // The feature task checks the snapshot while handling EOF in this poll.
+            self.snapshot.ready.store(true, Ordering::SeqCst);
+        }
+        result
+    }
+}
+
 struct ClosingSnapshotLink {
     link: Box<dyn kd_transport::Link>,
-    closing: Arc<std::sync::atomic::AtomicBool>,
+    snapshot: Arc<ClosingSnapshot>,
 }
 #[async_trait::async_trait]
 impl kd_transport::Link for ClosingSnapshotLink {
@@ -1165,7 +1198,14 @@ impl kd_transport::Link for ClosingSnapshotLink {
     async fn accept_stream(
         &self,
     ) -> kd_transport::Result<(kd_transport::BoxSendStream, kd_transport::BoxRecvStream)> {
-        self.link.accept_stream().await
+        let (writer, mut reader) = self.link.accept_stream().await?;
+        if self.snapshot.wrap_next_stream.swap(false, Ordering::SeqCst) {
+            reader = Box::new(ClosingSnapshotReader {
+                reader,
+                snapshot: self.snapshot.clone(),
+            });
+        }
+        Ok((writer, reader))
     }
     fn max_datagram_size(&self) -> Option<usize> {
         self.link.max_datagram_size()
@@ -1183,7 +1223,8 @@ impl kd_transport::Link for ClosingSnapshotLink {
         self.link.close(reason)
     }
     async fn closed(&self) {
-        if self.closing.load(Ordering::SeqCst) {
+        if self.snapshot.ready.swap(false, Ordering::SeqCst) {
+            self.snapshot.observed.store(true, Ordering::SeqCst);
             return;
         }
         self.link.closed().await;
@@ -1192,39 +1233,85 @@ impl kd_transport::Link for ClosingSnapshotLink {
 
 #[tokio::test(start_paused = true)]
 async fn link_closure_before_end_notification_does_not_emit_a_feature_error() {
-    LocalSet::new().run_until(async {
-        let (viewer,host)=kd_testkit::memory_link_pair(Default::default()).unwrap();
-        let closing=Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut pair=support::pair_on(viewer,Box::new(ClosingSnapshotLink {link:host,closing:closing.clone()}),&mut kd_crypto::MemoryKnownPeers::new()).await;
-        let policy=support::policy(false);policy.lock().unwrap().permissions=vec![P::Chat];
-        let mut old_viewer = viewer_hello(&[P::Chat]);
-        old_viewer.capabilities.as_mut().unwrap().features.retain(|feature| *feature != wire::Feature::GroupChat as i32);
-        let host_ui = support::HostUi::default();
-        let viewer_ui = support::ViewerUi::default();
-        let (host, viewer) = tokio::join!(
-            pair.host.authenticate_host(host_hello(&RegistryEncoderFactory), policy, &host_ui),
-            pair.viewer.authenticate_viewer(old_viewer, &viewer_ui, &mut pair.viewer_cache)
-        );
-        host.unwrap();
-        viewer.unwrap();
-        let (host,_)=HostSession::new(pair.host,support::resources(Arc::new(Mutex::new(Vec::new())),32,32),Box::new(support::HostUi::default())).unwrap();
-        let (host,features)=host.with_features(FeatureOptions::default());let mut events=features.subscribe();
-        let exercise=async {
-            let (sender,mut receiver)=pair.viewer.open_channel(ChannelKind::Chat).await.unwrap();
-            sender.send_wait(wire::SessionMessage {payload:Some(Payload::ChatMessage(wire::ChatMessage {text:"before closure".into()}))}).await.unwrap();
-            assert!(matches!(events.recv().await.unwrap(),FeatureEvent::Chat(text) if text=="before closure"));
-            // Existing I/O waiters have not observed closure yet. A newly
-            // queried transport state already reports that the link is ending.
-            closing.store(true,Ordering::SeqCst);
-            sender.finish().await.unwrap();
-            assert!(matches!(receiver.recv().await,Err(kd_session::Error::EmptyChannel)));
-            assert!(matches!(events.try_recv(),Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
-            assert_eq!(pair.viewer.end(),SessionEnd::Open);
-            closing.store(false,Ordering::SeqCst);
-            pair.viewer.close(wire::CloseReason::Normal).await.unwrap();pair.viewer.shutdown().await;
-        };
-        let (end,())=tokio::join!(host.run(),exercise);assert_eq!(end.unwrap(),SessionEnd::Closed(wire::CloseReason::Normal));
-    }).await;
+    LocalSet::new()
+        .run_until(async {
+            let (viewer, host) = kd_testkit::memory_link_pair(Default::default()).unwrap();
+            let snapshot = Arc::new(ClosingSnapshot::default());
+            let mut pair = support::pair_on(
+                viewer,
+                Box::new(ClosingSnapshotLink {
+                    link: host,
+                    snapshot: snapshot.clone(),
+                }),
+                &mut kd_crypto::MemoryKnownPeers::new(),
+            )
+            .await;
+            let policy = support::policy(false);
+            policy.lock().unwrap().permissions = vec![P::Chat];
+            let mut old_viewer = viewer_hello(&[P::Chat]);
+            old_viewer
+                .capabilities
+                .as_mut()
+                .unwrap()
+                .features
+                .retain(|feature| *feature != wire::Feature::GroupChat as i32);
+            let host_ui = support::HostUi::default();
+            let viewer_ui = support::ViewerUi::default();
+            let (host, viewer) = tokio::join!(
+                pair.host.authenticate_host(host_hello(&RegistryEncoderFactory), policy, &host_ui),
+                pair.viewer.authenticate_viewer(old_viewer, &viewer_ui, &mut pair.viewer_cache)
+            );
+            host.unwrap();
+            viewer.unwrap();
+            let (host, _) = HostSession::new(
+                pair.host,
+                support::resources(Arc::new(Mutex::new(Vec::new())), 32, 32),
+                Box::new(support::HostUi::default()),
+            )
+            .unwrap();
+            let (host, features) = host.with_features(FeatureOptions::default());
+            let mut events = features.subscribe();
+            let exercise = async {
+                snapshot.wrap_next_stream.store(true, Ordering::SeqCst);
+                let (sender, mut receiver) = pair
+                    .viewer
+                    .open_channel(ChannelKind::Chat)
+                    .await
+                    .unwrap();
+                sender
+                    .send_wait(wire::SessionMessage {
+                        payload: Some(Payload::ChatMessage(wire::ChatMessage {
+                            text: "before closure".into(),
+                        })),
+                    })
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(events.recv().await.unwrap(), FeatureEvent::Chat(text) if text == "before closure")
+                );
+                sender.finish().await.unwrap();
+                let reply = receiver.recv().await;
+                let event = events.try_recv();
+                assert!(
+                    matches!(event, Err(tokio::sync::broadcast::error::TryRecvError::Empty)),
+                    "{event:?}"
+                );
+                assert!(
+                    matches!(reply, Err(kd_session::Error::EmptyChannel)),
+                    "{reply:?}"
+                );
+                assert!(
+                    snapshot.observed.load(Ordering::SeqCst),
+                    "expected the feature task to observe the closing snapshot"
+                );
+                assert_eq!(pair.viewer.end(), SessionEnd::Open);
+                pair.viewer.close(wire::CloseReason::Normal).await.unwrap();
+                pair.viewer.shutdown().await;
+            };
+            let (end, ()) = tokio::join!(host.run(), exercise);
+            assert_eq!(end.unwrap(), SessionEnd::Closed(wire::CloseReason::Normal));
+        })
+        .await;
 }
 
 #[cfg(feature = "screen")]
