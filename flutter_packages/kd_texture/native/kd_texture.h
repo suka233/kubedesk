@@ -48,6 +48,8 @@ typedef struct KdTextureResources {
   uint64_t consumed;
   uint64_t shared_surfaces_created;
 } KdTextureResources;
+
+typedef bool (*KdTextureDxgiLeasePredicate)(const void* context);
 #endif
 
 // Optional desktop capabilities. A DXGI share handle is owned by its texture.
@@ -64,6 +66,9 @@ typedef struct KdTextureSurfaceCallbacks {
                       uint32_t width, uint32_t height, KdTextureSubmissionGuard guard,
                       KdTextureDxgiLease lease);
   KdTextureResources (*resources)(int64_t texture_id);
+  // Drop a pending DXGI source matching the predicate, or any pending DXGI
+  // source when it is null. Leave the front surface and raster work alone.
+  void (*discard_dxgi)(int64_t texture_id, KdTextureDxgiLeasePredicate predicate);
 #else
   bool (*submit_dxgi)(int64_t texture_id, const void* texture, uintptr_t handle,
                       uint64_t adapter, uint32_t width, uint32_t height, KdTextureSubmissionGuard guard);

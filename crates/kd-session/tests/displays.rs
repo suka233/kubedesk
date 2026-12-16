@@ -80,6 +80,7 @@ fn two_displays() -> HostResources {
 #[derive(Default)]
 struct EncodingLog {
     created: RefCell<Vec<(CodecKind, u32, u32)>>,
+    released: Arc<Mutex<Vec<u32>>>,
     corrupt_primary: bool,
     slow_primary: bool,
     rates: Arc<Mutex<Vec<(u32, u32)>>>,
@@ -103,33 +104,38 @@ impl EncoderFactory for Encoders {
             .push((kind, config.width, config.bitrate_kbps));
         if self.0.corrupt_primary && config.width == 320 && kind == CodecKind::Vp9 {
             Ok(Box::new(Corrupt))
-        } else if self.0.slow_primary {
-            let width = config.width;
-            self.0.rates.lock().unwrap().push((width, config.framerate));
-            Ok(Box::new(RateProbe {
-                width,
+        } else {
+            self.0
+                .rates
+                .lock()
+                .unwrap()
+                .push((config.width, config.framerate));
+            Ok(Box::new(TrackedEncoder {
+                width: config.width,
+                slow: self.0.slow_primary && config.width == 320,
                 rates: self.0.rates.clone(),
+                released: self.0.released.clone(),
                 encoder: kd_codec::create_encoder(kind, config)?,
             }))
-        } else {
-            kd_codec::create_encoder(kind, config)
         }
     }
 }
 
-struct RateProbe {
+struct TrackedEncoder {
     width: u32,
+    slow: bool,
     rates: Arc<Mutex<Vec<(u32, u32)>>>,
+    released: Arc<Mutex<Vec<u32>>>,
     encoder: Box<dyn VideoEncoder>,
 }
 
-impl VideoEncoder for RateProbe {
+impl VideoEncoder for TrackedEncoder {
     fn encode(
         &mut self,
         frame: &RawFrame<'_>,
         force: bool,
     ) -> kd_codec::Result<Vec<EncodedPacket>> {
-        if self.width == 320 {
+        if self.slow {
             std::thread::sleep(Duration::from_millis(45));
         }
         self.encoder.encode(frame, force)
@@ -146,6 +152,12 @@ impl VideoEncoder for RateProbe {
 
     fn request_keyframe(&mut self) {
         self.encoder.request_keyframe();
+    }
+}
+
+impl Drop for TrackedEncoder {
+    fn drop(&mut self) {
+        self.released.lock().unwrap().push(self.width);
     }
 }
 
@@ -223,6 +235,7 @@ async fn streams_decode_independently_and_unsubscribing_does_not_restart_survivo
     let log = Rc::new(EncodingLog::default());
     resources.encoders = Box::new(Encoders(log.clone()));
     let (host, _, viewer, handle) = connect(resources, false, false).await;
+    let mut decoders = handle.video_decoder_resources();
     let exercise = async {
         assert!(handle.supports_multiple_displays());
         let list = handle.wait_displays().await.unwrap();
@@ -248,18 +261,36 @@ async fn streams_decode_independently_and_unsubscribing_does_not_restart_survivo
         let b1 = b1.unwrap();
         assert_eq!((b1.display_id, b1.pixels.width), (second, 160));
         assert_eq!(
+            *decoders.borrow(),
+            BTreeMap::from([(first, 1), (second, 1)])
+        );
+        assert_eq!(
             &*log.created.borrow(),
             &[(CodecKind::Vp9, 320, 3200), (CodecKind::Vp9, 160, 800)]
         );
         handle.subscribe_displays(vec![second]).await.unwrap();
         assert!(a.latest().is_none());
+        decoders
+            .wait_for(|active| *active == BTreeMap::from([(second, 1)]))
+            .await
+            .unwrap();
+        support::wait_for(|| *log.released.lock().unwrap() == [320]).await;
         assert!(b.recv().await.unwrap().pixels.pts > b1.pixels.pts);
         assert_eq!(log.created.borrow().len(), 2);
+        let resumed_at = std::time::Instant::now();
         handle
             .subscribe_displays(vec![first, second])
             .await
             .unwrap();
         assert_eq!(a.recv().await.unwrap().display_id, first);
+        eprintln!(
+            "display resubscribed to first decoded frame: {:?}",
+            resumed_at.elapsed()
+        );
+        assert_eq!(
+            *decoders.borrow(),
+            BTreeMap::from([(first, 1), (second, 1)])
+        );
         assert_eq!(
             log.created
                 .borrow()
@@ -457,6 +488,7 @@ async fn a_late_replacement_keyframe_recovers_a_display_once() {
 async fn a_manual_preference_switches_both_displays_and_applies_to_later_subscriptions() {
     let (host, _, viewer, handle) = connect(two_displays(), false, false).await;
     let mut events = handle.subscribe();
+    let decoders = handle.video_decoder_resources();
     let exercise = async {
         let list = handle.wait_displays().await.unwrap();
         let first = list.displays[0].id;
@@ -469,6 +501,10 @@ async fn a_manual_preference_switches_both_displays_and_applies_to_later_subscri
         let mut b = handle.frames_for_display(second);
         let (a1, b1) = tokio::join!(a.recv(), b.recv());
         let (a1, b1) = (a1.unwrap(), b1.unwrap());
+        assert_eq!(
+            *decoders.borrow(),
+            BTreeMap::from([(first, 1), (second, 1)])
+        );
 
         assert_eq!(
             handle
@@ -491,6 +527,10 @@ async fn a_manual_preference_switches_both_displays_and_applies_to_later_subscri
         let (a2, b2) = tokio::join!(a.recv(), b.recv());
         assert!(a2.unwrap().pixels.pts > a1.pixels.pts);
         assert!(b2.unwrap().pixels.pts > b1.pixels.pts);
+        assert_eq!(
+            *decoders.borrow(),
+            BTreeMap::from([(first, 1), (second, 1)])
+        );
 
         handle.subscribe_displays(vec![first]).await.unwrap();
         assert_eq!(

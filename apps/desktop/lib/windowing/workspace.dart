@@ -179,8 +179,7 @@ class WindowState extends ChangeNotifier {
     for (final tab in mainTabs) {
       SessionDisplayViews.of(tab.session!)?.setMainTabVisibility(
         tab,
-        visible: _visible,
-        active: _visible && identical(tab, active),
+        _visible && identical(tab, active),
       );
     }
     _mainTabs = mainTabs;
@@ -193,9 +192,11 @@ class WindowState extends ChangeNotifier {
 
   void touch() {
     _syncMainTabs(sessionTabs.toSet());
+    final active = activeTab;
     for (final tab in tabs) {
       if (tab.displayId case final id?) {
-        SessionDisplayViews.of(tab.session!)?.setDisplayVisible(id, _visible);
+        final views = SessionDisplayViews.of(tab.session!);
+        views?.setDisplayVisible(id, _visible && identical(tab, active));
       }
     }
     notifyListeners();

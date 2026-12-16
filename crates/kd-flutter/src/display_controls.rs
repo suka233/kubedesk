@@ -729,11 +729,23 @@ struct TextureFrame {
 }
 
 impl TextureFrame {
+    #[cfg(target_os = "windows")]
+    fn decoder_retired(&self) -> bool {
+        self.frame.native().is_some_and(|frame| {
+            let DecodedSurface::D3d11(surface) = &frame.surface;
+            surface.decoder_retired()
+        })
+    }
+
     fn stale_reason(
         &self,
         received: &watch::Receiver<Option<Arc<Self>>>,
         needs_frame: bool,
     ) -> Option<&'static str> {
+        #[cfg(target_os = "windows")]
+        if self.decoder_retired() {
+            return Some("decoder_retired");
+        }
         stale_reason(
             received.has_changed(),
             self.match_generation.as_ref(),
@@ -1323,6 +1335,18 @@ impl Output {
         self.registration.id.get()
     }
 
+    #[cfg(target_os = "windows")]
+    fn discard_retired(&self) {
+        self.frames.send_if_modified(|next| {
+            if next.as_ref().is_some_and(|next| next.decoder_retired()) {
+                *next = None;
+                return true;
+            }
+            false
+        });
+        texture::discard_dxgi(self.registration.id.get(), true);
+    }
+
     /// Starts counting frames again on the same texture after reconnecting.
     pub(crate) async fn restart(
         self,
@@ -1343,7 +1367,7 @@ pub(crate) struct Textures {
     ids: Vec<u64>,
     streams: BTreeMap<u64, (DisplayPresentationReceiver, Output)>,
     keep_textures: BTreeSet<u64>,
-    // A minimized display only needs the registration holding the last picture.
+    // An offscreen display only needs the registration holding the last picture.
     frozen: BTreeMap<u64, i64>,
     primary_desktop: Option<u64>,
     match_presented: watch::Sender<u64>,
@@ -1356,18 +1380,22 @@ pub(crate) struct Textures {
 #[cfg(target_os = "windows")]
 #[derive(Default)]
 struct GpuResources {
-    decoders: Vec<D3dOutputTextureCount>,
+    decoders: Vec<(u64, D3dOutputTextureCount)>,
     last_log: Option<Instant>,
 }
 
 #[cfg(target_os = "windows")]
 impl GpuResources {
     fn observe(&mut self, frame: &PresentationFrame) {
-        if let Some(frame) = frame.native() {
-            let DecodedSurface::D3d11(surface) = &frame.surface;
+        if let Some(native) = frame.native() {
+            let DecodedSurface::D3d11(surface) = &native.surface;
             let count = surface.output_texture_count();
-            if !self.decoders.iter().any(|known| known.same_decoder(&count)) {
-                self.decoders.push(count);
+            if !self
+                .decoders
+                .iter()
+                .any(|(_, known)| known.same_decoder(&count))
+            {
+                self.decoders.push((frame.display_id, count));
             }
         }
     }
@@ -1476,6 +1504,8 @@ impl Textures {
                 if let Some((_, output)) = self.streams.remove(&id) {
                     let texture_id = output.stop().await;
                     if self.keep_textures.contains(&id) {
+                        #[cfg(target_os = "windows")]
+                        texture::discard_dxgi(texture_id, false);
                         self.frozen.insert(id, texture_id);
                     } else {
                         texture::unregister(texture_id);
@@ -1527,7 +1557,20 @@ impl Textures {
 
     #[cfg(target_os = "windows")]
     pub(crate) fn log_gpu_resources(&mut self, session_id: &str, main: Option<&Output>) {
+        let outputs = || {
+            main.into_iter()
+                .chain(self.streams.values().map(|(_, output)| output))
+        };
         let state = &mut self.gpu_resources;
+        if state
+            .decoders
+            .iter()
+            .any(|(_, count)| count.retired() && count.live() != 0)
+        {
+            for output in outputs() {
+                output.discard_retired();
+            }
+        }
         if main.is_some()
             && state
                 .last_log
@@ -1536,26 +1579,37 @@ impl Textures {
             return;
         }
         state.last_log = Some(Instant::now());
+        let mut decoder_displays = Vec::new();
         let mut decode_output_textures = 0;
+        let mut retired_decode_output_textures = 0;
         let mut decode_output_imports = 0;
-        state.decoders.retain(|counter| {
+        state.decoders.retain(|(display_id, counter)| {
             let live = counter.live();
+            if live == 0 {
+                return false;
+            }
+            if counter.retired() {
+                retired_decode_output_textures += live;
+            } else {
+                decoder_displays.push(*display_id);
+            }
             decode_output_textures += live;
             decode_output_imports += counter.imports_created();
-            live > 0
+            true
         });
         let mut totals = texture::TextureResources::default();
-        for output in main
-            .into_iter()
-            .chain(self.streams.values().map(|(_, output)| output))
+        for id in outputs()
+            .map(|output| output.registration.id.get())
+            .chain(self.frozen.values().copied())
         {
-            let resources = texture::resources(output.registration.id.get());
+            let resources = texture::resources(id);
             totals.frames += resources.frames;
             totals.consumed += resources.consumed;
             totals.shared_surfaces_created += resources.shared_surfaces_created;
         }
         tracing::info!(target: "kd_flutter::texture", event = "gpu_video_resources", %session_id,
-            decoder_pools = state.decoders.len(), decode_output_textures, decode_output_imports,
+            decoder_pools = decoder_displays.len(), ?decoder_displays,
+            decode_output_textures, retired_decode_output_textures, decode_output_imports,
             plugin_frames = totals.frames, raster_frames = totals.consumed,
             shared_surfaces_created = totals.shared_surfaces_created, closing = main.is_none(),
             "Windows video texture resources");

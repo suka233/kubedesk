@@ -447,6 +447,20 @@ KdTextureResources Resources(int64_t id) {
   return {texture->live_frames->load(), texture->consumed, texture->shared_surfaces_created.load()};
 }
 
+void DiscardDxgi(int64_t id, KdTextureDxgiLeasePredicate predicate) {
+  auto texture = FindTexture(GetShared(), id);
+  if (!texture) return;
+  std::shared_ptr<Frame> discarded;
+  {
+    std::lock_guard<std::mutex> lock(texture->mutex);
+    if (texture->latest && texture->latest->source &&
+        (!predicate || predicate(texture->latest->source.get()))) {
+      discarded = std::move(texture->latest);
+      texture->notification_pending = false;
+    }
+  }
+}
+
 bool SubmitBgra(int64_t id, const uint8_t* bytes, size_t length, uint32_t width, uint32_t height,
                 size_t stride, KdTextureSubmissionGuard guard);
 
@@ -698,7 +712,7 @@ class KdTexturePlugin : public flutter::Plugin {
             shared_->luid = (uint64_t(uint32_t(desc.AdapterLuid.HighPart)) << 32) | desc.AdapterLuid.LowPart;
           }
           const KdTextureSurfaceCallbacks surfaces = {
-            3, sizeof(KdTextureSurfaceCallbacks), RegisterVideo, TextureBackend, SubmitBgra, nullptr, SubmitDxgi, Resources,
+            4, sizeof(KdTextureSurfaceCallbacks), RegisterVideo, TextureBackend, SubmitBgra, nullptr, SubmitDxgi, Resources, DiscardDxgi,
           };
           set_surfaces(&surfaces);
         }
