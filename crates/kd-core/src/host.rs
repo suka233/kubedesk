@@ -410,7 +410,7 @@ pub struct HostHandle {
     switch_requires_console: bool,
     limits: Vec<Permission>,
     #[cfg(feature = "assist")]
-    advertisement: Mutex<Option<crate::Advertisement>>,
+    advertisement: Arc<Mutex<Option<crate::Advertisement>>>,
 }
 
 /// Server registration state for a host or controller.
@@ -505,35 +505,35 @@ impl HostHandle {
         }
         settings.managed = current.managed;
         settings.server_idle_disconnect_minutes = 0;
-        let mut state = self.node.state.lock().expect("state poisoned");
         let mut stored = settings.clone();
-        macro_rules! preserve {
-            ($field:ident, $name:literal) => {
-                if stored.managed.contains($name) {
-                    stored.$field = state.settings.host_security.$field.to_owned();
+        self.node.state.update_and_publish(
+            |state| {
+                macro_rules! preserve {
+                    ($field:ident, $name:literal) => {
+                        if stored.managed.contains($name) {
+                            stored.$field = state.host_security.$field.to_owned();
+                        }
+                    };
                 }
-            };
-        }
-        preserve!(idle_disconnect_minutes, "idleDisconnectMinutes");
-        preserve!(ip_allowlist, "ipAllowlist");
-        preserve!(lock_on_session_end, "lockOnSessionEnd");
-        preserve!(keep_awake, "keepAwake");
-        preserve!(auto_record, "autoRecord");
-        preserve!(recording_directory, "recordingDirectory");
-        preserve!(workspace_virtual_display, "workspaceVirtualDisplay");
-        preserve!(allow_remote_virtual_displays, "allowRemoteVirtualDisplays");
-        preserve!(allow_unattended_camera, "allowUnattendedCamera");
-        stored.managed.clear();
-        let old = std::mem::replace(&mut state.settings.host_security, stored);
-        if let Err(error) = state.save() {
-            state.settings.host_security = old;
-            return Err(error);
-        }
-        self.security.send_replace(settings);
-        let _ = self
-            .event_sender
-            .send(HostEvent::SecurityChanged(self.host_security()));
-        Ok(())
+                preserve!(idle_disconnect_minutes, "idleDisconnectMinutes");
+                preserve!(ip_allowlist, "ipAllowlist");
+                preserve!(lock_on_session_end, "lockOnSessionEnd");
+                preserve!(keep_awake, "keepAwake");
+                preserve!(auto_record, "autoRecord");
+                preserve!(recording_directory, "recordingDirectory");
+                preserve!(workspace_virtual_display, "workspaceVirtualDisplay");
+                preserve!(allow_remote_virtual_displays, "allowRemoteVirtualDisplays");
+                preserve!(allow_unattended_camera, "allowUnattendedCamera");
+                stored.managed.clear();
+                state.host_security = stored;
+            },
+            || {
+                self.security.send_replace(settings);
+                let _ = self
+                    .event_sender
+                    .send(HostEvent::SecurityChanged(self.host_security()));
+            },
+        )
     }
     /// Whether a settings PIN exists in the hosting process.
     pub fn has_settings_pin(&self) -> bool {
@@ -704,17 +704,17 @@ impl HostHandle {
     /// Advertises only identity hints on the LAN, or withdraws the advertisement.
     #[cfg(feature = "assist")]
     pub fn set_lan_discovery(&self, enabled: bool) -> Result<()> {
-        let mut advertisement = self.advertisement.lock().expect("discovery poisoned");
-        advertisement.take();
-        if enabled && self.node.proxy().is_none() {
-            *advertisement = Some(kd_assist::lan::advertise(
-                &self.node.session_id(),
-                &self.node.name(),
-                &self.node.fingerprint(),
-                self.node.local_addr()?.port(),
-            )?);
-        }
-        Ok(())
+        update_advertisement(&self.node, &self.advertisement, enabled)
+    }
+
+    /// Sets the LAN advertisement without waiting for socket setup on the session thread.
+    #[cfg(feature = "assist")]
+    pub async fn set_lan_discovery_async(&self, enabled: bool) -> Result<()> {
+        let node = self.node.clone();
+        let advertisement = self.advertisement.clone();
+        tokio::task::spawn_blocking(move || update_advertisement(&node, &advertisement, enabled))
+            .await
+            .map_err(std::io::Error::other)?
     }
     /// Next host event; a lag error means the application must refresh its state.
     pub async fn next_event(
@@ -1061,8 +1061,11 @@ impl Node {
             kd_proto::validate_device_id(id)
                 .map_err(|error| Error::Configuration(error.to_string()))?;
         }
-        if config.password.is_some() {
-            self.set_password(config.password.take())?;
+        if let Some(password) = config.password.take() {
+            let node = self.clone();
+            tokio::task::spawn_blocking(move || node.set_password(Some(password)))
+                .await
+                .map_err(std::io::Error::other)??;
         }
         #[cfg(all(windows, feature = "screen"))]
         tokio::task::spawn_blocking(|| {
@@ -1197,6 +1200,15 @@ impl Node {
         let switch_responder = SwitchResponder::default();
         let switch_tickets = Arc::new(Tickets::default());
         let switch_requires_console = config.windows_sessions.is_some();
+        #[cfg(feature = "assist")]
+        let keep_awake = {
+            let (desired, updates) = watch::channel(false);
+            tokio::spawn(crate::host_security::manage_keep_awake(
+                updates,
+                events.clone(),
+            ));
+            desired
+        };
         let delegate = Rc::new(Callbacks {
             force_confirmation: force_confirmation.clone(),
             node: self.clone(),
@@ -1208,6 +1220,8 @@ impl Node {
             security: security.clone(),
             #[cfg(feature = "assist")]
             presence: std::cell::RefCell::new(Default::default()),
+            #[cfg(feature = "assist")]
+            keep_awake,
             effective: effective.clone(),
             local: config.policy,
             clipboard: config.clipboard,
@@ -1285,7 +1299,7 @@ impl Node {
             switch_tickets,
             switch_requires_console,
             #[cfg(feature = "assist")]
-            advertisement: Mutex::new(None),
+            advertisement: Arc::new(Mutex::new(None)),
         };
         Ok((handle, initial_password))
     }
@@ -1294,28 +1308,50 @@ impl Node {
     pub fn set_password(&self, password: Option<String>) -> Result<()> {
         self.require_settings_unlocked()?;
         let password = password.map(Zeroizing::new);
-        let verifier = password
-            .as_ref()
-            .map(|password| PasswordVerifier::new(password.as_bytes()))
-            .transpose()?;
-        let mut state = self.state.lock().expect("state poisoned");
+        let verifier = kd_session::runtime::in_runtime_operation(
+            kd_session::runtime::RuntimeOperation::LocalState,
+            || {
+                password
+                    .as_ref()
+                    .map(|password| PasswordVerifier::new(password.as_bytes()))
+                    .transpose()
+            },
+        )?;
         let set_at = verifier.as_ref().map(|_| SystemTime::now());
         let record = verifier.as_ref().map(|verifier| {
             let mut record = PasswordRecord::from_verifier(verifier);
             record.set_at = set_at;
             record
         });
-        let previous = std::mem::replace(&mut state.settings.fixed_password, record);
-        if let Err(error) = state.save() {
-            state.settings.fixed_password = previous;
-            return Err(error);
-        }
-        let mut policy = self.policy.lock().expect("auth policy poisoned");
-        policy.fixed_password = verifier;
-        policy.fixed_password_set_at = set_at;
-        policy.limiter.password_refreshed();
-        Ok(())
+        self.state.update_and_publish(
+            |settings| settings.fixed_password = record,
+            || {
+                let mut policy = self.policy.lock().expect("auth policy poisoned");
+                policy.fixed_password = verifier;
+                policy.fixed_password_set_at = set_at;
+                policy.limiter.password_refreshed();
+            },
+        )
     }
+}
+
+#[cfg(feature = "assist")]
+fn update_advertisement(
+    node: &Node,
+    advertisement: &Mutex<Option<crate::Advertisement>>,
+    enabled: bool,
+) -> Result<()> {
+    let mut advertisement = advertisement.lock().expect("discovery poisoned");
+    advertisement.take();
+    if enabled && node.proxy().is_none() {
+        *advertisement = Some(kd_assist::lan::advertise(
+            &node.session_id(),
+            &node.name(),
+            &node.fingerprint(),
+            node.local_addr()?.port(),
+        )?);
+    }
+    Ok(())
 }
 
 struct Callbacks {
@@ -1323,6 +1359,8 @@ struct Callbacks {
     security: watch::Sender<crate::HostSecuritySettings>,
     #[cfg(feature = "assist")]
     presence: std::cell::RefCell<crate::host_security::SessionPresence>,
+    #[cfg(feature = "assist")]
+    keep_awake: watch::Sender<bool>,
     force_confirmation: Arc<AtomicBool>,
     #[cfg(feature = "agent")]
     agent: Arc<crate::agent::Registry>,
@@ -1391,15 +1429,12 @@ impl Callbacks {
     }
 
     #[cfg(feature = "assist")]
-    fn update_presence(&self, session_id: &str) {
-        if let Err(error) = self
+    fn update_presence(&self) {
+        let desired = self
             .presence
-            .borrow_mut()
-            .keep_awake(self.security.borrow().keep_awake)
-        {
-            tracing::warn!(%session_id, %error, "could not update host keep-awake state");
-            let _ = self.events.send(HostEvent::Error(error.to_string()));
-        }
+            .borrow()
+            .keep_awake(self.security.borrow().keep_awake);
+        self.keep_awake.send_replace(desired);
     }
 }
 
@@ -1907,7 +1942,7 @@ impl HostDelegate for Delegate {
                 .presence
                 .borrow_mut()
                 .start(&self.session_id, permissions.contains(&Permission::Input));
-            self.shared.update_presence(&self.session_id);
+            self.shared.update_presence();
         }
         let _ = self.shared.events.send(HostEvent::SessionStarted {
             session_id: self.session_id.clone(),
@@ -1924,7 +1959,7 @@ impl HostDelegate for Delegate {
         #[cfg(feature = "assist")]
         {
             let lock = self.shared.presence.borrow_mut().end(&self.session_id);
-            self.shared.update_presence(&self.session_id);
+            self.shared.update_presence();
             let system = self.windows.as_ref().map_or_else(
                 || Some(self.shared.assistance.system.clone()),
                 |windows| windows.system.borrow().clone(),
@@ -1932,7 +1967,12 @@ impl HostDelegate for Delegate {
             if lock
                 && self.shared.security.borrow().lock_on_session_end
                 && let Some(system) = system
-                && let Err(error) = system.power(kd_assist::system::PowerAction::Lock)
+                && let Err(error) = tokio::task::spawn_blocking(move || {
+                    system.power(kd_assist::system::PowerAction::Lock)
+                })
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|result| result.map_err(std::io::Error::other))
             {
                 tracing::warn!(session_id = %self.session_id, %error, "could not lock desktop after session ended");
                 let _ = self.shared.events.send(HostEvent::Error(error.to_string()));
@@ -2207,7 +2247,7 @@ async fn serve(
                             let key = PublicIdentity::from_bytes(incoming.controller_public_key.as_slice().try_into().map_err(|_| Error::Connection("invalid controller key".into()))?)?;
                             let token = incoming.token.as_slice().try_into().map_err(|_| Error::Connection("invalid session token".into()))?;
                             let scope = node.server.as_deref().unwrap_or_default();
-                            let interfaces = node.interface_snapshot();
+                            let interfaces = node.read_interface_snapshot().await;
                             let attempt = Attempt { role: Role::Device, token, peer_key: key, peer_id: &incoming.controller_id, candidates: &incoming.controller_candidates, interfaces: &interfaces, control: &control, path: ConnectionPath::Auto, scope, session_id: &session_id };
                             let candidate = tokio::select! { result = race::race(&node, attempt) => result?, _ = terminated(commands.clone()) => return Ok(()) };
                             run_host(&node, candidate, scope, delegate.clone(), resources, stop, commands, session_id.clone(), hosted, Some(control.clone()), Some(incoming), false)
@@ -2264,7 +2304,7 @@ async fn serve(
                 sessions.spawn_local(async move {
                     let result = async {
                         let key = PublicIdentity::from_bytes(link.peer_public_key())?;
-                        let interfaces = node.interface_snapshot();
+                        let interfaces = node.read_interface_snapshot().await;
                         let mut candidate = race::handshake(&node, Box::new(link), Role::Device, "", Some(key), "direct-host", Some(&interfaces)).await?;
                         race::await_selection(&mut candidate).await?;
                         let local_id = race::local_session_id(&candidate.session);
@@ -2515,16 +2555,19 @@ async fn run_host(
         let direct_native = callbacks.default_resources && windows.is_none() && service_desktop.is_none();
         #[cfg(target_os = "linux")]
         let direct_native = direct_native && !portal_host;
-        hello.relative_mouse = !agent_verified && !callbacks.pattern
-            && prepared.as_ref().map_or_else(
-                || windows.as_ref().map_or_else(
-                    || direct_native
-                        && cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
-                        && kd_input::permission_status() == kd_input::PermissionStatus::Granted,
-                    |connection| connection.provider.supports_relative_mouse(),
-                ),
-                |resources| resources.input.supports_relative_mouse(),
-            );
+        hello.relative_mouse = if agent_verified || callbacks.pattern {
+            false
+        } else if let Some(resources) = &prepared {
+            resources.input.supports_relative_mouse()
+        } else if let Some(connection) = &windows {
+            connection.provider.supports_relative_mouse()
+        } else if direct_native && cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) {
+            tokio::task::spawn_blocking(kd_input::permission_status)
+                .await
+                .is_ok_and(|permission| permission == kd_input::PermissionStatus::Granted)
+        } else {
+            false
+        };
     }
     if let Some(windows) = &windows {
         windows.advertise(&mut hello);
@@ -2645,10 +2688,10 @@ async fn run_host(
         return Ok(());
     }
     delegate.controller_platform.set(candidate.session.ready().expect("authenticated").peer_platform);
-    if let Err(error) = node.peer_store(scope).commit(
+    if let Err(error) = node.peer_store(scope).commit_on_worker(
         &candidate.session.info().peer.id,
         candidate.session.info().peer_identity,
-    ) {
+    ).await {
         let _ = candidate
             .session
             .close(kd_proto::v1::CloseReason::AuthFailed)
@@ -2771,6 +2814,13 @@ async fn run_host(
                 .iter()
                 .any(|permission| matches!(permission, Permission::View | Permission::Input | Permission::Annotation)) =>
             {
+                #[cfg(any(target_os = "macos", windows))]
+                if callbacks.default_resources && !callbacks.pattern {
+                    crate::resources::native_resources_for_session().await?
+                } else {
+                    resource_factory()?
+                }
+                #[cfg(not(any(target_os = "macos", windows)))]
                 resource_factory()?
             }
             None => pattern_resources()?,
@@ -2791,7 +2841,7 @@ async fn run_host(
     #[cfg(feature = "screen")]
     let unattended = delegate.approval.get() == crate::SessionApproval::Automatic;
     let selected_console = windows.as_ref().map(|windows| windows.selected_console.subscribe());
-    let (driver, handle) = HostSession::new(candidate.session, resources, Box::new(delegate))?;
+    let (driver, handle) = HostSession::new_async(candidate.session, resources, Box::new(delegate)).await?;
     if grants_changed {
         desired.clone_from(&ceiling);
         directive_sender.send_modify(|directive| directive.ceiling = Some(ceiling.clone()));
@@ -2839,8 +2889,11 @@ async fn run_host(
     }
     driver = driver.with_idle_timeout(crate::policy::stricter_idle(security.borrow().idle_disconnect_minutes, policy.borrow().idle_disconnect_minutes));
     #[cfg(feature = "recording")]
-    if let Some(file) = crate::host_security::recording(node, &security.borrow())? {
-        driver = driver.with_recording(file);
+    {
+        let settings = security.borrow().clone();
+        if let Some(file) = crate::host_security::recording(node, &settings).await? {
+            driver = driver.with_recording(file);
+        }
     }
     #[cfg(feature = "recording")]
     let mut recording_settings = (security.borrow().auto_record, security.borrow().recording_directory.clone());
@@ -3095,13 +3148,13 @@ async fn run_host(
                 if let Some((camera, _)) = &camera_limits { camera.send_replace(camera_policy(&policy.borrow(), &updated)); }
                 #[cfg(feature = "recording")]
                 if recording_settings != (updated.auto_record, updated.recording_directory.clone()) {
-                    handle.set_recording(crate::host_security::recording(node, &updated)?).await?;
+                    handle.set_recording(crate::host_security::recording(node, &updated).await?).await?;
                     recording_settings = (updated.auto_record, updated.recording_directory.clone());
                 }
                 if !updated.allows(source_ip) { handle.close(kd_proto::v1::CloseReason::EndedByPolicy).await?; break driver.await.map(|_| ()).map_err(Error::from); }
                 handle.set_idle_timeout(crate::policy::stricter_idle(updated.idle_disconnect_minutes, policy.borrow().idle_disconnect_minutes)).await?;
                 #[cfg(feature = "assist")]
-                callbacks.update_presence(&session_id);
+                callbacks.update_presence();
             }
             change = policy.changed() => {
                 if change.is_err() { continue; }

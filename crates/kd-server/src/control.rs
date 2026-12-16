@@ -30,6 +30,8 @@ use crate::{
 };
 use serde_json::json;
 
+const CONTROL_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+
 pub(crate) async fn serve(
     state: Arc<State>,
     link: Arc<dyn Link>,
@@ -116,7 +118,7 @@ async fn handle(
             message = receive.recv() => {
                 if let Some(payload) = message.and_then(|m: RendezvousMessage| m.payload) { channel.send(payload).await?; }
             }
-            _ = tokio::time::sleep_until(last_seen + Duration::from_secs(15)) => bail!("heartbeat timeout"),
+            _ = tokio::time::sleep_until(last_seen + CONTROL_IDLE_TIMEOUT) => bail!("heartbeat timeout"),
         }
     }
 }

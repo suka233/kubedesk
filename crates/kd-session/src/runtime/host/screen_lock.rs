@@ -10,22 +10,20 @@ pub(super) async fn changed(changes: &mut Option<watch::Receiver<()>>) {
 }
 
 impl HostSession {
-    pub(super) fn read_macos_screen_lock(&self) -> Option<bool> {
-        self.features
-            .as_ref()
-            .and_then(super::super::features::Features::macos_screen_locked)
+    pub(super) async fn read_macos_screen_lock(&self) -> Option<bool> {
+        self.features.as_ref()?.macos_screen_locked().await
     }
 
     pub(super) fn macos_locked(&self) -> bool {
         self.macos_screen_locked == Some(true)
     }
 
-    pub(super) fn poll_screen_lock(
+    pub(super) async fn poll_screen_lock(
         &mut self,
         capture: &mut Option<Capture>,
         concurrent: &mut [Capture],
     ) -> bool {
-        let Some(locked) = self.read_macos_screen_lock() else {
+        let Some(locked) = self.read_macos_screen_lock().await else {
             return false;
         };
         let previous = self.macos_screen_locked.replace(locked);

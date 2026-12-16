@@ -1,5 +1,7 @@
 //! Tokio session drivers. Platform objects stay on the thread polling `run`.
 
+mod activity;
+pub use activity::{RuntimeActivity, RuntimeOperation, in_runtime_operation};
 mod auth;
 mod codec_worker;
 mod collaboration;

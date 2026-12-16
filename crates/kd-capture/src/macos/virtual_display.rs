@@ -953,6 +953,12 @@ impl VirtualDisplay {
         let _ = self.commands.send(Command::Release);
     }
 
+    /// Releases the display on its owning thread without waiting for its reply on drop.
+    pub fn release_in_background(mut self) {
+        self.schedule_release();
+        self.removed.take();
+    }
+
     fn request_release(&mut self, timeout: Duration) -> Result<()> {
         if let Some(removed) = self.removed.take() {
             self.schedule_release();

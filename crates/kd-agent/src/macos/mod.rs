@@ -83,6 +83,7 @@ pub fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let handoff = kd_core::internal::kd_capture::run_macos_accessory(move || {
+        kd_core::internal::prioritize_runtime_thread();
         kd_sdk::run(serve(directory))?
     })??;
     drop(lock);
@@ -109,9 +110,10 @@ struct NativeConsent {
     indicator: RefCell<Option<tokio::task::AbortHandle>>,
 }
 impl NativeConsent {
-    fn console_user(&self) -> bool {
-        fs::metadata("/dev/console").is_ok_and(|console| console.uid() == self.uid)
+    async fn console_user(&self) -> bool {
+        is_console_user(self.uid).await
     }
+
     fn indicator(&self) {
         if let Some(task) = self.indicator.borrow_mut().take() {
             task.abort();
@@ -121,25 +123,23 @@ impl NativeConsent {
             return;
         }
         let host = self.host.clone();
-        if !self.console_user() {
-            if let Some(host) = host.upgrade() {
-                host.disconnect_all_with_reason(
-                    kd_core::internal::kd_proto::v1::CloseReason::HostShutdown,
-                );
-            }
-            return;
-        }
         let language = Language::current();
         let text = language.active(active, agents, 0, &self.controllers.borrow());
         let uid = self.uid;
         let task = tokio::task::spawn_local(async move {
+            use kd_core::internal::kd_proto::v1::CloseReason;
+            if !is_console_user(uid).await {
+                if let Some(host) = host.upgrade() {
+                    host.disconnect_all_with_reason(CloseReason::HostShutdown);
+                }
+                return;
+            }
             let mut command = tokio::process::Command::new("/usr/bin/osascript");
             command.args(["-e", "on run argv\ndisplay dialog (item 1 of argv) with title (item 2 of argv) buttons {item 3 of argv} default button (item 3 of argv)\nend run", "--", &text, kd_core::build_config().product_name, language.disconnect()]).kill_on_drop(true);
-            use kd_core::internal::kd_proto::v1::CloseReason;
             let reason = tokio::select! {
                 output = command.output() => if output.is_ok_and(|output| output.status.success()) { CloseReason::DisconnectedByHost } else { CloseReason::EndedByPolicy },
                 _ = async {
-                    while fs::metadata("/dev/console").is_ok_and(|console| console.uid() == uid) { tokio::time::sleep(Duration::from_millis(100)).await; }
+                    while is_console_user(uid).await { tokio::time::sleep(Duration::from_millis(100)).await; }
                 } => CloseReason::HostShutdown,
             };
             // Closing or failing to show the indicator cannot leave control hidden.
@@ -150,6 +150,13 @@ impl NativeConsent {
         *self.indicator.borrow_mut() = Some(task.abort_handle());
     }
 }
+
+async fn is_console_user(uid: u32) -> bool {
+    tokio::fs::metadata("/dev/console")
+        .await
+        .is_ok_and(|console| console.uid() == uid)
+}
+
 impl Drop for NativeConsent {
     fn drop(&mut self) {
         if let Some(task) = self.indicator.get_mut().take() {
@@ -178,16 +185,16 @@ impl Fallback for NativeConsent {
                 .collect::<Vec<_>>(),
             request.first_contact,
         );
-        self.console_user()
+        self.console_user().await
             && native_consent(text, language, request.first_contact).await
-            && self.console_user()
+            && self.console_user().await
     }
 
     async fn agent(&self, _: u64, method: String, params: Value) -> bool {
         let language = Language::current();
-        self.console_user()
+        self.console_user().await
             && native_consent(language.agent(&method, &params), language, false).await
-            && self.console_user()
+            && self.console_user().await
     }
     fn controllers(&self, controllers: Vec<(String, String)>) {
         if *self.controllers.borrow() != controllers {
@@ -249,7 +256,7 @@ async fn host(directory: &Path, config: &Config, online: bool) -> anyhow::Result
     if online && (config.server.is_empty() || server_key.is_none()) {
         bail!("configure a trusted server before enabling the service");
     }
-    let desk = Node::new(NodeConfig {
+    let node_config = NodeConfig {
         data_dir: Some(app_data.join("core")),
         server: Some(if online {
             config.server.clone()
@@ -259,10 +266,12 @@ async fn host(directory: &Path, config: &Config, online: bool) -> anyhow::Result
         server_key: if online { server_key } else { None },
         proxy: config.proxy.as_deref().map(str::parse).transpose()?,
         ..Default::default()
-    })?;
+    };
+    let desk = tokio::task::spawn_blocking(move || Node::new(node_config)).await??;
     let update_gate = Arc::new(kd_core::UpdateGate::default());
     desk.set_update_gate(update_gate.clone());
-    let prefs = fs::read(app_data.join("desktop.json"))
+    let prefs = tokio::fs::read(app_data.join("desktop.json"))
+        .await
         .ok()
         .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
         .unwrap_or_default();
@@ -306,7 +315,7 @@ async fn host(directory: &Path, config: &Config, online: bool) -> anyhow::Result
         handle.set_one_time_password_length(length as usize)?;
     }
     let events = handle.subscribe();
-    let uid = fs::metadata(directory)?.uid();
+    let uid = tokio::fs::metadata(directory).await?.uid();
     let state = Panel::start(
         &desk,
         handle.clone(),
@@ -337,13 +346,13 @@ async fn host(directory: &Path, config: &Config, online: bool) -> anyhow::Result
 
 async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
     let socket = directory.join("control.sock");
-    if socket.exists() {
-        fs::remove_file(&socket)?;
+    if tokio::fs::try_exists(&socket).await? {
+        tokio::fs::remove_file(&socket).await?;
     }
     let listener = UnixListener::bind(&socket)?;
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    tokio::fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).await?;
     let config_path = directory.join("agent.json");
-    let mut config: Config = match fs::read(&config_path) {
+    let mut config: Config = match tokio::fs::read(&config_path).await {
         Ok(data) => serde_json::from_slice(&data)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Config::default(),
         Err(e) => return Err(e.into()),
@@ -365,7 +374,7 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
             accepted = listener.accept() => {
                 last_request = Instant::now();
                 let (stream, _) = accepted?;
-                let uid = fs::metadata(&directory)?.uid();
+                let uid = tokio::fs::metadata(&directory).await?.uid();
                 if !stream.peer_cred().is_ok_and(|peer| peer.uid() == uid) {
                     continue;
                 }
@@ -387,8 +396,14 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
                                 .unwrap_or((0, Duration::from_secs(24 * 60 * 60)));
                             return Ok(json!({"active":active,"idleMillis":idle.as_millis()}));
                         },
-                        "screenRecording" => kd_sdk::permissions::request(kd_sdk::permissions::SystemPermission::ScreenRecording)?,
-                        "accessibility" => kd_sdk::permissions::request(kd_sdk::permissions::SystemPermission::Accessibility)?,
+                        "screenRecording" | "accessibility" => {
+                            let permission = if method == "screenRecording" {
+                                kd_sdk::permissions::SystemPermission::ScreenRecording
+                            } else {
+                                kd_sdk::permissions::SystemPermission::Accessibility
+                            };
+                            tokio::task::spawn_blocking(move || kd_sdk::permissions::request(permission)).await??;
+                        },
                         "configure" => {
                             if config.enabled { bail!("stop the service before changing its server"); }
                             let server = request["server"].as_str().context("missing server")?;
@@ -401,7 +416,7 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
                                 proxy: request_proxy(&request)?,
                                 ..config.clone()
                             };
-                            save(&config_path, &next)?;
+                            save(&config_path, &next).await?;
                             config = next;
                         },
                         "setProxy" => {
@@ -411,14 +426,14 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
                                 if config.enabled {
                                     running.as_ref().context("helper stopped")?.desk.require_settings_unlocked()?;
                                     let authorization = stop_running(&mut running).await?;
-                                    if let Err(error) = save(&config_path, &next) {
+                                    if let Err(error) = save(&config_path, &next).await {
                                         network_error = start_running(&mut running, &directory, &config, authorization).await?;
                                         return Err(error);
                                     }
                                     config = next;
                                     network_error = start_running(&mut running, &directory, &config, authorization).await?;
                                 } else {
-                                    save(&config_path, &next)?;
+                                    save(&config_path, &next).await?;
                                     config = next;
                                 }
                             }
@@ -427,7 +442,7 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
                             if config.server.is_empty() || config.server_key.is_empty() { bail!("configure a trusted server first"); }
                             let next = Config { enabled: true, ..config.clone() };
                             network_error = start_running(&mut running, &directory, &next, None).await?;
-                            if let Err(error) = save(&config_path, &next) {
+                            if let Err(error) = save(&config_path, &next).await {
                                 stop_running(&mut running).await?;
                                 return Err(error);
                             }
@@ -437,7 +452,7 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
                             running.as_ref().context("helper stopped")?.desk.require_settings_unlocked()?;
                             let authorization = stop_running(&mut running).await?;
                             let next = Config { enabled: false, ..config.clone() };
-                            if let Err(error) = save(&config_path, &next) {
+                            if let Err(error) = save(&config_path, &next).await {
                                 network_error = start_running(&mut running, &directory, &config, authorization).await?;
                                 return Err(error);
                             }
@@ -481,7 +496,7 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
                         },
                         _ => bail!("unknown agent command"),
                     }
-                    let permissions = kd_sdk::permissions::check();
+                    let permissions = tokio::task::spawn_blocking(kd_sdk::permissions::check).await?;
                     if method == "status" && !paused && permission_probe.needs_restart(
                         permissions.screen_recording, Instant::now(), screen_recording::probe(),
                     ).await {
@@ -523,7 +538,7 @@ async fn serve(directory: PathBuf) -> anyhow::Result<Option<UnixStream>> {
     };
     drop(listener);
     let shutdown: anyhow::Result<()> = async {
-        let unlink = fs::remove_file(socket);
+        let unlink = tokio::fs::remove_file(socket).await;
         if let Some(instance) = running {
             let stopped = instance.handle.shutdown().await;
             instance.panel.shutdown().await;
@@ -583,18 +598,23 @@ fn request_proxy(request: &Value) -> anyhow::Result<Option<String>> {
     Ok(Some(url.clone()))
 }
 
-fn save(path: &Path, config: &Config) -> anyhow::Result<()> {
-    let temp = path.with_extension("tmp");
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temp)?;
-    file.write_all(&serde_json::to_vec(config)?)?;
-    file.sync_all()?;
-    fs::rename(temp, path)?;
-    Ok(())
+async fn save(path: &Path, config: &Config) -> anyhow::Result<()> {
+    let path = path.to_owned();
+    let config = config.clone();
+    tokio::task::spawn_blocking(move || {
+        let temp = path.with_extension("tmp");
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(&serde_json::to_vec(&config)?)?;
+        file.sync_all()?;
+        fs::rename(temp, path)?;
+        Ok(())
+    })
+    .await?
 }

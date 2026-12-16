@@ -357,20 +357,24 @@ impl Node {
         remember: bool,
     ) -> Result<RemoteSession> {
         let supplied = config.password.take().map(Zeroizing::new);
-        let entry = if remember || supplied.is_none() {
-            self.saved_password(target_id)?
+        let (entry, stored) = if remember || supplied.is_none() {
+            let node = self.clone();
+            let peer = target_id.to_owned();
+            let use_stored = supplied.is_none();
+            tokio::task::spawn_blocking(move || {
+                let entry = node.saved_password(&peer)?;
+                let stored = match &entry {
+                    Some(entry) if use_stored => {
+                        entry.read().map_err(Error::SavedPasswordStorage)?
+                    }
+                    _ => None,
+                };
+                Ok::<_, Error>((entry, stored))
+            })
+            .await
+            .map_err(std::io::Error::other)??
         } else {
-            None
-        };
-        let stored = if supplied.is_none() {
-            entry
-                .as_ref()
-                .map(SavedPassword::read)
-                .transpose()
-                .map_err(Error::SavedPasswordStorage)?
-                .flatten()
-        } else {
-            None
+            (None, None)
         };
         let attempt = ViewerAttempt {
             password: supplied
@@ -390,7 +394,11 @@ impl Node {
                     && fixed
                     && let (Some(entry), Some(password)) = (entry, supplied)
                 {
-                    match entry.write(&password) {
+                    match tokio::task::spawn_blocking(move || entry.write(&password))
+                        .await
+                        .map_err(std::io::Error::other)
+                        .and_then(|result| result)
+                    {
                         Ok(()) => session.password_saved = true,
                         Err(error) => tracing::warn!(%error, "Could not save connection password"),
                     }
@@ -402,8 +410,9 @@ impl Node {
                     && password_rejected(&error)
                     && let (Some(entry), Some(rejected)) = (entry, stored)
                 {
-                    entry
-                        .forget_if_unchanged(&rejected)
+                    tokio::task::spawn_blocking(move || entry.forget_if_unchanged(&rejected))
+                        .await
+                        .map_err(std::io::Error::other)?
                         .map_err(Error::SavedPasswordStorage)?;
                     return Err(Error::SavedPasswordRejected);
                 }
@@ -470,7 +479,7 @@ impl Node {
             .map_err(|error| Error::Configuration(error.to_string()))?;
         let target_id = target_id.to_ascii_lowercase();
         let control = self.server_control().await?;
-        let interfaces = self.interface_snapshot();
+        let interfaces = self.read_interface_snapshot().await;
         let candidates = self.candidates_from_interfaces(&interfaces)?;
         self.register_viewer(&control, &candidates).await?;
         let plan = control
@@ -559,7 +568,7 @@ impl Node {
         }
         let expected = expected_key.map(PublicIdentity::from_bytes).transpose()?;
         let endpoint = self.direct_endpoint()?;
-        let interfaces = self.interface_snapshot();
+        let interfaces = self.read_interface_snapshot().await;
         let link = if let Some(key) = expected {
             endpoint.connect(address, key.to_bytes()).await?
         } else {
@@ -735,10 +744,14 @@ impl Node {
             candidate.session.shutdown().await;
             return Err(kd_session::Error::PermissionDenied.into());
         }
-        if let Err(error) = self.peer_store(scope).commit(
-            &candidate.session.info().peer.id,
-            candidate.session.info().peer_identity,
-        ) {
+        if let Err(error) = self
+            .peer_store(scope)
+            .commit_on_worker(
+                &candidate.session.info().peer.id,
+                candidate.session.info().peer_identity,
+            )
+            .await
+        {
             let _ = candidate.session.close(wire::CloseReason::AuthFailed).await;
             candidate.session.shutdown().await;
             return Err(error);
@@ -903,7 +916,11 @@ impl Node {
             .await
             && !macs.is_empty()
         {
-            self.remember_macs(&session.peer.id, macs)?;
+            let node = self.clone();
+            let id = session.peer.id.clone();
+            tokio::task::spawn_blocking(move || node.remember_macs(&id, macs))
+                .await
+                .map_err(std::io::Error::other)??;
         }
         Ok(session)
     }

@@ -313,7 +313,7 @@ impl Root {
         request: HostElevationRequest,
         mut lease: native::Lease,
     ) -> Result<(), BridgeError> {
-        let controller = match self.app_desk(true) {
+        let controller = match self.app_desk(true).await {
             Ok(controller) => controller,
             Err(error) => {
                 fail(&request, "controller_unavailable").await;

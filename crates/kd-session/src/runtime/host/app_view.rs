@@ -255,10 +255,18 @@ pub trait AppViewLease: Send {
 pub trait AppViewBackend {
     /// Current host settings, OS support and OS permissions.
     fn availability(&self) -> Status;
+    /// Checks availability without a synchronous wait when the backend requires native I/O.
+    async fn availability_async(&self) -> Status {
+        self.availability()
+    }
     /// Lists locally discovered applications with IDs scoped to this backend.
     async fn list(&self) -> Outcome<Vec<wire::WorkspaceApp>>;
     /// Checks that the requested ID was issued for this session.
     fn knows_app(&self, app_id: u64) -> bool;
+    /// Checks the catalog on its worker when it shares a native desktop resource.
+    async fn knows_app_async(&self, app_id: u64) -> bool {
+        self.knows_app(app_id)
+    }
     /// Enumerates top-level windows of a catalog app without activating it.
     async fn list_windows(&self, _app_id: u64) -> Outcome<wire::AppViewWindowCatalog> {
         Err(Status::Unsupported)
@@ -594,17 +602,17 @@ impl HostSession {
             )
     }
 
-    pub(super) fn app_view_availability(&self, grants: &[Permission]) -> AppViewAvailability {
+    pub(super) async fn app_view_availability(&self, grants: &[Permission]) -> AppViewAvailability {
         let status = if !self.app_view_negotiated() {
             Status::Unspecified
         } else if !grants.contains(&Permission::View) {
             Status::ViewDenied
         } else if !grants.contains(&Permission::Input) {
             Status::InputDenied
+        } else if let Some(backend) = &self.app_view_backend {
+            backend.availability_async().await
         } else {
-            self.app_view_backend
-                .as_ref()
-                .map_or(Status::Unsupported, |backend| backend.availability())
+            Status::Unsupported
         };
         if matches!(status, Status::Success | Status::Occupied) {
             let member = self.collaboration();
@@ -750,7 +758,7 @@ impl HostSession {
         let id = request.request_id;
         let action = request.action();
         let target = self.requested_app_view(request.app_view_id);
-        let available = self.app_view_availability(grants);
+        let available = self.app_view_availability(grants).await;
         let takeover = action == Action::TakeOver;
         let list_windows = action == Action::ListWindows;
         let status = if action == Action::List {
@@ -781,7 +789,7 @@ impl HostSession {
             Status::CaptureFailed
         } else if list_windows {
             let backend = self.app_view_backend.clone().expect("app view available");
-            if backend.knows_app(request.app_id) {
+            if backend.knows_app_async(request.app_id).await {
                 self.run_app_view_job(id, async move {
                     AppViewEffect::WindowsListed(backend.list_windows(request.app_id).await)
                 });
@@ -822,11 +830,10 @@ impl HostSession {
                     Status::Occupied
                 } else if self.app_views.len() == MAX_APP_VIEWS {
                     Status::LimitReached
-                } else if !self
-                    .app_view_backend
-                    .as_ref()
-                    .is_some_and(|backend| backend.knows_app(request.app_id))
-                {
+                } else if !match &self.app_view_backend {
+                    Some(backend) => backend.knows_app_async(request.app_id).await,
+                    None => false,
+                } {
                     Status::AppNotFound
                 } else if !self.match_window_multi_display() && self.matched_display.is_some() {
                     Status::WindowBusy
@@ -1437,13 +1444,13 @@ impl HostSession {
                     .await;
             }
             AppViewEffect::WindowsListed(result) => {
-                let available = self.app_view_availability(grants);
+                let available = self.app_view_availability(grants).await;
                 let result = if available.status != Status::Success && available.occupant.is_none()
                 {
                     Err(available.status)
                 } else if self.collaboration().peer().shared_action().is_err() {
                     Err(Status::ControlRequired)
-                } else if self.macos_locked() || self.read_macos_screen_lock() == Some(true) {
+                } else if self.macos_locked() || self.read_macos_screen_lock().await == Some(true) {
                     Err(Status::CaptureFailed)
                 } else {
                     result
@@ -1482,7 +1489,7 @@ impl HostSession {
                 } else if self.collaboration().peer().shared_action().is_err() {
                     Status::ControlRequired
                 } else {
-                    self.app_view_availability(grants).status
+                    self.app_view_availability(grants).await.status
                 };
                 let status = if status == Status::Success {
                     match self.start_app_view(id, start, Some(attempt)) {
@@ -1547,10 +1554,10 @@ impl HostSession {
                 let previous = self.app_window_selections();
                 self.clear_app_view(target);
                 self.apply_window_budgets();
-                if let Err(error) = self.refresh_display_inventory() {
+                if let Err(error) = self.refresh_display_inventory().await {
                     tracing::warn!(app_view_id = target, %error, "could not refresh displays after app view restoration");
                 }
-                self.restore_focus_after_app_view_end(grants);
+                self.restore_focus_after_app_view_end(grants).await;
                 self.prune_app_window_streams(&mut video);
                 selection.retain(|&id| self.displays.get(id).is_some());
                 if grants.contains(&Permission::View) {
@@ -1584,7 +1591,7 @@ impl HostSession {
                 return Ok(());
             }
         };
-        let availability = self.app_view_availability(grants).status;
+        let availability = self.app_view_availability(grants).await.status;
         let failure = status
             .err()
             .or_else(|| {
@@ -1752,7 +1759,7 @@ impl HostSession {
             .borrow_mut()
             .insert((owner, target_id), published.clone());
         self.apply_window_budgets();
-        self.refresh_display_inventory()?;
+        self.refresh_display_inventory().await?;
         let id = self
             .displays
             .id(&published.snapshot.id)
@@ -1961,7 +1968,9 @@ impl HostSession {
         if selection.is_some() && has_display_access(grants) {
             self.session
                 .control_sender()
-                .send(message(Payload::DisplayList(self.display_list(grants))))
+                .send(message(Payload::DisplayList(
+                    self.display_list(grants).await,
+                )))
                 .await?;
         }
         let mut payload = wire::AppViewResult {
@@ -1976,9 +1985,11 @@ impl HostSession {
                 display_ids,
                 ..Default::default()
             }),
-            occupant_participant_id: (end.status == Status::Occupied)
-                .then(|| self.app_view_availability(grants).occupant)
-                .flatten(),
+            occupant_participant_id: if end.status == Status::Occupied {
+                self.app_view_availability(grants).await.occupant
+            } else {
+                None
+            },
             taken_over_by_participant_id: end.by,
             end_reason: end.reason as i32,
             key_mapping: state.and_then(|view| self.app_view_key_mapping(view.id)),

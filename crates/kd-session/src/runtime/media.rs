@@ -22,6 +22,8 @@ use kd_proto::{
 
 use crate::{Error, Result};
 
+use super::{RuntimeOperation, in_runtime_operation};
+
 #[cfg(windows)]
 use super::codec_worker::{initialize_on_worker, uses_media_foundation};
 
@@ -800,6 +802,36 @@ pub struct DisplayMap {
     virtual_ordinals: HashMap<String, u32>,
 }
 
+type CaptureInventory = (Vec<DisplayInfo>, HashMap<String, VirtualDisplayKind>);
+
+pub(super) async fn read_capture_inventory(capturer: &dyn Capturer) -> Result<CaptureInventory> {
+    if let Some(factory) = capturer.display_inventory_factory() {
+        tokio::task::spawn_blocking(move || {
+            kd_capture::with_platform_context(|| capture_inventory(&*factory()))
+        })
+        .await
+        .map_err(|_| Error::Closed)?
+    } else {
+        capture_inventory(capturer)
+    }
+}
+
+fn capture_inventory(capturer: &dyn Capturer) -> Result<CaptureInventory> {
+    in_runtime_operation(RuntimeOperation::Capture, || {
+        let displays = capturer.displays()?;
+        let kinds = displays
+            .iter()
+            .filter(|display| display.is_virtual)
+            .filter_map(|display| {
+                capturer
+                    .virtual_display_kind(&display.id)
+                    .map(|kind| (display.id.clone(), kind))
+            })
+            .collect();
+        Ok((displays, kinds))
+    })
+}
+
 impl DisplayMap {
     /// Builds one inventory to share with capture, cursor and input.
     pub fn new(displays: Vec<DisplayInfo>) -> Result<Self> {
@@ -813,8 +845,17 @@ impl DisplayMap {
         Ok(map)
     }
     pub(super) fn from_capturer(capturer: &dyn Capturer) -> Result<Self> {
-        let mut map = Self::new(capturer.displays()?)?;
-        map.classify_virtual_displays(|id| capturer.virtual_display_kind(id));
+        Self::from_inventory(capture_inventory(capturer)?)
+    }
+
+    /// Reads the desktop inventory off the session thread when the capturer supports it.
+    pub async fn from_capturer_async(capturer: &dyn Capturer) -> Result<Self> {
+        Self::from_inventory(read_capture_inventory(capturer).await?)
+    }
+
+    fn from_inventory((displays, kinds): CaptureInventory) -> Result<Self> {
+        let mut map = Self::new(displays)?;
+        map.classify_virtual_displays(|id| kinds.get(id).copied());
         Ok(map)
     }
 

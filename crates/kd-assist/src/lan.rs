@@ -87,8 +87,13 @@ fn resolved(info: &ResolvedService) -> Result<LanDevice> {
 }
 /// Collects LAN hints for a bounded duration and then closes the multicast socket.
 pub async fn discover(duration: Duration) -> Result<Vec<LanDevice>> {
-    let daemon = Advertisement(ServiceDaemon::new().map_err(mdns_error)?);
-    let events = daemon.0.browse(SERVICE_TYPE).map_err(mdns_error)?;
+    let (_daemon, events) = tokio::task::spawn_blocking(|| {
+        let daemon = Advertisement(ServiceDaemon::new().map_err(mdns_error)?);
+        let events = daemon.0.browse(SERVICE_TYPE).map_err(mdns_error)?;
+        Ok::<_, Error>((daemon, events))
+    })
+    .await
+    .map_err(|error| Error::Platform(error.to_string()))??;
     let deadline = tokio::time::sleep(duration.min(Duration::from_secs(60)));
     tokio::pin!(deadline);
     let mut found = BTreeMap::new();

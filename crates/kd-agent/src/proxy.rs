@@ -231,6 +231,18 @@ impl Capturer for Capture {
         }))
     }
 
+    fn display_inventory_factory(&self) -> Option<capture::DisplayCaptureFactory> {
+        let lease = self.lease.clone();
+        Some(Box::new(move || {
+            Box::new(Self {
+                lease,
+                capture_id: None,
+                display: None,
+                worker: None,
+            })
+        }))
+    }
+
     fn displays(&self) -> capture::Result<Vec<capture::DisplayInfo>> {
         match self
             .lease

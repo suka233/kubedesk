@@ -137,7 +137,7 @@ async fn open_remote(
     target: &SwitchTarget,
 ) -> Result<(Box<dyn Link>, ControllerHandoff, HandoffInfo)> {
     let key = target.host_key;
-    let interfaces = node.interface_snapshot();
+    let interfaces = node.read_interface_snapshot().await;
     let (link, handoff, path, session_id, direct) = match &target.route {
         ReverseRoute::Direct(address) => {
             let (link, handoff, path) =

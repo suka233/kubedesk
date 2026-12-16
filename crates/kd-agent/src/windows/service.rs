@@ -166,6 +166,7 @@ fn service_main(_: Vec<OsString>) {
             .enable_all()
             .build()?;
         let local = tokio::task::LocalSet::new();
+        kd_core::internal::prioritize_runtime_thread();
         kd_core::internal::start_runtime_watchdog(&local);
         local.block_on(&runtime, async {
             let temporary = if let Some(parent) = launch.temporary_parent {
@@ -214,6 +215,7 @@ pub fn foreground(directory: PathBuf) -> Result<()> {
         sender.send_replace(true);
     });
     let local = tokio::task::LocalSet::new();
+    kd_core::internal::prioritize_runtime_thread();
     kd_core::internal::start_runtime_watchdog(&local);
     let result = local.block_on(
         &runtime,
@@ -412,7 +414,7 @@ async fn run(
         };
         tracing::info!(id = host.id(), fingerprint = node.fingerprint(), udp = ?node.local_addr().ok(), "host ready");
         if let Some(options) = &temporary {
-            host.set_lan_discovery(options.lan_discovery)?;
+            host.set_lan_discovery_async(options.lan_discovery).await?;
             super::elevation::online(&directory)?;
             tracing::info!("temporary service signalled that the portable identity is online");
         }

@@ -19,9 +19,12 @@ pub struct RemoteVirtualDisplay {
 }
 
 /// Keeps a virtual display alive and destroys it when dropped.
+#[async_trait(?Send)]
 pub trait VirtualDisplayLease {
     /// Identifier in the capturer's native display inventory.
     fn native_id(&self) -> &str;
+    /// Releases the display before refreshing the inventory.
+    async fn release(self: Box<Self>) {}
 }
 
 /// Platform creation and local settings for remote virtual displays.
@@ -81,17 +84,17 @@ impl HostSession {
             .map_or(Status::Unsupported, |backend| backend.availability())
     }
 
-    pub(super) fn display_list(&self, grants: &[Permission]) -> wire::DisplayList {
+    pub(super) async fn display_list(&self, grants: &[Permission]) -> wire::DisplayList {
         let mut list = self.displays.display_list();
         let status = match self.virtual_display_status(grants) {
             Status::Success if self.remote_display.is_some() => Status::SessionLimit,
             status => status,
         };
         list.virtual_display_status = status as i32;
-        let match_window = self.report_match_window_status(grants);
+        let match_window = self.report_match_window_status(grants).await;
         list.match_window_status = match_window.status as i32;
         list.match_window_occupant_participant_id = match_window.occupant;
-        let app_view = self.app_view_availability(grants);
+        let app_view = self.app_view_availability(grants).await;
         self.reported_app_view_status.set(app_view);
         list.app_view_status = app_view.status as i32;
         list.app_view_occupant_participant_id = app_view.occupant;
@@ -106,13 +109,17 @@ impl HostSession {
         list
     }
 
-    pub(super) fn refresh_display_inventory(&mut self) -> Result<bool> {
-        self.refresh_display_inventory_with_remote(None)
+    pub(super) async fn refresh_display_inventory(&mut self) -> Result<bool> {
+        self.refresh_display_inventory_with_remote(None).await
     }
 
-    fn refresh_display_inventory_with_remote(&mut self, new_remote: Option<&str>) -> Result<bool> {
+    async fn refresh_display_inventory_with_remote(
+        &mut self,
+        new_remote: Option<&str>,
+    ) -> Result<bool> {
         let mut next = self.displays.clone();
-        let mut displays = self.resources.capturer.displays()?;
+        let (mut displays, virtual_kinds) =
+            crate::runtime::media::read_capture_inventory(&*self.resources.capturer).await?;
         let app_view_ids: Vec<_> = self
             .published_app_views()
             .into_iter()
@@ -160,7 +167,7 @@ impl HostSession {
             } else if remote_id == Some(id) {
                 Some(VirtualDisplayKind::Remote)
             } else {
-                self.resources.capturer.virtual_display_kind(id)
+                virtual_kinds.get(id).copied()
             }
         });
         if !changed && !kinds_changed {
@@ -208,7 +215,9 @@ impl HostSession {
                 .announce(wire::SharedAction::VirtualDisplay);
             self.session
                 .control_sender()
-                .send(message(Payload::DisplayList(self.display_list(grants))))
+                .send(message(Payload::DisplayList(
+                    self.display_list(grants).await,
+                )))
                 .await?;
         }
         self.send_virtual_display_result(request.request_id, added)
@@ -251,7 +260,10 @@ impl HostSession {
         if status != Status::Success {
             return Err(status);
         }
-        if let Err(error) = self.refresh_display_inventory_with_remote(Some(lease.native_id())) {
+        if let Err(error) = self
+            .refresh_display_inventory_with_remote(Some(lease.native_id()))
+            .await
+        {
             tracing::warn!(%error, "could not refresh displays after virtual display creation");
             return Err(Status::CreationFailed);
         }
@@ -297,17 +309,24 @@ impl HostSession {
             .await
     }
 
-    pub(super) fn destroy_virtual_display(&mut self) {
-        if let Some(display) = self.remote_display.take() {
-            drop(display);
+    pub(super) fn take_virtual_display(&mut self) -> Option<OwnedVirtualDisplay> {
+        let display = self.remote_display.take();
+        if display.is_some() {
             self.virtual_display_backend
                 .as_ref()
                 .expect("active display backend")
                 .changed(None);
         }
+        display
     }
 
-    pub(super) fn remove_virtual_display(
+    pub(super) async fn destroy_virtual_display(&mut self) {
+        if let Some(display) = self.take_virtual_display() {
+            display.lease.release().await;
+        }
+    }
+
+    pub(super) async fn remove_virtual_display(
         &mut self,
         id: u64,
         single: &mut Option<Capture>,
@@ -330,8 +349,8 @@ impl HostSession {
         concurrent.retain(|capture| capture.id != id);
         outputs.remove(&id);
         self.display_codecs.remove(&id);
-        self.destroy_virtual_display();
-        if let Err(error) = self.refresh_display_inventory() {
+        self.destroy_virtual_display().await;
+        if let Err(error) = self.refresh_display_inventory().await {
             tracing::warn!(%error, "could not refresh displays after virtual display removal");
         }
         true

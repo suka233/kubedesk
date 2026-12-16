@@ -133,7 +133,9 @@ pub mod internal {
     pub use crate::resources::native_resources_with_capture;
     #[cfg(windows)]
     pub use crate::resources::sized_pattern_resources;
-    pub use crate::runtime_watchdog::{check_runtime_heartbeat, start_runtime_watchdog};
+    pub use crate::runtime_watchdog::{
+        check_runtime_heartbeat, prioritize_runtime_thread, start_runtime_watchdog,
+    };
     #[cfg(all(feature = "workspace", target_os = "windows"))]
     pub use crate::workspace::{
         Desktop, Provider as WorkspaceProvider, ProxiedWorkspace, Registry, journal,

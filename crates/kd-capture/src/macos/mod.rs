@@ -763,6 +763,10 @@ impl Capturer for MacCapturer {
         Some(Box::new(|| Box::<Self>::default()))
     }
 
+    fn display_inventory_factory(&self) -> Option<crate::DisplayCaptureFactory> {
+        self.display_capture_factory()
+    }
+
     fn app_view_capture_factory(&self) -> Option<crate::DisplayCaptureFactory> {
         self.display_capture_factory()
     }

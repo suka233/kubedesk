@@ -99,3 +99,8 @@ tower.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "macos_main_thread"
+harness = false
+required-features = ["screen"]

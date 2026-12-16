@@ -17,7 +17,7 @@ use crate::{Error, Result};
 #[cfg(windows)]
 mod windows_private;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     pub device_name: String,
@@ -36,7 +36,7 @@ pub(crate) struct Settings {
     pub workspace_zoom: BTreeMap<String, BTreeMap<String, i32>>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct PasswordRecord {
     salt: [u8; 16],
     hash: [u8; 32],
@@ -80,6 +80,50 @@ pub(crate) struct State {
     pub dir: PathBuf,
     pub settings: Settings,
     _lock: File,
+}
+
+pub(crate) struct SharedState {
+    current: std::sync::Mutex<State>,
+    writer: std::sync::Mutex<()>,
+}
+
+impl SharedState {
+    pub(crate) fn new(state: State) -> Self {
+        Self {
+            current: std::sync::Mutex::new(state),
+            writer: std::sync::Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, State>> {
+        self.current.lock()
+    }
+
+    pub(crate) fn update(&self, edit: impl FnOnce(&mut Settings)) -> Result<()> {
+        self.update_and_publish(edit, || {})
+    }
+
+    pub(crate) fn update_and_publish(
+        &self,
+        edit: impl FnOnce(&mut Settings),
+        publish: impl FnOnce(),
+    ) -> Result<()> {
+        use kd_session::runtime::{RuntimeOperation, in_runtime_operation};
+
+        in_runtime_operation(RuntimeOperation::LocalState, || {
+            // Serialize writers while readers continue to see the last committed settings.
+            let _writer = self.writer.lock().expect("settings writer poisoned");
+            let (dir, mut settings) = {
+                let state = self.lock().expect("state poisoned");
+                (state.dir.clone(), state.settings.clone())
+            };
+            edit(&mut settings);
+            State::save_settings(&dir, &settings)?;
+            self.lock().expect("state poisoned").settings = settings;
+            publish();
+            Ok(())
+        })
+    }
 }
 
 impl State {
@@ -267,11 +311,15 @@ impl State {
     }
 
     pub fn save(&self) -> Result<()> {
+        Self::save_settings(&self.dir, &self.settings)
+    }
+
+    fn save_settings(dir: &Path, settings: &Settings) -> Result<()> {
         let encoded = zeroize::Zeroizing::new(
-            toml::to_string_pretty(&self.settings)
+            toml::to_string_pretty(settings)
                 .map_err(|error| Error::Configuration(error.to_string()))?,
         );
-        let temporary = self.dir.join(".settings.tmp");
+        let temporary = dir.join(".settings.tmp");
         let mut file = private_options()
             .create(true)
             .truncate(true)
@@ -279,7 +327,7 @@ impl State {
         file.write_all(encoded.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(temporary, self.dir.join("settings.toml"))?;
+        std::fs::rename(temporary, dir.join("settings.toml"))?;
         Ok(())
     }
 }
@@ -344,39 +392,76 @@ fn needs_owner_repair(owner_sid: &str) -> bool {
 
 #[derive(Clone)]
 pub(crate) struct Peers {
-    pub store: Arc<Mutex<JsonKnownPeers>>,
+    pub store: Arc<PeerStore>,
     pub scope: String,
+}
+
+pub(crate) struct PeerStore {
+    cache: Mutex<JsonKnownPeers>,
+    writer: Mutex<()>,
+}
+
+impl PeerStore {
+    pub(crate) fn new(cache: JsonKnownPeers) -> Self {
+        Self {
+            cache: Mutex::new(cache),
+            writer: Mutex::new(()),
+        }
+    }
+
+    fn update(&self, id: &str, presented: PublicIdentity, replace: bool) -> Result<()> {
+        use kd_session::runtime::{RuntimeOperation, in_runtime_operation};
+
+        in_runtime_operation(RuntimeOperation::LocalState, || {
+            let _writer = self.writer.lock().expect("peer writer poisoned");
+            let mut next = {
+                let cache = self.cache.lock().expect("peer store poisoned");
+                if !replace
+                    && let Some(cached) = cache.get(id)?
+                    && cached != presented
+                {
+                    return Err(Error::PeerKeyChanged {
+                        cached: cached.fingerprint(),
+                        presented: presented.fingerprint(),
+                    });
+                }
+                cache.clone()
+            };
+            next.put(id, presented)?;
+            *self.cache.lock().expect("peer store poisoned") = next;
+            Ok(())
+        })
+    }
 }
 
 impl KnownPeers for Peers {
     fn get(&self, id: &str) -> kd_crypto::Result<Option<PublicIdentity>> {
         self.store
+            .cache
             .lock()
             .expect("peer store poisoned")
             .get(&self.key(id))
     }
     fn put(&mut self, id: &str, key: PublicIdentity) -> kd_crypto::Result<()> {
         self.store
-            .lock()
-            .expect("peer store poisoned")
-            .put(&self.key(id), key)
+            .update(&self.key(id), key, true)
+            .map_err(|error| match error {
+                Error::Crypto(error) => error,
+                error => std::io::Error::other(error).into(),
+            })
     }
 }
 
 impl Peers {
     pub fn commit(&self, id: &str, presented: PublicIdentity) -> Result<()> {
-        let mut store = self.store.lock().expect("peer store poisoned");
-        let key = self.key(id);
-        if let Some(cached) = store.get(&key)?
-            && cached != presented
-        {
-            return Err(Error::PeerKeyChanged {
-                cached: cached.fingerprint(),
-                presented: presented.fingerprint(),
-            });
-        }
-        store.put(&key, presented)?;
-        Ok(())
+        self.store.update(&self.key(id), presented, false)
+    }
+
+    pub async fn commit_on_worker(self, id: &str, presented: PublicIdentity) -> Result<()> {
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || self.commit(&id, presented))
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     fn key(&self, id: &str) -> String {
@@ -579,7 +664,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (_state, _, store) = State::open(directory.path().into(), false).unwrap();
         let peers = Peers {
-            store: Arc::new(Mutex::new(store)),
+            store: Arc::new(PeerStore::new(store)),
             scope: "direct:127.0.0.1:5000".into(),
         };
         let original = DeviceIdentity::generate().unwrap().public_identity();

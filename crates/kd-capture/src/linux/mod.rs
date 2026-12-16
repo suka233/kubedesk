@@ -145,6 +145,10 @@ impl Capturer for X11Capturer {
         Some(Box::new(|| Box::<Self>::default()))
     }
 
+    fn display_inventory_factory(&self) -> Option<crate::DisplayCaptureFactory> {
+        self.display_capture_factory()
+    }
+
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
         let (conn, screen) = connect()?;
         enumerate(&conn, screen)

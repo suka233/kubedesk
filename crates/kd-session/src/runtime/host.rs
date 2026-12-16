@@ -1075,6 +1075,38 @@ impl HostSession {
         resources: HostResources,
         delegate: Box<dyn HostDelegate>,
     ) -> Result<(Self, HostHandle)> {
+        let video_codec = Self::validate_resources(&session, &resources)?;
+        let displays = DisplayMap::from_capturer(resources.capturer.as_ref())?;
+        Ok(Self::new_with_displays(
+            session,
+            resources,
+            delegate,
+            displays,
+            video_codec,
+        ))
+    }
+
+    /// Creates a host runtime and reads its initial inventory on the capture worker if available.
+    pub async fn new_async(
+        session: SecureSession,
+        resources: HostResources,
+        delegate: Box<dyn HostDelegate>,
+    ) -> Result<(Self, HostHandle)> {
+        let video_codec = Self::validate_resources(&session, &resources)?;
+        let displays = DisplayMap::from_capturer_async(resources.capturer.as_ref()).await?;
+        Ok(Self::new_with_displays(
+            session,
+            resources,
+            delegate,
+            displays,
+            video_codec,
+        ))
+    }
+
+    fn validate_resources(
+        session: &SecureSession,
+        resources: &HostResources,
+    ) -> Result<Option<wire::Codec>> {
         let ready = session
             .ready()
             .ok_or(Error::Protocol("session is not authenticated"))?;
@@ -1087,10 +1119,19 @@ impl HostSession {
         {
             return Err(Error::Protocol("negotiated encoder unavailable"));
         }
+        Ok(video_codec)
+    }
+
+    fn new_with_displays(
+        session: SecureSession,
+        resources: HostResources,
+        delegate: Box<dyn HostDelegate>,
+        displays: DisplayMap,
+        video_codec: Option<wire::Codec>,
+    ) -> (Self, HostHandle) {
         let session = Arc::new(session);
         #[cfg(feature = "recording")]
         let recording = super::recording::RecordingControl::new(&session, false);
-        let displays = DisplayMap::from_capturer(resources.capturer.as_ref())?;
         let (commands, incoming) = mpsc::channel(16);
         let (stats, observed) = watch::channel(CongestionController::default().sample());
         let handle = HostHandle {
@@ -1102,7 +1143,7 @@ impl HostSession {
             events: session.events.clone(),
             session: session.clone(),
         };
-        Ok((
+        (
             Self {
                 session,
                 video_codec,
@@ -1146,7 +1187,7 @@ impl HostSession {
                 recording,
             },
             handle,
-        ))
+        )
     }
 
     /// Shares input arbitration with the other authorized sessions of this host.
@@ -1348,7 +1389,7 @@ impl HostSession {
         let stopped = self.resources.capturer.stop();
         self.restore_app_view().await;
         self.restore_match_window().await;
-        self.destroy_virtual_display();
+        self.destroy_virtual_display().await;
         self.input_readers.abort_all();
         while self.input_readers.join_next().await.is_some() {}
         if result.is_err() && self.session.end() == SessionEnd::Open {
@@ -2023,7 +2064,7 @@ impl HostSession {
             .as_ref()
             .and_then(super::features::Features::macos_screen_lock_changes);
         let mut next_lock_poll = Instant::now();
-        self.macos_screen_locked = self.read_macos_screen_lock();
+        self.macos_screen_locked = self.read_macos_screen_lock().await;
         let sender = self.session.control_sender();
         let multi_display = self.multi_display();
         let ready = self.session.ready().expect("authenticated");
@@ -2057,7 +2098,7 @@ impl HostSession {
         let mut app_view_slot = member.app_view_slot().reservation.subscribe();
         if app_view_negotiated {
             if !self.macos_locked() {
-                self.refresh_display_inventory()?;
+                self.refresh_display_inventory().await?;
             }
             if self.app_view_backend.is_some() {
                 sender
@@ -2071,7 +2112,9 @@ impl HostSession {
         }
         if has_display_access(&grants) && !agent_session && self.windows_ready() {
             sender
-                .send(message(Payload::DisplayList(self.display_list(&grants))))
+                .send(message(Payload::DisplayList(
+                    self.display_list(&grants).await,
+                )))
                 .await?;
         }
         let (input_tx, mut input_rx) = mpsc::channel(16);
@@ -2171,7 +2214,7 @@ impl HostSession {
                 && (grants.contains(&Permission::View) || grants.contains(&Permission::Input));
             if report_lock && Instant::now() >= next_lock_poll {
                 next_lock_poll = Instant::now() + CONGESTION_INTERVAL;
-                if self.poll_screen_lock(&mut capture, &mut concurrent) {
+                if self.poll_screen_lock(&mut capture, &mut concurrent).await {
                     queued_input = None;
                     input_monitor = super::health::InputMonitor::default();
                     self.report_input(
@@ -2421,8 +2464,8 @@ impl HostSession {
                 }
                 _ = app_view_slot.changed(), if app_view_negotiated => {
                     if desktop_ready && !desktop_paused && !agent_session && has_display_access(&grants)
-                        && self.reported_app_view_status.get() != self.app_view_availability(&grants) {
-                        sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                        && self.reported_app_view_status.get() != self.app_view_availability(&grants).await {
+                        sender.send(message(Payload::DisplayList(self.display_list(&grants).await))).await?;
                     }
                 }
                 _ = async move {
@@ -2436,8 +2479,8 @@ impl HostSession {
                 }
                 _ = match_slot.changed(), if match_negotiated => {
                     if desktop_ready && !desktop_paused && !agent_session && has_display_access(&grants)
-                        && self.reported_match_window_status.get() != self.match_window_availability(&grants) {
-                        sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                        && self.reported_match_window_status.get() != self.match_window_availability(&grants).await {
+                        sender.send(message(Payload::DisplayList(self.display_list(&grants).await))).await?;
                     }
                 }
                 by = TakeoverNotice::next(&mut match_takeover_notice), if !matching && match_takeover_notice.is_some() => {
@@ -2557,10 +2600,10 @@ impl HostSession {
                                 self.send_virtual_display_result(request.request_id, Err(self.control_required_status())).await?;
                                 continue;
                             }
-                            let removed = self.remove_virtual_display(request.display_id, &mut capture, &mut concurrent, &mut outputs);
+                            let removed = self.remove_virtual_display(request.display_id, &mut capture, &mut concurrent, &mut outputs).await;
                             if removed {
                                 self.collaboration().peer().announce(wire::SharedAction::VirtualDisplay);
-                                sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                                sender.send(message(Payload::DisplayList(self.display_list(&grants).await))).await?;
                             }
                             self.send_virtual_display_result(request.request_id, removed.then_some(request.display_id).ok_or(wire::VirtualDisplayStatus::NotFound)).await?;
                         }
@@ -2744,7 +2787,7 @@ impl HostSession {
                                 continue;
                             }
                             if is_takeover_press(&input) {
-                                if scoped_input && self.read_macos_screen_lock() == Some(true) {
+                                if scoped_input && self.read_macos_screen_lock().await == Some(true) {
                                     next_lock_poll = Instant::now();
                                     continue;
                                 }
@@ -2778,8 +2821,8 @@ impl HostSession {
                     match command {
                         Some(HostCommand::IdleTimeout(minutes)) => self.idle_timeout_minutes = minutes,
                         Some(HostCommand::RemoveVirtualDisplay(id)) => {
-                            if self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs) {
-                                sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                            if self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs).await {
+                                sender.send(message(Payload::DisplayList(self.display_list(&grants).await))).await?;
                             }
                         }
                         Some(HostCommand::EndMatchWindow) => {
@@ -2826,7 +2869,7 @@ impl HostSession {
                                 *self.resources.input.borrow_mut() = resources.input;
                                 self.resources.encoders = resources.encoders.into();
                                 self.resources.rebuild_input = resources.rebuild_input;
-                                self.displays = DisplayMap::from_capturer(self.resources.capturer.as_ref())?;
+                                self.displays = DisplayMap::from_capturer_async(self.resources.capturer.as_ref()).await?;
                                 self.refresh_collaboration_displays();
                                 if let Some(features) = &self.features { features.annotation_displays(&self.displays); }
                             }
@@ -2846,8 +2889,8 @@ impl HostSession {
                             #[cfg(feature = "workspace")]
                             self.workspace_grants_changed(&grants, &updated, &mut capture).await?;
                             let next_status = self.virtual_display_status(&updated);
-                            let next_match_status = self.match_window_availability(&updated);
-                            let next_app_view = self.app_view_availability(&updated);
+                            let next_match_status = self.match_window_availability(&updated).await;
+                            let next_app_view = self.app_view_availability(&updated).await;
                             if matches!(next_app_view.status, wire::AppViewStatus::ViewDenied | wire::AppViewStatus::InputDenied) {
                                 self.end_app_view(AppViewEnd::failed(next_app_view.status), match_video!());
                             }
@@ -2856,10 +2899,10 @@ impl HostSession {
                             }
                             let removed = if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
                                 && next_status != wire::VirtualDisplayStatus::Success {
-                                self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs)
+                                self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs).await
                             } else { false };
                             if desktop_ready && !agent_session && (removed || has_display_access(&updated) && (!has_display_access(&grants) || next_status != virtual_status || next_match_status != self.reported_match_window_status.get() || next_app_view != self.reported_app_view_status.get())) {
-                                sender.send(message(Payload::DisplayList(self.display_list(&updated)))).await?;
+                                sender.send(message(Payload::DisplayList(self.display_list(&updated).await))).await?;
                             }
                             virtual_status = next_status;
                             if desktop_ready && !updated.contains(&Permission::View) {
@@ -2893,7 +2936,7 @@ impl HostSession {
                     }
                     if matches!(event, VideoEvent::Captured(None)) {
                         let active = capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture");
-                        if active.recovering_from_lock || desktop_locked || self.read_macos_screen_lock() == Some(true) {
+                        if active.recovering_from_lock || desktop_locked || self.read_macos_screen_lock().await == Some(true) {
                             tracing::debug!(display_id, "capture waiting for macOS screen unlock or restart");
                             active.interrupt_for_lock();
                             next_lock_poll = Instant::now();
@@ -3040,7 +3083,7 @@ impl HostSession {
                     let encoded = match encoded {
                         Ok(Some(frame)) => frame,
                         Ok(None) => continue,
-                        Err(error) if desktop_locked || self.read_macos_screen_lock() == Some(true) => {
+                        Err(error) if desktop_locked || self.read_macos_screen_lock().await == Some(true) => {
                             tracing::debug!(%error, display_id, "capture interrupted by macOS screen lock");
                             capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").interrupt_for_lock();
                             next_lock_poll = Instant::now();
@@ -3294,15 +3337,15 @@ impl HostSession {
                 }
                 _ = layout_tick.tick(), if desktop_ready && !desktop_paused && !display_operating && !agent_session => {
                     if self.elevation_preparing() { continue; }
-                    let locked = desktop_locked || self.read_macos_screen_lock() == Some(true);
-                    let next_match_status = self.match_window_availability(&grants);
+                    let locked = desktop_locked || self.read_macos_screen_lock().await == Some(true);
+                    let next_match_status = self.match_window_availability(&grants).await;
                     if self.matched_display.is_some() && next_match_status.status != wire::VirtualDisplayStatus::Success
                         && (!locked || matches!(next_match_status.status, wire::VirtualDisplayStatus::Disabled | wire::VirtualDisplayStatus::PermissionDenied)) {
                         self.end_match_window(next_match_status.status);
                         continue;
                     }
                     let next_status = self.virtual_display_status(&grants);
-                    let next_app_view = self.app_view_availability(&grants);
+                    let next_app_view = self.app_view_availability(&grants).await;
                     if !self.app_views.is_empty() && next_app_view.status != wire::AppViewStatus::Success
                         && (!locked || matches!(next_app_view.status, wire::AppViewStatus::Disabled | wire::AppViewStatus::ViewDenied | wire::AppViewStatus::InputDenied)) {
                         self.end_app_view(AppViewEnd::failed(next_app_view.status), match_video!());
@@ -3314,11 +3357,11 @@ impl HostSession {
                     let mut removed = false;
                     if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
                         && next_status != wire::VirtualDisplayStatus::Success {
-                        removed = self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs);
+                        removed = self.remove_virtual_display(id, &mut capture, &mut concurrent, &mut outputs).await;
                     }
-                    let changed = match self.refresh_display_inventory() {
+                    let changed = match self.refresh_display_inventory().await {
                         Ok(changed) => changed,
-                        Err(error) if recovering_lock || self.read_macos_screen_lock() == Some(true) => {
+                        Err(error) if recovering_lock || self.read_macos_screen_lock().await == Some(true) => {
                             tracing::debug!(%error, "waiting for the macOS desktop layout");
                             continue;
                         }
@@ -3338,13 +3381,13 @@ impl HostSession {
                     };
                     if let Some(id) = self.remote_display.as_ref().map(|display| display.id)
                         && self.displays.get(id).is_none() {
-                        self.destroy_virtual_display();
+                        self.destroy_virtual_display().await;
                     }
                     if changed && let Some(feedback) = &mut cursor_feedback {
                         *feedback = CursorFeedback::default();
                     }
                     if (changed || removed || next_status != virtual_status || next_match_status != self.reported_match_window_status.get() || next_app_view != self.reported_app_view_status.get()) && has_display_access(&grants) {
-                        sender.send(message(Payload::DisplayList(self.display_list(&grants)))).await?;
+                        sender.send(message(Payload::DisplayList(self.display_list(&grants).await))).await?;
                     }
                     virtual_status = next_status;
                     if recovering_lock && grants.contains(&Permission::View) {
@@ -3661,7 +3704,7 @@ impl Drop for HostSession {
         }
         self.drop_app_view();
         self.drop_match_window();
-        self.destroy_virtual_display();
+        drop(self.take_virtual_display());
         self.input_readers.abort_all();
     }
 }

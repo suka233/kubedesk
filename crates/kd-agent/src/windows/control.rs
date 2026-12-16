@@ -334,9 +334,13 @@ async fn listen<F: Future<Output = io::Result<()>> + 'static>(
 
 /// Validates the pipe server against the running, SYSTEM-configured SCM service.
 pub async fn connect() -> io::Result<NamedPipeClient> {
-    let pipe = open_command_pipe(&name("control"))?;
-    verify_server(&pipe)?;
-    Ok(pipe)
+    tokio::task::spawn_blocking(|| {
+        let pipe = open_command_pipe(&name("control"))?;
+        verify_server(&pipe)?;
+        Ok(pipe)
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 async fn timed<T>(request: impl Future<Output = io::Result<T>>) -> io::Result<T> {
@@ -429,11 +433,16 @@ fn open_command_pipe(name: &str) -> io::Result<NamedPipeClient> {
 
 /// Reads public status from the installed service without opening its command pipe.
 pub async fn host_status() -> io::Result<WindowsHostStatus> {
-    let mut pipe = ClientOptions::new()
-        .write(false)
-        .security_qos_flags(SECURITY_IDENTIFICATION)
-        .open(name("host-status"))?;
-    verify_server(&pipe)?;
+    let mut pipe = tokio::task::spawn_blocking(|| {
+        let pipe = ClientOptions::new()
+            .write(false)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(name("host-status"))?;
+        verify_server(&pipe)?;
+        Ok::<_, io::Error>(pipe)
+    })
+    .await
+    .map_err(io::Error::other)??;
     tokio::time::timeout(STATUS_TIMEOUT, wire::read(&mut pipe))
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?

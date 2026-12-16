@@ -37,12 +37,28 @@ impl Backend {
 
 struct Lease {
     id: String,
-    _display: VirtualDisplay,
+    display: Option<VirtualDisplay>,
 }
 
+#[async_trait(?Send)]
 impl VirtualDisplayLease for Lease {
     fn native_id(&self) -> &str {
         &self.id
+    }
+
+    async fn release(mut self: Box<Self>) {
+        let display = self.display.take();
+        if let Err(error) = tokio::task::spawn_blocking(move || drop(display)).await {
+            tracing::warn!(%error, "virtual display release worker failed");
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(display) = self.display.take() {
+            display.release_in_background();
+        }
     }
 }
 
@@ -68,7 +84,7 @@ impl VirtualDisplayBackend for Backend {
             let display = VirtualDisplayScope::for_data_dir(&data_dir)?.remote(width, height)?;
             Ok::<_, CaptureError>(Lease {
                 id: display.capture_id()?,
-                _display: display,
+                display: Some(display),
             })
         })
         .await

@@ -21,7 +21,7 @@ use kd_sdk::unstable_internal::{
         kd_overlay,
         kd_session::runtime::{
             DisplayPresentationReceiver, GameModeControl, GameModeStatus, PresentationFrame,
-            VideoMeasurement, VideoPresentation,
+            RuntimeOperation, VideoMeasurement, VideoPresentation, in_runtime_operation,
         },
         start_runtime_watchdog,
     },
@@ -168,6 +168,8 @@ fn start_executor(
     runtime: Runtime,
     receiver: mpsc::Receiver<Command>,
 ) -> std::io::Result<Executor> {
+    #[cfg(windows)]
+    kd_sdk::unstable_internal::internal::prioritize_runtime_thread();
     let local = LocalSet::new();
     start_runtime_watchdog(&local);
     local.spawn_local(Root::default().run(receiver, kd_overlay::interfaces));
@@ -185,6 +187,7 @@ fn start_executor(
         .name("native-sessions".into())
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
+            kd_sdk::unstable_internal::internal::prioritize_runtime_thread();
             let local = LocalSet::new();
             start_runtime_watchdog(&local);
             local.spawn_local(Root::default().run(receiver, kd_overlay::interfaces));
@@ -239,13 +242,15 @@ pub(crate) fn set_sink(sink: StreamSink<NativeEvent>) {
 pub(crate) fn emit(event: NativeEvent) {
     #[cfg(test)]
     TEST_EVENTS.with(|events| events.borrow_mut().push(event.clone()));
-    let mut sink = SINK
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .expect("event sink poisoned");
-    if sink.as_ref().is_some_and(|sink| sink.add(event).is_err()) {
-        *sink = None;
-    }
+    in_runtime_operation(RuntimeOperation::Callback, || {
+        let mut sink = SINK
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("event sink poisoned");
+        if sink.as_ref().is_some_and(|sink| sink.add(event).is_err()) {
+            *sink = None;
+        }
+    });
 }
 
 fn event_sink_ready() -> bool {
@@ -253,6 +258,13 @@ fn event_sink_ready() -> bool {
         .lock()
         .expect("event sink poisoned")
         .is_some()
+}
+
+#[cfg(windows)]
+async fn windows_desktop_access() -> WindowsServiceAccess {
+    tokio::task::spawn_blocking(kd_agent::windows::control::desktop_access)
+        .await
+        .unwrap_or(WindowsServiceAccess::Starting)
 }
 
 fn command_sender() -> Result<mpsc::Sender<Command>, BridgeError> {
@@ -887,28 +899,45 @@ impl Root {
         }
     }
 
-    fn macos_helper_enabled(&self) -> bool {
+    async fn macos_helper_enabled(&self) -> bool {
         #[cfg(target_os = "macos")]
-        return kd_agent::control_client::macos_helper_enabled(&self.service_directory);
+        {
+            let directory = self.service_directory.clone();
+            tokio::task::spawn_blocking(move || {
+                kd_agent::control_client::macos_helper_enabled(&directory)
+            })
+            .await
+            .unwrap_or(false)
+        }
         #[cfg(not(target_os = "macos"))]
         false
     }
 
-    fn service_expected(&self) -> bool {
+    async fn service_expected(&self) -> bool {
         #[cfg(windows)]
-        return kd_agent::windows::control::desktop_access() != WindowsServiceAccess::NotRunning;
+        return windows_desktop_access().await != WindowsServiceAccess::NotRunning;
         #[cfg(not(windows))]
         return self.macos_controller || self.macos_handoff;
     }
 
-    fn app_desk(&self, controller: bool) -> Result<KubeDesk, BridgeError> {
+    async fn app_desk(&self, controller: bool) -> Result<KubeDesk, BridgeError> {
         let directory = if controller {
             let directory = self.service_directory.join("controller");
-            if cfg!(windows) && !directory.join("known-peers.json").exists() {
+            if cfg!(windows)
+                && !tokio::fs::try_exists(directory.join("known-peers.json"))
+                    .await
+                    .unwrap_or(false)
+            {
                 let peers = self.app_directory.join("known-peers.json");
-                if peers.is_file() {
-                    std::fs::create_dir_all(&directory).map_err(kd_sdk::Error::from)?;
-                    std::fs::copy(peers, directory.join("known-peers.json"))
+                if tokio::fs::metadata(&peers)
+                    .await
+                    .is_ok_and(|metadata| metadata.is_file())
+                {
+                    tokio::fs::create_dir_all(&directory)
+                        .await
+                        .map_err(kd_sdk::Error::from)?;
+                    tokio::fs::copy(peers, directory.join("known-peers.json"))
+                        .await
                         .map_err(kd_sdk::Error::from)?;
                 }
             }
@@ -929,7 +958,10 @@ impl Root {
         if let Some(proxy) = self.app_proxy.clone() {
             builder = builder.proxy(proxy);
         }
-        Ok(builder.build()?)
+        Ok(tokio::task::spawn_blocking(move || builder.build())
+            .await
+            .map_err(std::io::Error::other)
+            .map_err(kd_sdk::Error::from)??)
     }
 
     async fn begin_windows_handoff(&mut self, proxy: &str) -> Result<String, BridgeError> {
@@ -953,7 +985,7 @@ impl Root {
                 "End active operations before installing the service",
             ));
         }
-        if self.service.is_some() || self.service_expected() {
+        if self.service.is_some() || self.service_expected().await {
             return Ok("null".into());
         }
         let desk = self
@@ -981,10 +1013,11 @@ impl Root {
             "pin": self.app_pin,
             "unattended": self.approval_mode,
         });
-        std::fs::write(
+        tokio::fs::write(
             self.app_directory.join("install-route.json"),
             route.to_string(),
         )
+        .await
         .map_err(kd_sdk::Error::from)?;
         Ok(serde_json::json!(self.app_directory).to_string())
     }
@@ -993,7 +1026,8 @@ impl Root {
         if !self.windows_handoff {
             return Ok(());
         }
-        if let Err(error) = std::fs::remove_file(self.app_directory.join("install-route.json"))
+        if let Err(error) =
+            tokio::fs::remove_file(self.app_directory.join("install-route.json")).await
             && error.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(%error, "unable to remove temporary service routing settings");
@@ -1001,12 +1035,12 @@ impl Root {
         self.windows_handoff = false;
         #[cfg(windows)]
         {
-            if kd_agent::windows::control::desktop_access() != WindowsServiceAccess::NotRunning {
+            if windows_desktop_access().await != WindowsServiceAccess::NotRunning {
                 self.update_windows_backend().await?;
                 return Ok(());
             }
         }
-        self.desk = Some(self.app_desk(false)?);
+        self.desk = Some(self.app_desk(false).await?);
         self.start_app_host().await?;
         Ok(())
     }
@@ -1032,7 +1066,7 @@ impl Root {
             Some(desk) if desk.data_dir() == self.service_directory.join("controller") => {
                 desk.clone()
             }
-            _ => self.app_desk(true)?,
+            _ => self.app_desk(true).await?,
         };
         self.start_controller_registration(desk).await
     }
@@ -1159,7 +1193,7 @@ impl Root {
                 .require_settings_unlocked()
                 .map_err(kd_sdk::Error::from)?;
         }
-        let controller = self.app_desk(true)?;
+        let controller = self.app_desk(true).await?;
         controller
             .core_node()
             .set_controller_only(true)
@@ -1182,12 +1216,12 @@ impl Root {
     async fn finish_macos_handoff(&mut self) -> Result<(), BridgeError> {
         self.await_startup().await;
         self.macos_handoff = false;
-        if self.macos_helper_enabled() {
+        if self.macos_helper_enabled().await {
             if self.service.is_none() {
                 self.try_service().await;
             }
         } else if self.macos_controller {
-            self.desk = Some(self.app_desk(false)?);
+            self.desk = Some(self.app_desk(false).await?);
             self.macos_controller = false;
             self.service = None;
             self.start_app_host().await?;
@@ -1279,7 +1313,7 @@ impl Root {
         {
             self.service_probe.shutdown().await;
             self.publish_windows_host_status(None);
-            let access = kd_agent::windows::control::desktop_access();
+            let access = windows_desktop_access().await;
             if access != WindowsServiceAccess::NotRunning {
                 if let Err(error) = self
                     .wait_for_windows_service(WindowsServiceAccess::Starting)
@@ -1290,7 +1324,7 @@ impl Root {
                 return;
             }
         }
-        if self.service_expected() {
+        if self.service_expected().await {
             if let Some(info) = &mut self.info {
                 info.status = "offline".into();
                 info.one_time_password.clear();
@@ -1331,7 +1365,11 @@ impl Root {
             });
         }
     }
-    fn account_call(&mut self, mut request: crate::account::AccountRequest, reply: Reply<String>) {
+    async fn account_call(
+        &mut self,
+        mut request: crate::account::AccountRequest,
+        reply: Reply<String>,
+    ) {
         if request.kind == "configure" {
             if self
                 .account
@@ -1365,22 +1403,22 @@ impl Root {
                 let _ = reply.send(Ok("null".into()));
                 return;
             }
-            let account = self
-                .desk
-                .as_ref()
-                .ok_or_else(|| BridgeError::new("offline", "Start the client first"))
-                .and_then(|desk| {
-                    kd_sdk::account::AccountClient::for_desk(
-                        &request.server,
-                        if cfg!(windows) {
-                            self.app_directory.clone()
-                        } else {
-                            desk.data_dir()
-                        },
-                        desk,
-                    )
-                    .map_err(Into::into)
-                });
+            let account = if let Some(desk) = self.desk.clone() {
+                let directory = if cfg!(windows) {
+                    self.app_directory.clone()
+                } else {
+                    desk.data_dir()
+                };
+                let server = request.server.clone();
+                tokio::task::spawn_blocking(move || {
+                    kd_sdk::account::AccountClient::for_desk(&server, directory, &desk)
+                })
+                .await
+                .map_err(|error| BridgeError::new("closed", error.to_string()))
+                .and_then(|result| result.map_err(Into::into))
+            } else {
+                Err(BridgeError::new("offline", "Start the client first"))
+            };
             match account {
                 Ok(account) => {
                     self.account_events = Some(account.user_changes());
@@ -1401,8 +1439,11 @@ impl Root {
         let claim = self.device_claim_target(server);
         let pending = self.account_pending.clone();
         pending.set(pending.get() + 1);
+        let task = tokio::spawn(crate::account::call(account, request, claim));
         tokio::task::spawn_local(async move {
-            let result = crate::account::call(account, request, claim).await;
+            let result = task
+                .await
+                .unwrap_or_else(|error| Err(BridgeError::new("closed", error.to_string())));
             pending.set(pending.get() - 1);
             let _ = reply.send(result);
         });
@@ -1702,7 +1743,7 @@ impl Root {
             })
             .await?;
         let password = host.set_one_time_password_length(self.otp_length)?;
-        host.set_lan_discovery(self.lan_discovery)?;
+        host.set_lan_discovery_async(self.lan_discovery).await?;
         self.agent_enabled = enabled;
         self.host_permissions = permissions;
         self.subscribe_agent(&host);
@@ -1937,7 +1978,7 @@ impl Root {
         }
         if crate::host_security::handles(&request.kind) {
             if self.service.is_none()
-                && self.service_expected()
+                && self.service_expected().await
                 && request.kind != "settings_state"
                 && (request.kind != "settings_check" || self.controller.is_empty())
             {
@@ -2203,11 +2244,13 @@ impl Root {
                 Ok("null".into())
             })(),
             "lan_discovery" => {
-                let result = self
-                    .host
-                    .as_ref()
-                    .ok_or_else(|| BridgeError::new("offline", "Hosting unavailable"))
-                    .and_then(|host| host.set_lan_discovery(request.enabled).map_err(Into::into));
+                let result = match &self.host {
+                    Some(host) => host
+                        .set_lan_discovery_async(request.enabled)
+                        .await
+                        .map_err(Into::into),
+                    None => Err(BridgeError::new("offline", "Hosting unavailable")),
+                };
                 if result.is_ok() {
                     self.lan_discovery = request.enabled;
                 }
@@ -2243,6 +2286,7 @@ impl Root {
         F: Fn() -> std::io::Result<Vec<kd_overlay::InterfaceAddress>> + Clone + Send + 'static,
     {
         let mut service_tick = tokio::time::interval(Duration::from_secs(1));
+        service_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut elevation_tick = tokio::time::interval(Duration::from_millis(200));
         // A slow OS query occupies one blocking task while the bridge handles commands.
         let mut network_check = JoinSet::new();
@@ -2292,7 +2336,7 @@ impl Root {
                     status.changed().await.ok()?;
                     Some(status.borrow_and_update().clone())
                 } => match update {
-                    Some(status) => self.desktop_server_status(status),
+                    Some(status) => self.desktop_server_status(status).await,
                     None => self.server_status = None,
                 },
                 update = async { match &mut self.service { Some(service) => service.next().await, None => std::future::pending().await } } => match update {
@@ -2344,7 +2388,7 @@ impl Root {
         }
     }
 
-    fn host_server_status(&mut self, status: HostServerStatus) {
+    async fn host_server_status(&mut self, status: HostServerStatus) {
         if let Some(info) = &mut self.info {
             let device_id = self.desk.as_ref().and_then(KubeDesk::device_id);
             let refresh_lan = matches!(status, HostServerStatus::Online)
@@ -2354,7 +2398,7 @@ impl Root {
             if refresh_lan && let Some(host) = &self.host {
                 #[cfg(target_os = "android")]
                 let refresh_lan = self.android_host_enabled;
-                if refresh_lan && let Err(error) = host.set_lan_discovery(true) {
+                if refresh_lan && let Err(error) = host.set_lan_discovery_async(true).await {
                     tracing::debug!(%error, "could not refresh LAN discovery after registration");
                 }
             }
@@ -2366,7 +2410,7 @@ impl Root {
         }
     }
 
-    fn desktop_server_status(&mut self, status: HostServerStatus) {
+    async fn desktop_server_status(&mut self, status: HostServerStatus) {
         #[cfg(any(windows, test))]
         if !self.controller.is_empty() {
             if let Some(service) = &self.service {
@@ -2378,7 +2422,7 @@ impl Root {
             }
             return;
         }
-        self.host_server_status(status);
+        self.host_server_status(status).await;
     }
 
     async fn update_desktop_backend(&mut self) {
@@ -2392,7 +2436,7 @@ impl Root {
         if !self.try_service().await
             && !self.macos_handoff
             && self.macos_controller
-            && !self.macos_helper_enabled()
+            && !self.macos_helper_enabled().await
             && let Err(error) = self.finish_macos_handoff().await
         {
             tracing::debug!(%error, "waiting for the local host");
@@ -2404,7 +2448,7 @@ impl Root {
         if self.elevation.busy() || self.windows_handoff {
             return Ok(());
         }
-        let access = kd_agent::windows::control::desktop_access();
+        let access = windows_desktop_access().await;
         let attached = self.service.is_some();
         if attached
             || matches!(
@@ -2477,7 +2521,7 @@ impl Root {
             let name = service.call(DeviceName { name: name.into() }).await?;
             return Ok(name.to_string());
         }
-        let node = self.local_host_node()?;
+        let node = self.local_host_node().await?;
         let result = node
             .set_device_name(name)
             .await
@@ -2500,7 +2544,8 @@ impl Root {
         } else if let Some(host) = &self.host {
             host.set_approval_mode(mode)?;
         } else {
-            self.local_host_node()?
+            self.local_host_node()
+                .await?
                 .set_approval_mode(mode)
                 .map_err(kd_sdk::Error::from)?;
         }
@@ -2509,8 +2554,10 @@ impl Root {
         Ok(())
     }
 
-    fn local_host_node(&self) -> Result<&kd_sdk::unstable_internal::Node, BridgeError> {
-        if (host_platform::can_host() && !self.controller.is_empty()) || self.service_expected() {
+    async fn local_host_node(&self) -> Result<&kd_sdk::unstable_internal::Node, BridgeError> {
+        if (host_platform::can_host() && !self.controller.is_empty())
+            || self.service_expected().await
+        {
             return Err(BridgeError::new("offline", "Waiting for the local service"));
         }
         self.desk
@@ -2585,7 +2632,9 @@ impl Root {
         }
         self.local_root = if cfg!(any(target_os = "android", target_os = "ios")) {
             let root = std::path::PathBuf::from(&directory).join("files");
-            std::fs::create_dir_all(&root).map_err(kd_sdk::Error::from)?;
+            tokio::fs::create_dir_all(&root)
+                .await
+                .map_err(kd_sdk::Error::from)?;
             root
         } else {
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -2645,7 +2694,7 @@ impl Root {
         self.app_server = server.clone();
         self.app_pin = pin;
         self.app_proxy = proxy;
-        self.macos_controller = self.macos_helper_enabled();
+        self.macos_controller = self.macos_helper_enabled().await;
         self.macos_handoff = false;
         self.approval_mode = approval_mode;
         self.otp_length = otp_length as usize;
@@ -2661,12 +2710,14 @@ impl Root {
         #[cfg(target_os = "linux")]
         tracing::info!(support = %host_platform::support(), "desktop host platform");
         #[cfg(windows)]
-        let windows_access = kd_agent::windows::control::desktop_access();
+        let windows_access = windows_desktop_access().await;
         #[cfg(windows)]
         let windows_controller = windows_access != WindowsServiceAccess::NotRunning;
         #[cfg(not(windows))]
         let windows_controller = false;
-        let desk = self.app_desk(self.macos_controller || windows_controller)?;
+        let desk = self
+            .app_desk(self.macos_controller || windows_controller)
+            .await?;
         if let Some(authorization) = settings_authorization {
             desk.resume_settings_authorization(authorization)?;
         }
@@ -2844,7 +2895,7 @@ impl Root {
                 }
                 Ok(())
             }
-            Ok(StartupHost::App(Ok(host))) => self.finish_app_host(*host).map(|_| ()),
+            Ok(StartupHost::App(Ok(host))) => self.finish_app_host(*host).await.map(|_| ()),
             Ok(StartupHost::App(Err(error))) => Err(error.into()),
             Err(error) => Err(BridgeError::new("network", error.to_string())),
         };
@@ -2879,7 +2930,7 @@ impl Root {
                 .as_ref()
                 .is_some_and(|desk| desk.data_dir() != self.app_directory)
         {
-            self.desk = Some(self.app_desk(false)?);
+            self.desk = Some(self.app_desk(false).await?);
         }
         emit(NativeEvent {
             kind: "service_mode".into(),
@@ -2916,7 +2967,7 @@ impl Root {
         let host = desk
             .start_host_retrying(options, None, self.otp_length)
             .await?;
-        self.finish_app_host(host)
+        self.finish_app_host(host).await
     }
 
     fn app_host_options(&mut self) -> kd_sdk::HostOptions {
@@ -2955,7 +3006,10 @@ impl Root {
         }
     }
 
-    fn finish_app_host(&mut self, (host, password): AppHost) -> Result<ClientInfo, BridgeError> {
+    async fn finish_app_host(
+        &mut self,
+        (host, password): AppHost,
+    ) -> Result<ClientInfo, BridgeError> {
         let started = Instant::now();
         let desk = self.desk.as_ref().expect("local client initialized");
         let mut info = local_client_info(desk);
@@ -2965,7 +3019,7 @@ impl Root {
         apply_server_status(&mut info, status.borrow_and_update().clone(), Some(desk));
         self.info = Some(info.clone());
         let lan_started = Instant::now();
-        host.set_lan_discovery(self.lan_discovery)?;
+        host.set_lan_discovery_async(self.lan_discovery).await?;
         tracing::info!(
             stage = "host_ready",
             lan_advertisement_ms = lan_started.elapsed().as_millis() as u64,
@@ -3071,7 +3125,8 @@ impl Root {
         info.one_time_password = password.unwrap_or_default();
         let mut status = host.server_status();
         apply_server_status(&mut info, status.borrow_and_update().clone(), Some(&desk));
-        host.set_lan_discovery(self.lan_discovery && enabled)?;
+        host.set_lan_discovery_async(self.lan_discovery && enabled)
+            .await?;
         self.subscribe_agent(&host);
         emit_host_security(&host);
         self.host_collaboration = Some(crate::collaboration::HostObserver::new(
@@ -3235,17 +3290,23 @@ impl Root {
                 }
             }
             Command::HasSavedPassword(peer, reply) => {
-                let result = self
-                    .desk
-                    .as_ref()
-                    .map_or(Ok(false), |desk| desk.has_saved_password(&peer));
+                let result = match self.desk.clone() {
+                    Some(desk) => {
+                        tokio::task::spawn_blocking(move || desk.has_saved_password(&peer))
+                            .await
+                            .unwrap_or_else(|error| Err(std::io::Error::other(error).into()))
+                    }
+                    None => Ok(false),
+                };
                 let _ = reply.send(result.map_err(Into::into));
             }
             Command::ForgetPassword(peer, reply) => {
-                let result = self
-                    .desk
-                    .as_ref()
-                    .map_or(Ok(()), |desk| desk.forget_password(&peer));
+                let result = match self.desk.clone() {
+                    Some(desk) => tokio::task::spawn_blocking(move || desk.forget_password(&peer))
+                        .await
+                        .unwrap_or_else(|error| Err(std::io::Error::other(error).into())),
+                    None => Ok(()),
+                };
                 let _ = reply.send(result.map_err(Into::into));
             }
             Command::ConnectAssistance(operation, request, reply) => {
@@ -3356,7 +3417,7 @@ impl Root {
                 }
                 let _ = reply.send(Ok(()));
             }
-            Command::Account(request, reply) => self.account_call(request, reply),
+            Command::Account(request, reply) => self.account_call(request, reply).await,
             Command::Assistance(request, reply) => self.client_assistance(request, reply).await,
             Command::Feature(id, payload, reply) => {
                 if let Some(request) = display_controls::request(&payload) {
@@ -3499,11 +3560,15 @@ impl Root {
                     );
                     return;
                 }
-                let result = self
-                    .host
-                    .as_ref()
-                    .ok_or_else(|| BridgeError::new("offline", "Hosting is unavailable"))
-                    .and_then(|host| host.set_password(password).map_err(Into::into));
+                let result = match (&self.host, self.desk.clone()) {
+                    (Some(_), Some(desk)) => {
+                        tokio::task::spawn_blocking(move || desk.set_password(password))
+                            .await
+                            .unwrap_or_else(|error| Err(std::io::Error::other(error).into()))
+                            .map_err(Into::into)
+                    }
+                    _ => Err(BridgeError::new("offline", "Hosting is unavailable")),
+                };
                 if result.is_ok()
                     && let Some(info) = &mut self.info
                 {

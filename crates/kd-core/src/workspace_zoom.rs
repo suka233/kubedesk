@@ -29,31 +29,20 @@ impl WorkspaceZoomPreferences for Preferences {
     }
 
     fn remember(&self, app: &str, level: i32) -> io::Result<()> {
-        let mut state = self.node.state.lock().expect("state poisoned");
-        let apps = state
-            .settings
-            .workspace_zoom
-            .entry(self.host.clone())
-            .or_default();
-        let previous = if level == 0 {
-            apps.remove(app)
-        } else {
-            apps.insert(app.into(), level)
-        };
-        if let Err(error) = state.save() {
-            let apps = state
-                .settings
-                .workspace_zoom
-                .get_mut(&self.host)
-                .expect("host entry");
-            if let Some(previous) = previous {
-                apps.insert(app.into(), previous);
-            } else {
-                apps.remove(app);
-            }
-            return Err(io::Error::other(error));
-        }
-        Ok(())
+        self.node
+            .state
+            .update(|settings| {
+                let apps = settings
+                    .workspace_zoom
+                    .entry(self.host.clone())
+                    .or_default();
+                if level == 0 {
+                    apps.remove(app);
+                } else {
+                    apps.insert(app.into(), level);
+                }
+            })
+            .map_err(io::Error::other)
     }
 }
 

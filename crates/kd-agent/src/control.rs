@@ -894,7 +894,10 @@ impl Panel {
                 self.change(|state| state.agent_enabled = enabled);
             }
             Command::LanDiscovery { enabled } => {
-                self.host.set_lan_discovery(enabled).map_err(core_error)?;
+                self.host
+                    .set_lan_discovery_async(enabled)
+                    .await
+                    .map_err(core_error)?;
                 self.change(|state| state.lan_discovery = enabled);
             }
             Command::Chat { session_id, text } => self

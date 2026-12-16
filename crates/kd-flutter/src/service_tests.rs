@@ -346,7 +346,7 @@ fn device_claim_uses_the_attached_service_registration_and_negotiates_support() 
             app_pin: Some(pin),
             ..Default::default()
         };
-        let desk = root.app_desk(true).unwrap();
+        let desk = root.app_desk(true).await.unwrap();
         desk.core_node().set_controller_only(true).await.unwrap();
         let controller_id = desk.initialize().await.unwrap().device_id;
         assert_ne!(controller_id, "service-host");
@@ -361,7 +361,8 @@ fn device_claim_uses_the_attached_service_registration_and_negotiates_support() 
             root.account_call(
                 crate::account::request(&request.to_string()).unwrap(),
                 reply,
-            );
+            )
+            .await;
             serde_json::from_str(&result.await.unwrap().unwrap()).unwrap()
         }
         let claim = json!({"kind":"claim_this_device","user_id":user.id});
@@ -426,7 +427,7 @@ fn windows_read_only_service_keeps_public_host_status_separate_from_controller_s
         };
         root.publish_windows_host_status(Some(status.clone()));
         root.publish_windows_host_status(Some(status));
-        root.desktop_server_status(HostServerStatus::Offline);
+        root.desktop_server_status(HostServerStatus::Offline).await;
         assert!(root.service.is_none() && root.host.is_none());
         assert_ne!(
             root.info.as_ref().unwrap().device_id.as_deref(),
@@ -545,7 +546,7 @@ fn windows_service_in_another_session_leaves_an_online_controller_without_hostin
         .unwrap()
         .unwrap()
         .clone();
-        root.desktop_server_status(status);
+        root.desktop_server_status(status).await;
         let info = root.info.as_ref().unwrap();
         let controller_id = info.device_id.clone().unwrap();
         assert_eq!(info.status, "online");
@@ -587,7 +588,8 @@ fn windows_service_in_another_session_leaves_an_online_controller_without_hostin
                 ..Default::default()
             },
             reply,
-        );
+        )
+        .await;
         assert_eq!(result.await.unwrap().unwrap(), r#""service_unavailable""#);
 
         let peer = KubeDesk::builder()

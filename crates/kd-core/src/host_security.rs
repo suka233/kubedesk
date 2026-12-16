@@ -422,8 +422,7 @@ impl Node {
     /// Stores a salted Argon2id verifier, or removes it after local unlock.
     pub fn set_settings_pin(&self, pin: Option<&str>) -> Result<()> {
         let mut lock = self.settings_lock.lock().expect("settings lock poisoned");
-        let mut state = self.state.lock().expect("state poisoned");
-        if state.settings.settings_pin.is_some() && lock.active_unlock().is_none() {
+        if self.has_settings_pin() && lock.active_unlock().is_none() {
             return Err(failure("settings_locked", "Unlock settings first"));
         }
         if pin.is_some_and(|pin| {
@@ -437,12 +436,9 @@ impl Node {
         let verifier = pin
             .map(|pin| kd_crypto::PasswordVerifier::new(pin.as_bytes()))
             .transpose()?;
-        let old = state.settings.settings_pin.take();
-        state.settings.settings_pin = verifier.as_ref().map(PasswordRecord::from_verifier);
-        if let Err(error) = state.save() {
-            state.settings.settings_pin = old;
-            return Err(error);
-        }
+        self.state.update(|settings| {
+            settings.settings_pin = verifier.as_ref().map(PasswordRecord::from_verifier);
+        })?;
         lock.unlock = None;
         lock.pin_revision += 1;
         Ok(())
@@ -589,7 +585,6 @@ mod tests {
 #[derive(Default)]
 pub(crate) struct SessionPresence {
     sessions: std::collections::HashMap<String, bool>,
-    awake: Option<kd_assist::system::KeepAwake>,
 }
 #[cfg(feature = "assist")]
 impl SessionPresence {
@@ -599,39 +594,63 @@ impl SessionPresence {
     pub fn end(&mut self, id: &str) -> bool {
         self.sessions.remove(id).unwrap_or(false) && !self.sessions.values().any(|input| *input)
     }
-    pub fn keep_awake(&mut self, enabled: bool) -> kd_assist::Result<()> {
-        if enabled && !self.sessions.is_empty() {
-            if self.awake.is_none() {
-                self.awake = Some(kd_assist::system::KeepAwake::acquire()?);
+    pub fn keep_awake(&self, enabled: bool) -> bool {
+        enabled && !self.sessions.is_empty()
+    }
+}
+
+#[cfg(feature = "assist")]
+pub(crate) async fn manage_keep_awake(
+    mut enabled: tokio::sync::watch::Receiver<bool>,
+    events: tokio::sync::broadcast::Sender<crate::HostEvent>,
+) {
+    let mut awake = None;
+    while enabled.changed().await.is_ok() {
+        let desired = *enabled.borrow_and_update();
+        if desired && awake.is_none() {
+            match tokio::task::spawn_blocking(kd_assist::system::KeepAwake::acquire).await {
+                Ok(Ok(inhibitor)) => awake = Some(inhibitor),
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "could not keep the host awake");
+                    let _ = events.send(crate::HostEvent::Error(error.to_string()));
+                }
+                Err(error) => tracing::warn!(%error, "keep-awake worker failed"),
             }
-        } else {
-            self.awake = None;
+        } else if !desired && let Some(inhibitor) = awake.take() {
+            let _ = tokio::task::spawn_blocking(move || drop(inhibitor)).await;
         }
-        Ok(())
+    }
+    if let Some(inhibitor) = awake {
+        let _ = tokio::task::spawn_blocking(move || drop(inhibitor)).await;
     }
 }
 
 #[cfg(feature = "recording")]
-pub(crate) fn recording(
+pub(crate) async fn recording(
     node: &Node,
     settings: &HostSecuritySettings,
 ) -> Result<Option<kd_session::runtime::RecordingFile>> {
     if !settings.auto_record {
         return Ok(None);
     }
-    let directory = if settings.recording_directory.is_empty() {
+    let private = settings.recording_directory.is_empty();
+    let directory = if private {
         node.data_dir().join("recordings")
     } else {
         std::path::PathBuf::from(&settings.recording_directory)
     };
-    if settings.recording_directory.is_empty() {
-        crate::prepare_data_directory(&directory, false)?;
-    } else {
-        std::fs::create_dir_all(&directory)?;
-    }
-    let mut nonce = [0u8; 8];
-    getrandom::getrandom(&mut nonce)
-        .map_err(|_| Error::Configuration("recording name unavailable".into()))?;
-    let path = directory.join(format!("session-{:016x}", u64::from_le_bytes(nonce)));
-    Ok(Some(kd_session::runtime::RecordingFile::create(path)?))
+    tokio::task::spawn_blocking(move || {
+        if private {
+            crate::prepare_data_directory(&directory, false)?;
+        } else {
+            std::fs::create_dir_all(&directory)?;
+        }
+        let mut nonce = [0u8; 8];
+        getrandom::getrandom(&mut nonce)
+            .map_err(|_| Error::Configuration("recording name unavailable".into()))?;
+        let path = directory.join(format!("session-{:016x}", u64::from_le_bytes(nonce)));
+        Ok(Some(kd_session::runtime::RecordingFile::create(path)?))
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
