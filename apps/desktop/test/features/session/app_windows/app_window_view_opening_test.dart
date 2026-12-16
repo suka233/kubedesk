@@ -67,6 +67,12 @@ class _StageMac extends LateMac implements AppViewStagePresentation {
   }
 }
 
+class _TexturedMac extends LateMac {
+  @override
+  int? textureIdForDisplay(int displayId) =>
+      hasPresentedFrame(displayId: displayId) == true ? displayId + 1000 : null;
+}
+
 const _cover = ValueKey('app-window-opening');
 const _island = ValueKey('app-window-island');
 const _more = ValueKey('app-island-more');
@@ -375,57 +381,58 @@ void main() {
     });
 
     seamlessTest(
-      'a picture that failed after it came is the picture layer\'s, and the island says so',
+      'a failed window keeps its texture while another window closes',
       (
         tester,
       ) async {
         _memory();
-        final session = LateMac();
-        final rig = await _rig(tester, [_win(1, active: true)], session: session);
-        await _pump(tester, rig, [1]);
+        final session = _TexturedMac();
+        final first = _win(1, active: true);
+        final rig = await _rig(tester, [first, _win(2)], session: session);
+        await _pump(tester, rig, [1, 2]);
         final stream = _stream(rig, 1);
-        session.pictureComes(stream);
+        session.presentFrame(stream);
         await settle(tester);
         await _later(tester, const Duration(milliseconds: 400));
-        session.simulateDisplayFailure(stream, 'decode_failed');
+        session.simulateDisplayFailure(stream, 'encode_failed');
         await settle(tester);
         expect(_in(1, find.byKey(_cover)), findsNothing, reason: 'the cover is for the opening');
-        expect(_in(1, find.byKey(ValueKey('display-failure-$stream'))), findsOneWidget);
-        expect(
-          _in(1, find.text('The picture of this window cannot be decoded here')),
-          findsOneWidget,
-        );
+        expect(_in(1, find.byKey(ValueKey('display-failure-$stream'))), findsNothing);
         expect(_in(1, find.text('No picture')), findsOneWidget);
+        await rig.list(tester, [first]);
+        await _pump(tester, rig, [1]);
+        await tester.pump(const Duration(seconds: 12));
+        final textures = tester.widgetList<Texture>(_in(1, find.byType(Texture)));
+        expect(textures.map((texture) => texture.textureId).toSet(), {stream + 1000});
+        expect(_in(1, find.byKey(_cover)), findsNothing);
         session.simulateDisplayRecovery(stream);
         await settle(tester);
         expect(_in(1, find.text('No picture')), findsNothing);
       },
     );
 
-    seamlessTest('a shared picture failure is visible inside the window in Chinese', (
+    seamlessTest('a stage failure holds the presented crop through a layout update', (
       tester,
     ) async {
       _memory();
       final session = _StageMac();
       final shown = _stageWindow(2, 1);
-      final rig = await _rig(tester, [shown], session: session);
+      final closed = _stageWindow(1, 1);
+      final rig = await _rig(tester, [closed, shown], session: session);
       session.presentFrame(_stageStream);
-      session.showStage(1, [shown]);
-      await _pump(tester, rig, [2], locale: const Locale('zh'));
+      session.showStage(1, [closed, shown]);
+      await _pump(tester, rig, [1, 2], locale: const Locale('zh'));
       expect(_in(2, find.byKey(_cover)), findsNothing);
 
       session.simulateDisplayFailure(_stageStream, 'capture_failed');
       await settle(tester);
-      final message = _in(2, find.text('对方电脑无法采集这个窗口的画面'));
-      expect(message, findsOneWidget);
-      final viewBounds = tester.getRect(find.byKey(const ValueKey('view-2')));
-      final messageBounds = tester.getRect(message);
-      expect(viewBounds.intersect(messageBounds), messageBounds);
+      await rig.list(tester, [_stageWindow(2, 2)]);
+      await _pump(tester, rig, [2], locale: const Locale('zh'));
+      await tester.pump(const Duration(seconds: 12));
+      final textures = tester.widgetList<Texture>(_in(2, find.byType(Texture)));
+      expect(textures.map((texture) => texture.textureId).toSet(), {29});
+      expect(_in(2, find.byKey(const ValueKey('display-failure-$_stageStream'))), findsNothing);
       expect(_in(2, find.byKey(_cover)), findsNothing);
-
-      session.simulateDisplayRecovery(_stageStream);
-      await settle(tester);
-      expect(message, findsNothing);
     });
 
     seamlessTest('the Refresh entry of the menu is the same ask', (tester) async {

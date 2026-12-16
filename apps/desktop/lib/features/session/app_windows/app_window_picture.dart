@@ -145,14 +145,22 @@ class AppStageWindowPicture extends StatelessWidget {
     final stream = window.streamId;
     if (stream == null || session is! AppViewStagePresentation) return const SizedBox.expand();
     final presentation = session as AppViewStagePresentation;
-    final picture = StreamBuilder<void>(
+    return StreamBuilder<void>(
       stream: presentation.appStageFrameChanges,
       builder: (context, _) {
         // The session pairs video with the original inventory before submission.
         // The local window size can already be from a different inventory.
         final frame = presentation.appStageFrame(stream);
         final crop = frame?.crops[window.windowId];
-        if (frame == null || crop == null) return const SizedBox.expand();
+        if (frame == null || crop == null) {
+          return SizedBox.expand(
+            child: DisplayFailureLayer(
+              session: session,
+              displayId: stream,
+              failureText: appWindowFailureText,
+            ),
+          );
+        }
         return LayoutBuilder(
           builder: (context, box) => AppWindowPicture(
             session: session,
@@ -170,18 +178,6 @@ class AppStageWindowPicture extends StatelessWidget {
           ),
         );
       },
-    );
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        picture,
-        // Use the window's bounds so the crop cannot clip the message.
-        DisplayFailureLayer(
-          session: session,
-          displayId: stream,
-          failureText: appWindowFailureText,
-        ),
-      ],
     );
   }
 }

@@ -549,9 +549,11 @@ void main() {
   });
 
   group('the other things the session is', () {
-    seamlessTest('a window knows it is cut off when the session is', (tester) async {
+    seamlessTest('a window keeps its last decoded pixels after a capture failure', (tester) async {
       final rig = await _rig(tester, [window(1, active: true)]);
       await _pump(tester, rig, 1);
+      await tester.pump(const Duration(milliseconds: 400));
+      final before = await _pixel(tester, 400, 300);
       rig.session.simulateDisplayFailure(
         rig.windows.windowById(1)!.info.streamId!,
         'capture_failed',
@@ -560,8 +562,9 @@ void main() {
       await tester.pump();
       expect(
         find.byKey(ValueKey('display-failure-${rig.windows.windowById(1)!.info.streamId}')),
-        findsOneWidget,
+        findsNothing,
       );
+      expect(await _pixel(tester, 400, 300), before);
     });
 
     seamlessTest('the bytes of the mock frame are not black where the window is', (tester) async {

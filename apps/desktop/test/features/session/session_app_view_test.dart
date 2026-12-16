@@ -797,6 +797,15 @@ void main() {
   });
 
   group('the window of the remote app', () {
+    appTest('retains its displayed picture when the video stream fails', (tester) async {
+      final (session, controls) = await _pumpMain(tester);
+      final app = await _openWindow(tester, session, controls);
+      final display = app.display!.id;
+      expect(session.latestFrameForDisplay(display), isNotNull);
+      session.simulateDisplayFailure(display, 'encode_failed');
+      await _settle(tester);
+      expect(find.byKey(ValueKey('display-failure-$display')), findsNothing);
+    });
     appTest('opens named after the app, and is asked for in the size of its area', (
       tester,
     ) async {

@@ -27,6 +27,7 @@ use kd_session::{
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
+use support::encode_failure::EncodeFailures;
 use support::{HostUi, ViewerUi, pair, policy, resources};
 use tokio::sync::broadcast::error::TryRecvError;
 
@@ -75,6 +76,51 @@ fn two_displays() -> HostResources {
     let mut host = resources(Arc::new(Mutex::new(Vec::new())), 320, 180);
     host.capturer = Box::new(PatternCapturer::default().with_second_display());
     host
+}
+
+#[tokio::test]
+async fn a_concurrent_display_recovers_then_reports_persistent_encode_failure() {
+    let faults = EncodeFailures::default();
+    let mut resources = two_displays();
+    resources.encoders = faults.wrap(resources.encoders);
+    let (host, _, viewer, handle) = connect(resources, false, false).await;
+    let mut events = handle.subscribe();
+    let exercise = async {
+        let list = handle.wait_displays().await.unwrap();
+        let first = &list.displays[0];
+        let second = list.displays[1].id;
+        handle
+            .subscribe_displays(vec![first.id, second])
+            .await
+            .unwrap();
+        let mut affected = handle.frames_for_display(first.id);
+        let mut sibling = handle.frames_for_display(second);
+        let before = affected.recv().await.unwrap().pixels.pts;
+        let sibling_before = sibling.recv().await.unwrap().pixels.pts;
+        let size = (first.width, first.height);
+        faults.timeout_next(size);
+        assert!(faults.recovered_keyframe(&mut affected).await > before);
+        assert_eq!(faults.counts(), (1, 1));
+
+        faults.fail_every_frame(size);
+        loop {
+            if let SessionEvent::DisplayStreamFailed(failure) = events.recv().await.unwrap() {
+                assert_eq!(faults.counts(), (4, 3));
+                assert_eq!(failure.display_id, first.id);
+                assert_eq!(failure.status(), DisplayStreamStatus::EncodeFailed);
+                break;
+            }
+        }
+        assert!(sibling.recv().await.unwrap().pixels.pts > sibling_before);
+        handle.close(CloseReason::Normal).await.unwrap();
+    };
+    let (host, viewer, ()) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(host.run(), viewer.run(), exercise)
+    })
+    .await
+    .unwrap();
+    host.unwrap();
+    viewer.unwrap();
 }
 
 #[derive(Default)]

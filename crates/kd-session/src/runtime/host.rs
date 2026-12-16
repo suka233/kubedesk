@@ -70,7 +70,7 @@ pub use match_window_slot::MatchWindowReservation;
 pub(super) use match_window_slot::MatchWindowSlot;
 use match_window_slot::TakeoverNotice;
 pub use video::encode_capture_frame;
-use video::{CaptureEncoder, Encoder, VideoEvent, VideoInput};
+use video::{CaptureEncoder, Encoder, EncoderRebuild, VideoEvent, VideoInput};
 use virtual_display::OwnedVirtualDisplay;
 pub use virtual_display::{RemoteVirtualDisplay, VirtualDisplayBackend, VirtualDisplayLease};
 use window_video::WindowVideo;
@@ -796,6 +796,8 @@ struct Capture {
     codec: wire::Codec,
     frames: VideoFrames,
     encoder: CaptureEncoder,
+    encoder_rebuild: Option<EncoderRebuild>,
+    encoder_retries: usize,
     congestion: CongestionController,
     dimensions: (u32, u32),
     last_pts: i64,
@@ -916,6 +918,17 @@ impl Capture {
         timing: &super::diagnostics::Timing,
         capture_frames: bool,
     ) -> (u64, VideoEvent) {
+        if self.ended {
+            return std::future::pending().await;
+        }
+        if let Some(rebuild) = &mut self.encoder_rebuild {
+            if !capture_frames {
+                return std::future::pending().await;
+            }
+            let result = rebuild.await;
+            self.encoder_rebuild = None;
+            return (self.id, VideoEvent::EncoderRebuilt(result));
+        }
         let accepted_native = self.encoder.accepts_native();
         if let Some(event) = self
             .encoder
@@ -932,7 +945,7 @@ impl Capture {
             }
             return (self.id, event);
         }
-        if self.ended || !capture_frames {
+        if !capture_frames {
             return std::future::pending().await;
         }
         let measured = output.measurement.is_some();
@@ -1443,6 +1456,8 @@ impl HostSession {
             codec,
             frames,
             encoder,
+            encoder_rebuild: None,
+            encoder_retries: 0,
             congestion,
             dimensions: (display.width, display.height),
             last_pts: -1,
@@ -1564,59 +1579,100 @@ impl HostSession {
                 dimensions,
                 congestion.encoder_rate(codec, bitrate_bps, congestion.sample.fps),
                 self.displays.is_app_view_window(id) && !LatencyReferences::baseline_requested(),
-                desktop,
+                desktop.is_some(),
             )
             .await?,
         ))
     }
 
-    async fn create_encoder_for(
+    fn create_encoder_for(
         &self,
         codec: wire::Codec,
         (width, height): (u32, u32),
         rate: (u32, u32),
         text_content: bool,
-        desktop: Option<&dyn DesktopVideo>,
-    ) -> Result<CaptureEncoder> {
-        let kind = codec_kind(codec)?;
-        let config = EncoderConfig {
-            width,
-            height,
-            bitrate_kbps: rate.0,
-            framerate: rate.1,
-            text_content,
-            ..Default::default()
-        };
-        let (encoder, accepts_native, desktop_id) = if let Some(desktop) = desktop {
-            let encoder = desktop.create_encoder(kind, config).await?;
-            let id = encoder.id();
-            (Encoder::Desktop(encoder), false, Some(id))
-        } else {
-            let encoder = self.resources.encoders.create_async(kind, config).await?;
-            let accepts_native = cfg!(all(
-                feature = "screen",
-                feature = "codec-platform",
-                any(target_os = "macos", target_os = "windows")
-            )) && encoder.supports_native_frames();
-            (Encoder::Local(encoder), accepts_native, None)
-        };
-        let work_timeout = if cfg!(windows)
-            && (accepts_native || desktop_id.is_some() && hardware_encoder_codec(codec))
-        {
-            // A native input can time out, reopen the CPU worker, and retry.
-            // The helper determines native support inside its own process.
-            Duration::from_secs(16)
-        } else {
-            codec_timeout(kind)
-        };
+        on_desktop: bool,
+    ) -> impl Future<Output = Result<CaptureEncoder>> + use<> {
+        let factory = self.resources.encoders.clone();
         #[cfg(windows)]
-        let accepts_native = accepts_native && !self.native_video_failed;
-        let (codec, ()) =
-            SessionCodec::start("start video encoder worker", work_timeout, move || {
-                Ok((encoder, ()))
-            })
-            .await?;
-        Ok(CaptureEncoder::new(codec, rate, accepts_native, desktop_id))
+        let native_video_failed = self.native_video_failed;
+        async move {
+            let kind = codec_kind(codec)?;
+            let config = EncoderConfig {
+                width,
+                height,
+                bitrate_kbps: rate.0,
+                framerate: rate.1,
+                text_content,
+                ..Default::default()
+            };
+            let (encoder, accepts_native, desktop_id) = if on_desktop {
+                let desktop = factory.desktop_video().expect("desktop video factory");
+                let encoder = desktop.create_encoder(kind, config).await?;
+                let id = encoder.id();
+                (Encoder::Desktop(encoder), false, Some(id))
+            } else {
+                let encoder = factory.create_async(kind, config).await?;
+                let accepts_native = cfg!(all(
+                    feature = "screen",
+                    feature = "codec-platform",
+                    any(target_os = "macos", target_os = "windows")
+                )) && encoder.supports_native_frames();
+                (Encoder::Local(encoder), accepts_native, None)
+            };
+            let work_timeout = if cfg!(windows)
+                && (accepts_native || desktop_id.is_some() && hardware_encoder_codec(codec))
+            {
+                // A native input can time out, reopen the CPU worker, and retry.
+                // The helper determines native support inside its own process.
+                Duration::from_secs(16)
+            } else {
+                codec_timeout(kind)
+            };
+            #[cfg(windows)]
+            let accepts_native = accepts_native && !native_video_failed;
+            let (codec, ()) =
+                SessionCodec::start("start video encoder worker", work_timeout, move || {
+                    Ok((encoder, ()))
+                })
+                .await?;
+            Ok(CaptureEncoder::new(codec, rate, accepts_native, desktop_id))
+        }
+    }
+
+    fn retry_display_encoder(
+        &self,
+        active: &mut Capture,
+        target: &CongestionSample,
+        error: &Error,
+    ) -> bool {
+        const BACKOFF_MS: [u64; 3] = [250, 500, 1000];
+        active.encoder.stop();
+        let Some(&delay_ms) = BACKOFF_MS.get(active.encoder_retries) else {
+            return false;
+        };
+        active.encoder_retries += 1;
+        let retry_at = tokio::time::Instant::now() + Duration::from_millis(delay_ms);
+        let rebuild = self.create_encoder_for(
+            active.codec,
+            active.dimensions,
+            active
+                .congestion
+                .encoder_rate(active.codec, target.bitrate_bps, target.fps),
+            active.congestion.text,
+            active.encoder.desktop_id().is_some(),
+        );
+        active.encoder_rebuild = Some(Box::pin(async move {
+            tokio::time::sleep_until(retry_at).await;
+            tokio::time::timeout(Duration::from_secs(16), rebuild)
+                .await
+                .map_err(|_| kd_codec::Error::WorkerTimedOut {
+                    operation: "rebuild video encoder",
+                })?
+        }));
+        tracing::warn!(display_id = active.id, %error, attempt = active.encoder_retries, delay_ms,
+            "retrying display encoder");
+        true
     }
 
     async fn encode_display_frame(
@@ -1639,10 +1695,7 @@ impl HostSession {
                         .congestion
                         .encoder_rate(active.codec, target.bitrate_bps, target.fps),
                     active.window_video.is_some(),
-                    active
-                        .encoder
-                        .desktop_id()
-                        .and_then(|_| self.resources.encoders.desktop_video()),
+                    active.encoder.desktop_id().is_some(),
                 )
                 .await?;
             active.dimensions = dimensions;
@@ -1745,10 +1798,7 @@ impl HostSession {
                         .congestion
                         .encoder_rate(codec, target.bitrate_bps, target.fps),
                     active.window_video.is_some(),
-                    active
-                        .encoder
-                        .desktop_id()
-                        .and_then(|_| self.resources.encoders.desktop_video()),
+                    active.encoder.desktop_id().is_some(),
                 )
                 .await
             {
@@ -1805,10 +1855,7 @@ impl HostSession {
                         .congestion
                         .encoder_rate(codec, rate.bitrate_bps, rate.fps),
                     active.window_video.is_some(),
-                    active
-                        .encoder
-                        .desktop_id()
-                        .and_then(|_| self.resources.encoders.desktop_video()),
+                    active.encoder.desktop_id().is_some(),
                 )
                 .await
             {
@@ -1839,6 +1886,7 @@ impl HostSession {
         reason: &'static str,
     ) {
         let previous = std::mem::replace(&mut active.codec, codec);
+        active.encoder_rebuild = None;
         active.encoder = encoder;
         active.update_frame_demand();
         active.request_keyframe();
@@ -1899,6 +1947,8 @@ impl HostSession {
             codec,
             frames: VideoFrames::Local(frames),
             encoder,
+            encoder_rebuild: None,
+            encoder_retries: 0,
             congestion,
             dimensions,
             last_pts: -1,
@@ -2040,6 +2090,7 @@ impl HostSession {
         );
         let mut capture: Option<Capture> = None;
         let mut concurrent = Vec::<Capture>::new();
+        let mut pending_app_video_ends = VecDeque::new();
         let mut next_frame = 0;
         let retain_capture = multi_display
             || cfg!(feature = "recording")
@@ -2151,6 +2202,10 @@ impl HostSession {
             let app_view_pending = self.app_view_operation.is_some();
             let display_operating = matching || app_view_pending;
             if !display_operating {
+                if let Some((target, end)) = pending_app_video_ends.pop_front() {
+                    self.begin_app_view_end(0, target, end, &mut match_video!());
+                    continue;
+                }
                 if let Some(notice) = app_view_slot.borrow().takeover_for(participant)
                     && !self.app_views.is_empty()
                 {
@@ -2911,7 +2966,7 @@ impl HostSession {
                             active.update_frame_demand();
                         }
                     }
-                    let (encoded, rate_error) = match event {
+                    let encoded = match event {
                         VideoEvent::AppViewCaptureDelayed => unreachable!("handled capture delay"),
                         VideoEvent::Captured(None) => unreachable!("handled capture end"),
                         VideoEvent::Captured(Some((frame, refresh))) => {
@@ -2943,7 +2998,9 @@ impl HostSession {
                                 // Wait for the new layout before changing the advertised video geometry.
                                 continue;
                             }
-                            if retain_capture || active.shared.is_some() { active.last_frame = Some(frame.clone()); }
+                            if retain_capture || active.shared.is_some() || owned_app.is_some() {
+                                active.last_frame = Some(frame.clone());
+                            }
                             let output = outputs.get_mut(&display_id).expect("active video output");
                             let pts = timestamp.saturating_duration_since(started).as_micros().min(i64::MAX as u128) as i64;
                             let target = active.rate(allocation);
@@ -2962,61 +3019,77 @@ impl HostSession {
                             }
                             let pts = pts.max(active.last_pts + 1).max(output.last_pts + 1);
                             active.need_keyframe |= refresh;
-                            let queued = self.encode_display_frame(active, frame, &target, pts, video_generation, measurement).await;
-                            (queued.map(|()| None), false)
+                            self.encode_display_frame(active, frame, &target, pts, video_generation, measurement)
+                                .await.map(|()| None)
                         }
                         VideoEvent::Encoded(_) if index.is_some_and(|index| concurrent[index].app_window_state.is_some()) => continue,
-                        VideoEvent::Encoded(result) => (result.map(Some), false),
-                        VideoEvent::Rate(result) => (result.map(|()| None).map_err(Error::from), true),
+                        VideoEvent::Encoded(result) => result.map(Some),
+                        VideoEvent::Rate(result) => result.map(|()| None).map_err(Error::from),
+                        VideoEvent::EncoderRebuilt(result) => result.map(|encoder| {
+                            let allocation = DisplayRateAllocation::new(&concurrent);
+                            let active = capture.iter_mut().chain(&mut concurrent)
+                                .find(|active| active.id == display_id).expect("active capture");
+                            active.encoder = encoder;
+                            #[cfg(windows)]
+                            if self.native_video_failed { active.encoder.disable_native(); }
+                            active.set_rate(&active.rate(allocation));
+                            active.request_keyframe();
+                            None
+                        }),
                     };
                     let encoded = match encoded {
                         Ok(Some(frame)) => frame,
                         Ok(None) => continue,
-                        Err(error) if !rate_error && (desktop_locked || self.read_macos_screen_lock() == Some(true)) => {
+                        Err(error) if desktop_locked || self.read_macos_screen_lock() == Some(true) => {
                             tracing::debug!(%error, display_id, "capture interrupted by macOS screen lock");
                             capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").interrupt_for_lock();
                             next_lock_poll = Instant::now();
                             continue;
                         }
-                        Err(error) if matching && !rate_error => {
-                            tracing::debug!(%error, display_id, "capture changed during window matching");
-                            capture.iter_mut().chain(&mut concurrent).find(|active| active.id == display_id).expect("active capture").ended = true;
-                            continue;
-                        }
-                        Err(error) if is_match && !rate_error => {
-                            tracing::warn!(%error, display_id, "could not encode matched display");
-                            self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
-                            continue;
-                        }
-                        Err(error) if owned_app.is_some() && !rate_error => {
-                            let (target, restoring) = owned_app.expect("owned app view");
-                            let end = if restoring {
-                                AppViewEnd::new(wire::AppViewEndReason::HostEnded)
-                            } else {
-                                tracing::warn!(%error, display_id, "could not encode app view");
-                                AppViewEnd::failed(wire::AppViewStatus::CaptureFailed)
-                            };
-                            if !app_view_pending {
-                                self.begin_app_view_end(0, target, end, &mut match_video!());
-                            } else {
-                                capture.iter_mut().chain(&mut concurrent)
-                                    .find(|active| active.id == display_id).expect("active capture").ended = true;
+                        Err(error) => {
+                            let allocation = DisplayRateAllocation::new(&concurrent);
+                            let active = capture.iter_mut().chain(&mut concurrent)
+                                .find(|active| active.id == display_id).expect("active capture");
+                            let codec_error = matches!(error, Error::Codec(_));
+                            let target = active.rate(allocation);
+                            if codec_error && self.retry_display_encoder(active, &target, &error)
+                            {
+                                continue;
                             }
-                            continue;
-                        }
-                        Err(error) if index.is_some() => {
-                            tracing::warn!(%error, display_id, "could not encode display frame");
-                            concurrent.remove(index.expect("active concurrent capture"));
+                            if matching && !codec_error {
+                                tracing::debug!(%error, display_id, "capture changed during window matching");
+                                active.ended = true;
+                                continue;
+                            }
                             let status = if matches!(error, Error::Capture(_)) {
                                 wire::DisplayStreamStatus::CaptureFailed
                             } else {
                                 wire::DisplayStreamStatus::EncodeFailed
                             };
-                            self.display_failure(display_id, status).await?;
-                            continue;
-                        }
-                        Err(error) => {
-                            self.desktop_error(error, &mut capture, &mut outputs).await?;
+                            let app_failure = owned_app.or_else(|| {
+                                if codec_error { self.app_view_for_encode_failure(display_id) } else { None }
+                            });
+                            if let Some((target, restoring)) = app_failure {
+                                tracing::warn!(%error, display_id, "could not encode app view");
+                                active.ended = true;
+                                if multi_display { self.display_failure(display_id, status).await?; }
+                                let end = if restoring {
+                                    AppViewEnd::new(wire::AppViewEndReason::HostEnded)
+                                } else {
+                                    AppViewEnd::failed(wire::AppViewStatus::CaptureFailed)
+                                };
+                                pending_app_video_ends.push_back((target, end));
+                            } else if is_match {
+                                tracing::warn!(%error, display_id, "could not encode matched display");
+                                active.ended = true;
+                                self.end_match_window(wire::VirtualDisplayStatus::CreationFailed);
+                            } else if let Some(index) = index {
+                                tracing::warn!(%error, display_id, "could not encode display frame");
+                                concurrent.remove(index);
+                                self.display_failure(display_id, status).await?;
+                            } else {
+                                self.desktop_error(error, &mut capture, &mut outputs).await?;
+                            }
                             continue;
                         }
                     };
@@ -3075,7 +3148,13 @@ impl HostSession {
                                         "queued first app view video packet");
                                 }
                                 output.last_pts = pts;
-                                if keyframe { active.need_keyframe = false; }
+                                if keyframe {
+                                    active.need_keyframe = false;
+                                    if active.encoder_retries != 0 {
+                                        tracing::info!(display_id, attempts = active.encoder_retries, "display encoder recovered");
+                                        active.encoder_retries = 0;
+                                    }
+                                }
                                 if popup.is_some() && let Some(window) = &mut active.window_video {
                                     window.traced_popup = true;
                                 }

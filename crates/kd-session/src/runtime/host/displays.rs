@@ -188,6 +188,8 @@ impl HostSession {
                 codec,
                 frames,
                 encoder,
+                encoder_rebuild: None,
+                encoder_retries: 0,
                 congestion,
                 dimensions,
                 last_pts: -1,

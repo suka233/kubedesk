@@ -38,6 +38,7 @@ use kd_session::{
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
+use support::encode_failure::EncodeFailures;
 use support::{Action, HostUi, ViewerUi, pair, policy, resources, wait_for};
 use tokio::{
     sync::{broadcast, oneshot, watch},
@@ -1092,6 +1093,7 @@ struct Lab {
     legacy_window_visibility: bool,
     window_choice: (bool, bool),
     stage: (bool, bool),
+    encode_failures: Option<EncodeFailures>,
     clipboards: Option<(Arc<FakeClipboard>, Arc<FakeClipboard>)>,
     #[cfg(feature = "assist")]
     system: Option<Arc<ScreenLockBackend>>,
@@ -1129,6 +1131,7 @@ impl Lab {
             legacy_window_visibility: false,
             window_choice: (false, false),
             stage: (false, false),
+            encode_failures: None,
             clipboards: None,
             #[cfg(feature = "assist")]
             system: None,
@@ -1191,6 +1194,9 @@ impl Lab {
         resources.encoders = Box::new(DesktopEncoders {
             state: self.state.clone(),
         });
+        if let Some(faults) = &self.encode_failures {
+            resources.encoders = faults.wrap(resources.encoders);
+        }
         let mut host = host_hello(&*resources.encoders);
         host.platform = Platform::Macos as i32;
         if multi {
@@ -1876,6 +1882,108 @@ async fn app_view_activity_reaches_only_its_owner_and_stops_when_view_is_revoked
         }
         other.close().await;
         owner.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn app_view_recovers_then_ends_with_a_reason_after_persistent_encode_failure() {
+    app_lab(async {
+        for (seamless, stage) in [(false, false), (true, false), (true, true)] {
+            let deadline = Duration::from_secs(5);
+            let faults = EncodeFailures::default();
+            let mut lab = Lab::new();
+            lab.encode_failures = Some(faults.clone());
+            lab.stage = (stage, stage);
+            lab.window_choice = (stage, stage);
+            lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
+            let peer = lab
+                .join_with_seamless(
+                    "owner",
+                    true,
+                    true,
+                    true,
+                    Platform::Windows,
+                    (seamless, seamless),
+                )
+                .await;
+            let viewer = &peer.viewer;
+            let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+            viewer.subscribe_displays(vec![desktop]).await.unwrap();
+            let stream = if seamless {
+                viewer.list_app_view_apps().await.unwrap();
+                if stage {
+                    viewer.start_app_view_selected(APP_ID, MODE, true, None).await.unwrap();
+                } else {
+                    viewer.start_app_view_windows(APP_ID, MODE).await.unwrap();
+                }
+                let mut changes = viewer.app_view_windows_changes();
+                let inventory = changes.wait_for(Option::is_some).await.unwrap();
+                let window = &inventory.as_ref().unwrap().windows[0];
+                assert_eq!(window.stage_crop.is_some(), stage);
+                window.stream_id.unwrap()
+            } else {
+                peer.start().await.id
+            };
+            let mut frames = viewer.frames_for_display(stream);
+            let first = tokio::time::timeout(deadline, frames.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no initial app picture (seamless={seamless}, stage={stage})"))
+                .unwrap();
+            let size = (first.pixels.width, first.pixels.height);
+            let submit_window_frame = |index| {
+                if seamless {
+                    let state = lab.state.lock().unwrap();
+                    let window_id = if stage { 0 } else { 41 };
+                    let sender = state.window_frames[&window_id].upgrade().unwrap();
+                    let frame = PatternCapturer::new(size.0, size.1).unwrap().frame_at(index);
+                    assert!(sender.send_with_layout(frame, first.layout_generation));
+                }
+            };
+            faults.timeout_next(size);
+            submit_window_frame(1);
+            let recovered = tokio::time::timeout(deadline, faults.recovered_keyframe(&mut frames))
+                .await
+                .unwrap_or_else(|_| panic!("no recovery keyframe (seamless={seamless}, stage={stage}, counts={:?})", faults.counts()));
+            assert!(recovered > first.pixels.pts);
+            assert_eq!(faults.counts(), (1, 1));
+            assert_eq!(viewer.subscribed_displays(), [desktop, stream]);
+
+            let mut events = viewer.subscribe();
+            peer.host_control
+                .send(wire::SessionMessage {
+                    payload: Some(Payload::DisplayStreamFailure(wire::DisplayStreamFailure {
+                        display_id: stream,
+                        status: wire::DisplayStreamStatus::CaptureFailed.into(),
+                    })),
+                })
+                .await
+                .unwrap();
+            tokio::time::timeout(deadline, async {
+                while !matches!(events.recv().await.unwrap(), SessionEvent::DisplayStreamFailed(failure)
+                    if failure.display_id == stream && failure.status() == wire::DisplayStreamStatus::CaptureFailed)
+                {}
+            })
+            .await
+            .expect("no app display failure event");
+            assert_eq!(frames.latest().unwrap().pixels.pts, recovered);
+
+            faults.fail_every_frame(size);
+            submit_window_frame(2);
+            let mut state = viewer.app_view_changes();
+            tokio::time::timeout(deadline, state.wait_for(|state| {
+                    state.display.is_none()
+                        && state.end_reason == End::Failed
+                        && state.failure == Some(Status::CaptureFailed)
+                }))
+            .await
+            .unwrap_or_else(|_| panic!("app view did not end (seamless={seamless}, stage={stage}, counts={:?})", faults.counts()))
+            .unwrap();
+            assert_eq!(faults.counts(), (4, 3));
+            assert_eq!(viewer.subscribed_displays(), [desktop]);
+            assert!(viewer.frames_for_display(desktop).latest().is_some());
+            peer.close().await;
+        }
     })
     .await;
 }

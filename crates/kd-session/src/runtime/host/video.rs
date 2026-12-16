@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, LocalBoxFuture};
 use kd_capture::Frame;
 use kd_codec::{EncodeStageTiming, EncodedPacket, VideoEncoder};
 use kd_proto::v1::{VideoEncodeStages, VideoFrameTiming};
@@ -14,6 +14,7 @@ use crate::{Error, Result};
 
 type Reply<T> = BoxFuture<'static, kd_codec::Result<T>>;
 type Packets = (Vec<EncodedPacket>, Option<EncodeStageTiming>);
+pub(super) type EncoderRebuild = LocalBoxFuture<'static, Result<CaptureEncoder>>;
 
 enum EncoderWork {
     Frame {
@@ -28,6 +29,7 @@ pub(super) enum VideoEvent {
     Captured(Option<(VideoInput, bool)>),
     Encoded(Result<EncodedFrame>),
     Rate(kd_codec::Result<()>),
+    EncoderRebuilt(Result<CaptureEncoder>),
 }
 
 pub(super) struct EncodedFrame {
@@ -95,7 +97,7 @@ impl Encoder {
 }
 
 pub(super) struct CaptureEncoder {
-    codec: SessionCodec<Encoder>,
+    codec: Option<SessionCodec<Encoder>>,
     pending: Option<EncoderWork>,
     next_rate: Option<(u32, u32)>,
     rate: (u32, u32),
@@ -116,7 +118,7 @@ impl CaptureEncoder {
         desktop_id: Option<u64>,
     ) -> Self {
         Self {
-            codec,
+            codec: Some(codec),
             pending: None,
             next_rate: None,
             rate,
@@ -136,6 +138,12 @@ impl CaptureEncoder {
 
     pub(super) fn desktop_id(&self) -> Option<u64> {
         self.desktop_id
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.codec = None;
+        self.pending = None;
+        self.load = EncodeLoad::default();
     }
 
     #[cfg(windows)]
@@ -165,7 +173,8 @@ impl CaptureEncoder {
         let queued = Instant::now();
         let bitrate = self.rate.0;
         let mut accepts_native = self.accepts_native;
-        let reply = self.codec.submit("encode video", move |encoder| {
+        let codec = self.codec.as_mut().expect("active capture encoder");
+        let reply = codec.submit("encode video", move |encoder| {
             let started = Instant::now();
             let mut desktop_timing = None;
             let result = (|| -> Result<_> {
@@ -281,6 +290,7 @@ impl CaptureEncoder {
             }
             let reply = self
                 .codec
+                .as_mut()?
                 .submit("update video encoder rate", move |encoder| {
                     if bitrate != previous_bitrate {
                         encoder.control().set_bitrate(bitrate)?;

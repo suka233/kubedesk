@@ -9,15 +9,15 @@ import '../../l10n/l10n.dart';
 import 'display_text.dart';
 
 /// The picture of one display of a session, filling its parent: the native
-/// texture of the display, or its frames where there is none. When the display
-/// reports a failure the error stands in the place of the picture, and nothing
-/// else is affected.
+/// texture of the display, or its frames where there is none. It can show a
+/// failure in the space of the picture.
 class DisplayPicture extends StatefulWidget {
   const DisplayPicture({
     super.key,
     required this.session,
     required this.displayId,
     this.showFailure = true,
+    this.keepLastFrameOnFailure = false,
     this.failureText = displayFailureText,
     this.presentedTextureId,
     this.fallbackTextureId,
@@ -33,6 +33,9 @@ class DisplayPicture extends StatefulWidget {
   /// picture that only lends its pixels (to paint over what is black in a corner) does
   /// not tell it again.
   final bool showFailure;
+
+  /// Leaves a previously presented picture visible after a failure.
+  final bool keepLastFrameOnFailure;
 
   /// Formats a stream failure for the surface shown by this picture.
   final String Function(AppLocalizations, String) failureText;
@@ -139,6 +142,7 @@ class _DisplayPictureState extends State<DisplayPicture> {
             displayId: widget.displayId,
             recovered: _frame,
             failureText: widget.failureText,
+            keepLastFrameOnFailure: widget.keepLastFrameOnFailure,
           ),
       ],
     );
@@ -185,6 +189,7 @@ class DisplayFailureLayer extends StatefulWidget {
     required this.displayId,
     this.recovered,
     this.failureText = displayFailureText,
+    this.keepLastFrameOnFailure = false,
   });
 
   final RemoteSession session;
@@ -195,6 +200,9 @@ class DisplayFailureLayer extends StatefulWidget {
 
   /// Formats a stream failure for the surface covered by this layer.
   final String Function(AppLocalizations, String) failureText;
+
+  /// Leaves a previously presented picture visible after a failure.
+  final bool keepLastFrameOnFailure;
 
   @override
   State<DisplayFailureLayer> createState() => _DisplayFailureLayerState();
@@ -256,6 +264,19 @@ class _DisplayFailureLayerState extends State<DisplayFailureLayer> {
     if (_code != null && mounted) setState(() => _code = null);
   }
 
+  bool get _hasPicture {
+    final session = widget.session;
+    final display = widget.displayId;
+    final hasPresentedFrame = switch (session) {
+      final SessionFramePresentation presentation => presentation.hasPresentedFrame(
+        displayId: display,
+      ),
+      _ => null,
+    };
+    return hasPresentedFrame == true ||
+        session.displayAccess?.latestFrameForDisplay(display) != null;
+  }
+
   @override
   void dispose() {
     _unbind();
@@ -265,7 +286,9 @@ class _DisplayFailureLayerState extends State<DisplayFailureLayer> {
   @override
   Widget build(BuildContext context) {
     final code = _code;
-    if (code == null) return const SizedBox.shrink();
+    if (code == null || (widget.keepLastFrameOnFailure && _hasPicture)) {
+      return const SizedBox.shrink();
+    }
     return DisplayMessage(
       key: ValueKey('display-failure-${widget.displayId}'),
       icon: Icons.error_outline_rounded,
