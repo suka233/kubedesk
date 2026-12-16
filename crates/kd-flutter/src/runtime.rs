@@ -6447,6 +6447,7 @@ mod tests {
                 let submitted = SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 assert_eq!(SECOND_DISPLAY_SUBMITTED.load(Ordering::Relaxed), submitted);
+                let resumed_at = Instant::now();
                 subscribe_with_retention(vec![first, second], Some(BTreeSet::new())).await;
                 tokio::time::timeout(Duration::from_secs(5), async {
                     while first_frames(10).len() < 2 {
@@ -6455,6 +6456,10 @@ mod tests {
                 })
                 .await
                 .expect("the restored display did not submit to its original texture");
+                eprintln!(
+                    "display resubscribed to first texture submission: {:?}",
+                    resumed_at.elapsed()
+                );
                 assert!(!SECOND_DISPLAY_UNREGISTERED.load(Ordering::Relaxed));
                 subscribe_with_retention(vec![first], Some(BTreeSet::from([second]))).await;
                 subscribe_with_retention(vec![first], Some(BTreeSet::new())).await;
@@ -6470,6 +6475,8 @@ mod tests {
                     submit_dxgi: Some(test_dxgi_submit),
                     #[cfg(target_os = "windows")]
                     resources: None,
+                    #[cfg(target_os = "windows")]
+                    discard_dxgi: None,
                 };
                 // SAFETY: both test callbacks remain valid through texture shutdown.
                 assert!(unsafe { texture::kd_flutter_set_texture_surface_callbacks(&callbacks) });

@@ -89,7 +89,7 @@ class SessionDisplayViews extends ChangeNotifier {
   int? _seenMatch;
   int _mainViews = 0;
   bool _desktopTracked = false;
-  final _mainTabs = <Object, ({bool visible, bool active})>{};
+  final _mainTabs = <Object, bool>{};
   final Set<int> _displayViews = {};
   final Set<int> _hiddenDisplays = {};
   Set<int>? _retainedTextures;
@@ -125,15 +125,14 @@ class SessionDisplayViews extends ChangeNotifier {
 
   /// The tab shows the screen that matches its window, by itself: the one case
   /// in which that screen follows the size of the window.
-  bool get showsMatch => _mainActive && !tiled && _matchOnMain && _matchedId != null;
+  bool get showsMatch => _mainVisible && !tiled && _matchOnMain && _matchedId != null;
 
   /// The tab shows one display by itself and nothing has taken the picture
   /// over (all displays side by side, the screen that matches the window): it
   /// can be sent to another display.
-  bool get followable => !_matching && _mainActive && !tiled && !showsMatch;
+  bool get followable => !_matching && _mainVisible && !tiled && !showsMatch;
 
-  bool get _mainActive => _mainViews > 0 || _mainTabs.values.any((tab) => tab.active);
-  bool get _mainVisible => _mainViews > 0 || _mainTabs.values.any((tab) => tab.visible);
+  bool get _mainVisible => _mainViews > 0 || _mainTabs.containsValue(true);
 
   /// The screen of this session that matches its window, while there is one.
   int? get _matchedId => access.matchWindow?.matchWindowState.display?.id;
@@ -224,11 +223,11 @@ class SessionDisplayViews extends ChangeNotifier {
     _scheduleSync();
   }
 
-  /// Reports the main tab's window visibility and whether it takes input.
-  void setMainTabVisibility(Object tab, {required bool visible, required bool active}) {
+  /// Reports whether the main tab is on screen.
+  void setMainTabVisibility(Object tab, bool visible) {
     final previous = _mainTabs[tab];
-    _mainTabs[tab] = (visible: visible, active: active);
-    if (previous?.visible != visible) _scheduleSync();
+    _mainTabs[tab] = visible;
+    if (previous != visible) _scheduleSync();
   }
 
   /// Releases a main tab's demand for video and its last picture.
@@ -494,7 +493,7 @@ class SessionDisplayViews extends ChangeNotifier {
         controls.openDisplayWindow(session, displayId: displayId, title: title, onClose: onClose),
   );
 
-  /// Opens a tab for [displayId] in the caller's window and subscribes it.
+  /// Opens a tab for [displayId] in the caller's window.
   Future<bool> openTab(
     int displayId, {
     required WindowControls controls,
@@ -509,16 +508,19 @@ class SessionDisplayViews extends ChangeNotifier {
       onClose: onClose,
       activate: activate,
     ),
+    initiallyVisible: activate,
   );
 
   Future<bool> _openDisplay(
     int displayId,
-    Future<bool> Function(VoidCallback onClose) open,
-  ) {
+    Future<bool> Function(VoidCallback onClose) open, {
+    bool initiallyVisible = true,
+  }) {
     if (_matching) return Future.value(false);
     final opening = _opening.then((_) async {
       if (_matching || !multi || matchOnly || session.currentState.isClosed) return false;
       if (!_displayViews.add(displayId)) return open(() => _displayClosed(displayId));
+      if (!initiallyVisible) _hiddenDisplays.add(displayId);
       var opened = false;
       try {
         final wanted = _wanted(includeHidden: true);

@@ -2378,6 +2378,9 @@ impl Drop for Transform {
     fn drop(&mut self) {
         if let Some(device) = &mut self.decode_device {
             device.log_gpu_stats(true);
+            // Driver teardown may block. Release idle BGRA allocations first
+            // while in-flight conversions and readers keep their own leases.
+            device.retire_output_pool();
         }
         // SAFETY: teardown stays on the owner MTA, before MFShutdown/CoUninitialize.
         setup_step(self.setup_trace(), "shut down transform", || unsafe {

@@ -310,6 +310,11 @@ impl DecodeDevice {
         }
     }
 
+    pub(super) fn retire_output_pool(&mut self) {
+        self.texture_count.0.retired.store(true, Ordering::Release);
+        self.textures.clear();
+    }
+
     fn ensure_query(&mut self) -> Result<()> {
         if self.query.is_none() {
             self.query = Some(self.graphics.completion_query()?);
@@ -345,7 +350,7 @@ impl DecodeDevice {
         };
         let (width, height) = (*width, *height);
         crate::frame::validate_dimensions(width, height)?;
-        let Some(target) = self.textures.acquire((width, height), || {
+        let Some(target) = self.textures.acquire((width, height), Instant::now(), || {
             BgraTexture::new(&self.graphics, width, height, &self.texture_count)
         })?
         else {
@@ -446,9 +451,15 @@ pub struct D3dOutputTextureCount(Arc<OutputTextureStats>);
 struct OutputTextureStats {
     live: AtomicUsize,
     imports: AtomicUsize,
+    retired: AtomicBool,
 }
 
 impl D3dOutputTextureCount {
+    /// Whether the decoder has stopped issuing output leases.
+    pub fn retired(&self) -> bool {
+        self.0.retired.load(Ordering::Acquire)
+    }
+
     /// Allocated output textures, including idle slots and outstanding leases.
     pub fn live(&self) -> usize {
         self.0.live.load(Ordering::Relaxed)
@@ -573,6 +584,11 @@ impl SharedBgra {
 }
 
 impl D3dDecodedSurface {
+    /// Whether the producer has stopped decoding. Outstanding leases stay valid.
+    pub fn decoder_retired(&self) -> bool {
+        self.target.value.count.retired()
+    }
+
     /// Observe allocated output textures without retaining the GPU resources.
     pub fn output_texture_count(&self) -> D3dOutputTextureCount {
         self.target.value.count.clone()

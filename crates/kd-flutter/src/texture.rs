@@ -46,7 +46,13 @@ pub struct TextureSurfaceCallbacks {
         Option<unsafe extern "C" fn(i64, u64, u32, u32, SubmissionGuard, DxgiLease) -> bool>,
     #[cfg(target_os = "windows")]
     pub resources: Option<unsafe extern "C" fn(i64) -> TextureResources>,
+    #[cfg(target_os = "windows")]
+    pub discard_dxgi: Option<unsafe extern "C" fn(i64, Option<DxgiLeasePredicate>)>,
 }
+
+#[cfg(target_os = "windows")]
+/// Tests a queued DXGI lease while the native texture registry still owns it.
+pub type DxgiLeasePredicate = unsafe extern "C" fn(*const c_void) -> bool;
 
 /// Owned decoder output passed to the Windows texture registry.
 #[cfg(target_os = "windows")]
@@ -97,7 +103,7 @@ impl SubmissionGuard {
 }
 
 static SURFACES: Mutex<Option<TextureSurfaceCallbacks>> = Mutex::new(None);
-pub(crate) const SURFACE_ABI_VERSION: u32 = if cfg!(target_os = "windows") { 3 } else { 1 };
+pub(crate) const SURFACE_ABI_VERSION: u32 = if cfg!(target_os = "windows") { 4 } else { 1 };
 
 fn surface_callbacks() -> Option<TextureSurfaceCallbacks> {
     *SURFACES.lock().expect("surface callbacks poisoned")
@@ -142,6 +148,20 @@ pub(crate) fn resources(id: i64) -> TextureResources {
         .and_then(|callbacks| callbacks.resources)
         // SAFETY: the callback looks up the registration by ID.
         .map_or_else(TextureResources::default, |read| unsafe { read(id) })
+}
+
+/// Discards queued native sources while preserving the last rasterized picture.
+#[cfg(target_os = "windows")]
+pub(crate) fn discard_dxgi(id: i64, retired_only: bool) {
+    unsafe extern "C" fn retired(context: *const c_void) -> bool {
+        // SAFETY: the texture registry holds the submitted lease during the call.
+        unsafe { &*context.cast::<D3dDecodedSurface>() }.decoder_retired()
+    }
+    if let Some(discard) = surface_callbacks().and_then(|callbacks| callbacks.discard_dxgi) {
+        let predicate = retired_only.then_some(retired as DxgiLeasePredicate);
+        // SAFETY: the callback holds its registration and borrows the predicate.
+        unsafe { discard(id, predicate) };
+    }
 }
 
 impl TextureSurfaceCallbacks {

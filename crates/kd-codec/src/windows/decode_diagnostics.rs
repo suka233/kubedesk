@@ -244,6 +244,7 @@ fn verify_window_outputs(
         anyhow::bail!("native output unavailable: {reason}");
     }
     let mut decoder_texture = None;
+    let mut last_native_frame = None;
     for (index, packet) in packets.iter().enumerate() {
         let frame = decoder
             .decode_for_presentation(packet)
@@ -280,6 +281,9 @@ fn verify_window_outputs(
                 let imported = imported.context("read BGRA texture through its share handle")?;
                 verify_pixels(&imported, index).context("imported BGRA texture")?;
                 ensure!(imported == local, "frame {index}: BGRA changed on import");
+                if index + 1 == packets.len() {
+                    last_native_frame = Some(frame);
+                }
                 samples
             }
             _ => anyhow::bail!("frame {index}: unexpected decoder output for {target:?}"),
@@ -292,11 +296,18 @@ fn verify_window_outputs(
         }
     }
     drop(decoder);
-    if let Some((_, count)) = decoder_texture {
+    if let (Some((_, count)), Some(last)) = (decoder_texture, last_native_frame) {
         assert_eq!(count.imports_created(), 1);
         // Dropping the decoder closes its worker channel. The owner MTA
         // releases the transform and its textures asynchronously.
         let deadline = Instant::now() + WORKER_TIMEOUT;
+        while !count.retired() && Instant::now() < deadline {
+            thread::sleep(DECODE_OUTPUT_POLL_INTERVAL);
+        }
+        ensure!(count.retired(), "decoder did not retire its output pool");
+        assert_eq!(count.live(), 1);
+        verify_pixels(&last.read_bgra()?, packets.len() - 1)?;
+        drop(last);
         while count.live() != 0 && Instant::now() < deadline {
             thread::sleep(DECODE_OUTPUT_POLL_INTERVAL);
         }
