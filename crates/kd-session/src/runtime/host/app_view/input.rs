@@ -7,8 +7,9 @@ use crate::core::is_app_view_input;
 const NOTICE_INTERVAL: Duration = Duration::from_secs(1);
 const FOREGROUND_DEBOUNCE: Duration = Duration::from_secs(1);
 const ACTIVATION_ATTEMPTS: u8 = 3;
-const ACTIVATION_BUDGET: Duration = Duration::from_millis(300);
-const ACTIVATION_ATTEMPT_BUDGET: Duration = Duration::from_millis(85);
+// Foreground verification and input delivery share an owner-thread transaction.
+const ACTIVATION_BUDGET: Duration = Duration::from_millis(250);
+const ACTIVATION_ATTEMPT_BUDGET: Duration = Duration::from_millis(75);
 const ACTIVATION_RETRY_DELAY: Duration = Duration::from_millis(10);
 const NOTIFICATION_CENTER: &str = "UserNotificationCenter";
 const SYSTEM_DIALOG_OWNERS: &[&str] = &[
@@ -320,13 +321,13 @@ impl HostSession {
         })
     }
 
-    fn app_view_input_allowed(&self, grants: &[Permission]) -> bool {
+    async fn app_view_input_allowed(&self, grants: &[Permission]) -> bool {
         grants.contains(&Permission::View)
             && grants.contains(&Permission::Input)
             && self.collaboration().peer().can_inject()
             && self.windows_ready()
             && !self.macos_locked()
-            && self.read_macos_screen_lock() != Some(true)
+            && self.read_macos_screen_lock().await != Some(true)
             && !self.elevation_preparing()
             && !self
                 .features
@@ -344,7 +345,7 @@ impl HostSession {
             return Err(Error::Protocol("invalid app view request ID"));
         }
         self.app_view_input.borrow_mut().enable_notices(true);
-        let allowed = self.app_view_input_allowed(grants);
+        let allowed = self.app_view_input_allowed(grants).await;
         if request.action() == Action::ProbeDrag {
             let native_drag = allowed
                 && request.pointer.as_ref().is_some_and(|mouse| {
@@ -470,18 +471,8 @@ impl HostSession {
         }
     }
 
-    pub(super) fn restore_focus_after_app_view_end(&self, grants: &[Permission]) {
+    pub(super) async fn restore_focus_after_app_view_end(&self, grants: &[Permission]) {
         if !self.app_view_multi() {
-            return;
-        }
-        let input = self.app_view_input.borrow();
-        if !input.focus.app_view
-            || input
-                .focus
-                .display
-                .and_then(|id| self.app_view_for_display(id))
-                .is_some_and(|app| !app.paused.get())
-        {
             return;
         }
         let live_display = |id, preferred: Option<u64>| {
@@ -493,19 +484,30 @@ impl HostSession {
                 })
                 .or_else(|| self.displays.id(&app.snapshot.id))
         };
-        let next = if self.app_view_end_all.is_some() {
-            None
-        } else {
-            input
-                .recent_app_focus
-                .iter()
-                .rev()
-                .map(|&(app, display)| (app, Some(display)))
-                .chain(self.app_views.keys().rev().map(|&app| (app, None)))
-                .find_map(|(app, display)| live_display(app, display))
+        let next = {
+            let input = self.app_view_input.borrow();
+            if !input.focus.app_view
+                || input
+                    .focus
+                    .display
+                    .and_then(|id| self.app_view_for_display(id))
+                    .is_some_and(|app| !app.paused.get())
+            {
+                return;
+            }
+            if self.app_view_end_all.is_some() {
+                None
+            } else {
+                input
+                    .recent_app_focus
+                    .iter()
+                    .rev()
+                    .map(|&(app, display)| (app, Some(display)))
+                    .chain(self.app_views.keys().rev().map(|&app| (app, None)))
+                    .find_map(|(app, display)| live_display(app, display))
+            }
         };
-        drop(input);
-        self.app_view_focus(next, self.app_view_input_allowed(grants), false);
+        self.app_view_focus(next, self.app_view_input_allowed(grants).await, false);
     }
 
     pub(super) fn remember_app_view_foreground(&self) {
@@ -695,9 +697,14 @@ impl HostSession {
             }
             attempts += 1;
             let attempt_deadline = (now + ACTIVATION_ATTEMPT_BUDGET).min(deadline);
-            let activated = window_id.map_or_else(
-                || backend.activate_target(&app.target, attempt_deadline),
-                |id| backend.raise_app_window(&app.target, id, attempt_deadline),
+            let activated = crate::runtime::in_runtime_operation(
+                crate::runtime::RuntimeOperation::Input,
+                || {
+                    window_id.map_or_else(
+                        || backend.activate_target(&app.target, attempt_deadline),
+                        |id| backend.raise_app_window(&app.target, id, attempt_deadline),
+                    )
+                },
             );
             let foreground = backend.foreground();
             if activated

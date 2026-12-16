@@ -254,6 +254,11 @@ async fn shared_ink_preserves_authors_snapshots_fades_and_clear_authority() {
         let mut updates = c_view.subscribe();
         let (a_pen, a_display) = a.drawing().await;
         let (b_pen, b_display) = b.drawing().await;
+        // The reply arrives after the spectator's initial snapshot and live feed are ready.
+        let mut status = c.features.annotation_status().unwrap();
+        time::timeout(Duration::from_secs(3), status.wait_for(|status| status.revision != 0))
+            .await.unwrap().unwrap();
+        c.features.clear_my_annotations().await.unwrap();
         let first = AnnotationPoint { x: 0.1, y: 0.2 };
         let second = AnnotationPoint { x: 0.8, y: 0.9 };
         let colors = [0x2345bcff, 0x5366baff];

@@ -669,7 +669,16 @@ async fn quic_recovery_clears_preferences_and_keeps_the_active_relay() {
             .unwrap();
         let mut transports = {
             let _entered = runtime.enter();
-            Transports::new(&host.identity).unwrap()
+            let mut transports = Transports::websocket_only();
+            transports.quic = Some(
+                QuicEndpoint::bind(
+                    "[::]:0".parse().unwrap(),
+                    *host.identity.to_seed(),
+                    kd_transport::quic::QuicOptions::default(),
+                )
+                .unwrap(),
+            );
+            transports
         };
         runtime.shutdown_background();
         let fallback =

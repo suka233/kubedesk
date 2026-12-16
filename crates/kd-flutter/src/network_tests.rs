@@ -1,6 +1,199 @@
 use super::*;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[test]
+fn registered_control_stays_online_while_the_core_thread_is_blocked() {
+    use kd_sdk::unstable_internal::internal::{
+        kd_crypto::DeviceIdentity,
+        kd_proto::v1::Platform,
+        kd_rendezvous::{ControlConnection, Event, ServerPin, Transports, discover_with_pin},
+        kd_transport::TransportKind,
+    };
+    use std::io::{self, Write};
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Write::write(&mut *self.0.lock().unwrap(), bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const TOKEN: &str = "test-platform-token";
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let log = Log::default();
+    let writer = log.clone();
+    let _subscriber = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let token_file = directory.path().join("platform-token");
+    std::fs::write(&token_file, TOKEN).unwrap();
+    let observer_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = observer_runtime
+        .block_on(kd_server::start(kd_server::Config {
+            data_dir: directory.path().join("server"),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+            public_url: "http://127.0.0.1:0".into(),
+            platform_token_file: Some(token_file),
+            ..Default::default()
+        }))
+        .unwrap();
+    let address = format!("http://{}", server.http_addr);
+    let key = server.public_key();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = LocalSet::new();
+    start_runtime_watchdog(&local);
+    local.block_on(&runtime, async {
+        let (info, _) = discover_with_pin(&address, &mut ServerPin::Manual(key))
+            .await
+            .unwrap();
+        let mut devices = Vec::new();
+        for (id, transport) in [
+            ("quic-host", TransportKind::Quic),
+            ("ws-host", TransportKind::WebSocket),
+        ] {
+            let identity = Arc::new(DeviceIdentity::generate().unwrap());
+            let mut transports = Transports::websocket_only();
+            if transport == TransportKind::Quic {
+                transports.quic = Some(
+                    Transports::bind_recovering_endpoint("127.0.0.1:0".parse().unwrap(), &identity)
+                        .unwrap(),
+                );
+                transports.websocket = false;
+            }
+            let control = ControlConnection::connect(info.clone(), identity, transports)
+                .await
+                .unwrap();
+            let events = control.events();
+            control
+                .register(Some(id.into()), id, Platform::Macos, Vec::new())
+                .await
+                .unwrap();
+            assert_eq!(control.transport_kind(), Some(transport));
+            devices.push((id, transport, control, events));
+        }
+        let ids: Vec<_> = devices.iter().map(|(id, ..)| *id).collect();
+        let (blocked, waiting) = oneshot::channel();
+        let (ready, observing) = oneshot::channel();
+        let monitor = observer_runtime.spawn(async move {
+            let controller = ControlConnection::connect(
+                info,
+                Arc::new(DeviceIdentity::generate().unwrap()),
+                Transports::websocket_only(),
+            )
+            .await
+            .unwrap();
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap();
+            let sample = async |id| {
+                let device: serde_json::Value = http
+                    .get(format!("{address}/api/platform/devices/{id}"))
+                    .bearer_auth(TOKEN)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                assert_eq!(device["online"], true, "{id} went offline");
+                device["last_seen_at"].as_str().unwrap().to_owned()
+            };
+            let mut seen = Vec::new();
+            for &id in &ids {
+                seen.push(sample(id).await);
+            }
+            ready.send(()).unwrap();
+            let started: Instant = waiting.await.unwrap();
+            let mut steps = vec![0; ids.len()];
+            let mut invitations = Vec::new();
+            for &id in &ids {
+                let plan = controller.connect_request(id, Vec::new()).await.unwrap();
+                invitations.push(plan.token);
+            }
+            while started.elapsed() < Duration::from_secs(14) {
+                for (index, &id) in ids.iter().enumerate() {
+                    let current = sample(id).await;
+                    if current != seen[index] {
+                        steps[index] += 1;
+                        seen[index] = current;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            assert!(
+                steps.iter().all(|&count| count >= 2),
+                "heartbeat updates during core stall: {steps:?}"
+            );
+            println!("server heartbeat updates during 15-second core stall: {steps:?}");
+            invitations
+        });
+        observing.await.unwrap();
+        in_runtime_operation(RuntimeOperation::LocalState, || {
+            blocked.send(Instant::now()).unwrap();
+            std::thread::sleep(Duration::from_secs(15));
+        });
+        let invitations = monitor.await.unwrap();
+        for ((id, transport, control, mut events), token) in devices.into_iter().zip(invitations) {
+            assert_eq!(control.transport_kind(), Some(transport));
+            let mut delivered = false;
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    Event::IncomingConnection(incoming) => delivered |= incoming.token == token,
+                    Event::Disconnected | Event::Reconnected => {
+                        panic!("{id} lost control during the stall")
+                    }
+                    _ => {}
+                }
+            }
+            assert!(delivered, "{id} did not receive its queued invitation");
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if String::from_utf8_lossy(&log.0.lock().unwrap())
+                    .contains("native runtime heartbeat resumed")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    });
+    observer_runtime.block_on(server.shutdown()).unwrap();
+    let logs = log.0.lock().unwrap();
+    let logs = String::from_utf8_lossy(&logs);
+    let stalls: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("native runtime heartbeat stalled"))
+        .collect();
+    assert_eq!(stalls.len(), 1, "{logs}");
+    assert!(stalls[0].contains("operation=\"local_state\""), "{logs}");
+    assert!(!logs.contains("server control disconnected"), "{logs}");
+    println!("{}", stalls[0]);
+}
+
 async fn start_with_server(
     root: &mut Root,
     directory: &std::path::Path,
@@ -48,7 +241,7 @@ async fn wait_for_server(root: &mut Root, matches: impl FnMut(&HostServerStatus)
     .expect("server registration status did not change")
     .unwrap()
     .clone();
-    root.host_server_status(status);
+    root.host_server_status(status).await;
 }
 
 #[test]

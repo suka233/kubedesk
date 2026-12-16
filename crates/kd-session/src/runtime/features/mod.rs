@@ -759,9 +759,17 @@ impl Features {
         self.context.input_suspended()
     }
 
-    pub(super) fn macos_screen_locked(&self) -> Option<bool> {
+    pub(super) async fn macos_screen_locked(&self) -> Option<bool> {
         #[cfg(feature = "assist")]
-        return self.context.options.system.macos_screen_locked();
+        {
+            let system = self.context.options.system.clone();
+            tokio::task::spawn_blocking(move || {
+                kd_capture::with_platform_context(|| system.macos_screen_locked())
+            })
+            .await
+            .ok()
+            .flatten()
+        }
         #[cfg(not(feature = "assist"))]
         None
     }
@@ -1127,23 +1135,25 @@ impl Features {
     }
 
     #[cfg(feature = "assist")]
-    pub(super) fn clear_privacy(&self) {
-        self.context
+    pub(super) async fn clear_privacy(&self) {
+        let guard = self
+            .context
             .privacy
             .lock()
             .expect("privacy poisoned")
             .take();
+        if let Some(guard) = guard
+            && let Err(error) = tokio::task::spawn_blocking(move || drop(guard)).await
+        {
+            tracing::warn!(%error, "privacy cleanup worker failed");
+        }
     }
     pub(crate) async fn stop(&self) {
         #[cfg(feature = "workspace")]
         self.workspace_target(None);
         self.context.tasks.stopped.store(true, Ordering::SeqCst);
         #[cfg(feature = "assist")]
-        self.context
-            .privacy
-            .lock()
-            .expect("privacy poisoned")
-            .take();
+        self.clear_privacy().await;
         self.context.tasks.stop().await;
     }
 }
@@ -1214,11 +1224,18 @@ impl Drop for Features {
         self.annotation_ended();
         self.context.tasks.stopped.store(true, Ordering::SeqCst);
         #[cfg(feature = "assist")]
-        self.context
+        let guard = self
+            .context
             .privacy
             .lock()
             .expect("privacy poisoned")
             .take();
+        #[cfg(feature = "assist")]
+        if let Some(guard) = guard
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn_blocking(move || drop(guard));
+        }
         for task in self
             .context
             .tasks

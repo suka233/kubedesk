@@ -1174,13 +1174,17 @@ pub fn run<F: Future>(future: F) -> Result<F::Output> {
         .enable_all()
         .build()?;
     let local = tokio::task::LocalSet::new();
+    kd_core::internal::start_runtime_watchdog(&local);
     Ok(local.block_on(&runtime, async {
         #[cfg(target_os = "macos")]
         let pump = tokio::task::spawn_local(async {
             let mut tick = tokio::time::interval(std::time::Duration::from_millis(8));
             loop {
                 tick.tick().await;
-                platform::pump();
+                kd_core::internal::kd_session::runtime::in_runtime_operation(
+                    kd_core::internal::kd_session::runtime::RuntimeOperation::Callback,
+                    platform::pump,
+                );
             }
         });
         let output = future.await;

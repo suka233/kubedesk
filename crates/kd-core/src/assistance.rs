@@ -49,12 +49,9 @@ impl Node {
         for mac in &macs {
             kd_assist::wake::validate_mac(*mac)?;
         }
-        let mut state = self.state.lock().expect("state poisoned");
-        state
-            .settings
-            .wake_devices
-            .insert(id.to_ascii_lowercase(), macs);
-        state.save()
+        self.state.update(|settings| {
+            settings.wake_devices.insert(id.to_ascii_lowercase(), macs);
+        })
     }
     /// Wakes a previously recorded device from this machine's local network.
     pub async fn wake(&self, id: &str, destination: SocketAddr) -> Result<()> {

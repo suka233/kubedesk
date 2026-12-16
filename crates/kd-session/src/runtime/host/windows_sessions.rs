@@ -212,7 +212,10 @@ impl HostSession {
                 None => Err(Selection::Unavailable),
             };
             match activation {
-                Ok(desktop) => match self.prepare_windows_desktop(desktop.resources, permissions) {
+                Ok(desktop) => match self
+                    .prepare_windows_desktop(desktop.resources, permissions)
+                    .await
+                {
                     Ok((resources, displays, codec)) => {
                         let replacing = windows.status.current.is_some();
                         self.retire_windows_desktop(windows, capture, outputs).await;
@@ -398,7 +401,7 @@ impl HostSession {
         self.windows_capture_failed(capture, outputs).await
     }
 
-    fn prepare_windows_desktop(
+    async fn prepare_windows_desktop(
         &self,
         mut resources: HostResources,
         permissions: &[Permission],
@@ -419,7 +422,9 @@ impl HostSession {
                 .ok_or(Error::Unavailable)
             })
             .transpose()?;
-        let displays = self.displays.replace(resources.capturer.displays()?)?;
+        let (inventory, _) =
+            crate::runtime::media::read_capture_inventory(&*resources.capturer).await?;
+        let displays = self.displays.replace(inventory)?;
         if permissions.contains(&Permission::Input) {
             resources.input = (resources.rebuild_input)(displays.input_geometries())?;
         }
@@ -446,7 +451,7 @@ impl HostSession {
         {
             windows.backend.current_system(None);
             if let Some(features) = &self.features {
-                features.clear_privacy();
+                features.clear_privacy().await;
             }
         }
         *capture = None;

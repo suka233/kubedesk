@@ -16,7 +16,7 @@ zeroize.workspace = true
 kd-agent = { path = "../kd-agent" }
 kd-sdk = { workspace = true, features = ["unstable-internal"] }
 flutter_rust_bridge.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
 futures.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

@@ -155,7 +155,12 @@ pub(super) async fn serve(
             return Err(Error::Protocol("unexpected power confirmation details"));
         }
         match action {
-            A::Information => Ok(backend.macs()?.into_iter().map(Vec::from).collect()),
+            A::Information => {
+                let macs = tokio::task::spawn_blocking(move || backend.macs())
+                    .await
+                    .map_err(|_| Error::Closed)??;
+                Ok(macs.into_iter().map(Vec::from).collect())
+            }
             A::PrivacyOn => {
                 let guard =
                     tokio::task::spawn_blocking(move || backend.privacy(request.block_input))
@@ -180,7 +185,10 @@ pub(super) async fn serve(
                 Ok(Vec::new())
             }
             A::PrivacyOff => {
-                ctx.privacy.lock().expect("privacy poisoned").take();
+                let guard = ctx.privacy.lock().expect("privacy poisoned").take();
+                tokio::task::spawn_blocking(move || drop(guard))
+                    .await
+                    .map_err(|_| Error::Closed)?;
                 Ok(Vec::new())
             }
             A::Lock | A::Logout | A::Restart => {
@@ -211,7 +219,9 @@ pub(super) async fn serve(
                 {
                     return Err(Error::ConfirmationChanged);
                 }
-                backend.power(action)?;
+                tokio::task::spawn_blocking(move || backend.power(action))
+                    .await
+                    .map_err(|_| Error::Closed)??;
                 if let Some(peer) = &ctx.collaboration {
                     peer.announce(match action {
                         PowerAction::Lock => wire::SharedAction::LockScreen,

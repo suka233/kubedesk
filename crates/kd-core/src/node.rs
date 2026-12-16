@@ -12,7 +12,7 @@ use base64::{
     Engine,
     prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
 };
-use kd_crypto::{DeviceIdentity, JsonKnownPeers, PublicIdentity};
+use kd_crypto::{DeviceIdentity, PublicIdentity};
 use kd_overlay::InterfaceAddress;
 use kd_proto::v1::{AddressCandidate, Platform};
 use kd_rendezvous::{
@@ -22,7 +22,7 @@ use kd_rendezvous::{
 use kd_session::core::{AuthPolicy, SharedAuthPolicy};
 use kd_transport::{
     Link, TransportKind,
-    quic::{QuicEndpoint, QuicLink, QuicOptions},
+    quic::{QuicEndpoint, QuicLink},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -35,7 +35,7 @@ use crate::{
     ApprovalMode, BuildConfig, Error, HostServerStatus, NodeConfig, Result, ServerTransport,
     ServerTrust, build_config, default_data_dir,
     paths::ServerSessionId,
-    state::{Peers, State},
+    state::{PeerStore, Peers, SharedState, State},
 };
 
 pub(crate) const OFFLINE_TOKEN: [u8; 16] = [0; 16];
@@ -92,8 +92,8 @@ pub struct Node {
     pub(crate) settings_lock: Mutex<crate::host_security::SettingsLock>,
     pub(crate) identity: Arc<DeviceIdentity>,
     pub(crate) endpoint: Option<QuicEndpoint>,
-    pub(crate) state: Arc<Mutex<State>>,
-    pub(crate) peers: Arc<Mutex<JsonKnownPeers>>,
+    pub(crate) state: Arc<SharedState>,
+    pub(crate) peers: Arc<PeerStore>,
     pub(crate) policy: SharedAuthPolicy,
     pub(crate) routes: Arc<Routes>,
     pub(crate) recoveries: Arc<Mutex<HashMap<[u8; 32], crate::paths::RecoveryRegistration>>>,
@@ -177,10 +177,9 @@ impl Node {
         };
         let bind_started = Instant::now();
         let endpoint = if config.proxy.is_none() {
-            Some(QuicEndpoint::bind_recovering(
+            Some(Transports::bind_recovering_endpoint(
                 config.listen,
-                *identity.to_seed(),
-                QuicOptions::default(),
+                &identity,
             )?)
         } else {
             None
@@ -223,8 +222,8 @@ impl Node {
                 settings_lock: Mutex::new(Default::default()),
                 identity: Arc::new(identity),
                 endpoint,
-                state: Arc::new(Mutex::new(state)),
-                peers: Arc::new(Mutex::new(peers)),
+                state: Arc::new(SharedState::new(state)),
+                peers: Arc::new(PeerStore::new(peers)),
                 policy: Arc::new(Mutex::new(policy)),
                 routes,
                 recoveries: Arc::new(Mutex::new(HashMap::new())),
@@ -322,10 +321,16 @@ impl Node {
         if self.endpoint.is_none() {
             return Vec::new();
         }
-        kd_overlay::interfaces().unwrap_or_else(|error| {
-            tracing::debug!(%error, "could not read local network interfaces");
-            Vec::new()
-        })
+        read_interfaces()
+    }
+
+    pub(crate) async fn read_interface_snapshot(&self) -> Vec<InterfaceAddress> {
+        if self.endpoint.is_none() {
+            return Vec::new();
+        }
+        tokio::task::spawn_blocking(read_interfaces)
+            .await
+            .unwrap_or_default()
     }
 
     pub(crate) fn candidates_from_interfaces(
@@ -437,16 +442,16 @@ impl Node {
         let name = crate::device_name::validate(name)?;
         let _registration = self.registration.lock().await;
         self.require_settings_unlocked()?;
-        {
-            let mut state = self.state.lock().expect("state poisoned");
-            let previous = std::mem::replace(&mut state.settings.device_name, name.into());
-            let customized = state.settings.device_name_custom.replace(true);
-            if let Err(error) = state.save() {
-                state.settings.device_name = previous;
-                state.settings.device_name_custom = customized;
-                return Err(error);
-            }
-        }
+        let new_name = name.to_owned();
+        let state = self.state.clone();
+        tokio::task::spawn_blocking(move || {
+            state.update(|settings| {
+                settings.device_name = new_name;
+                settings.device_name_custom = Some(true);
+            })
+        })
+        .await
+        .map_err(std::io::Error::other)??;
         if self.server.is_some() {
             let control = self.server_control().await?;
             self.register_on(&control, None, None).await?;
@@ -467,13 +472,8 @@ impl Node {
     /// Saves an authorized incoming connection preference.
     pub fn set_approval_mode(&self, mode: ApprovalMode) -> Result<()> {
         self.require_settings_unlocked()?;
-        let mut state = self.state.lock().expect("state poisoned");
-        let previous = state.settings.approval_mode.replace(mode);
-        if let Err(error) = state.save() {
-            state.settings.approval_mode = previous;
-            return Err(error);
-        }
-        Ok(())
+        self.state
+            .update(|settings| settings.approval_mode = Some(mode))
     }
 
     /// Keeps outgoing connections available while another process hosts this device.
@@ -650,9 +650,11 @@ impl Node {
         let name = self.name();
         let candidates = match candidates {
             Some(candidates) => candidates.to_vec(),
-            None => self.local_candidates().inspect_err(|error| {
-                self.connection_failures.report("registration", error);
-            })?,
+            None => self
+                .candidates_from_interfaces(&self.read_interface_snapshot().await)
+                .inspect_err(|error| {
+                    self.connection_failures.report("registration", error);
+                })?,
         };
         let candidates_ms = started.elapsed().as_millis() as u64;
         let controller_only = self.controller_only.load(Ordering::Acquire);
@@ -665,6 +667,7 @@ impl Node {
         }
         .inspect_err(|error| self.connection_failures.report("registration", error))?;
         self.save_registration(id.clone())
+            .await
             .inspect_err(|error| self.connection_failures.report("registration", error))?;
         tracing::info!(
             stage = "server_registered",
@@ -809,32 +812,34 @@ impl Node {
             _ => None,
         };
         if let Some(key) = key {
-            let mut state = self.state.lock().expect("state poisoned");
-            let previous = state
-                .settings
-                .server_pins
-                .insert(address.clone(), key.to_bytes());
-            if let Err(error) = state.save() {
-                match previous {
-                    Some(key) => state.settings.server_pins.insert(address.clone(), key),
-                    None => state.settings.server_pins.remove(address),
-                };
-                self.connection_failures.report("discovery", &error);
-                return Err(error);
-            }
+            let state = self.state.clone();
+            let address = address.clone();
+            tokio::task::spawn_blocking(move || {
+                state.update(|settings| {
+                    settings.server_pins.insert(address, key.to_bytes());
+                })
+            })
+            .await
+            .map_err(std::io::Error::other)?
+            .inspect_err(|error| self.connection_failures.report("discovery", error))?;
         }
         *cached = Some(control.clone());
         Ok(control)
     }
 
-    pub(crate) fn save_registration(&self, id: String) -> Result<()> {
-        let Some(server) = &self.server else {
+    async fn save_registration(&self, id: String) -> Result<()> {
+        let Some(server) = self.server.clone() else {
             return Ok(());
         };
-        let mut state = self.state.lock().expect("state poisoned");
-        state.settings.last_server = Some(server.clone());
-        state.settings.registrations.insert(server.clone(), id);
-        state.save()
+        let state = self.state.clone();
+        tokio::task::spawn_blocking(move || {
+            state.update(|settings| {
+                settings.last_server = Some(server.clone());
+                settings.registrations.insert(server, id);
+            })
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     pub(crate) fn route(
@@ -868,6 +873,13 @@ impl Drop for Node {
             task.abort();
         }
     }
+}
+
+fn read_interfaces() -> Vec<InterfaceAddress> {
+    kd_overlay::interfaces().unwrap_or_else(|error| {
+        tracing::debug!(%error, "could not read local network interfaces");
+        Vec::new()
+    })
 }
 
 async fn refresh_registration(node: Weak<Node>, endpoint: QuicEndpoint, mut generation: u64) {

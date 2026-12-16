@@ -90,7 +90,7 @@ impl Client {
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
             let path = app_data_dir.join("agent/panel.sock");
-            let metadata = std::fs::symlink_metadata(&path)?;
+            let metadata = tokio::fs::symlink_metadata(&path).await?;
             if metadata.permissions().mode() & 0o777 != 0o600 || metadata.file_type().is_symlink() {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -99,7 +99,7 @@ impl Client {
             }
             let stream = tokio::net::UnixStream::connect(path).await?;
             if stream.peer_cred()?.uid() != metadata.uid()
-                || std::fs::metadata("/dev/console")?.uid() != metadata.uid()
+                || tokio::fs::metadata("/dev/console").await?.uid() != metadata.uid()
             {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -248,8 +248,9 @@ async fn linux_stream() -> io::Result<tokio::net::UnixStream> {
         return Err(io::Error::from(io::ErrorKind::NotFound));
     }
     let path = Path::new(crate::linux::PANEL_SOCKET);
-    let directory = std::fs::symlink_metadata(path.parent().expect("panel socket directory"))?;
-    let socket = std::fs::symlink_metadata(path)?;
+    let directory =
+        tokio::fs::symlink_metadata(path.parent().expect("panel socket directory")).await?;
+    let socket = tokio::fs::symlink_metadata(path).await?;
     if !directory.is_dir()
         || directory.uid() != 0
         || directory.mode() & 0o022 != 0

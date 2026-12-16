@@ -99,6 +99,13 @@ impl AppViewBackend for Backend {
         availability(&self.security)
     }
 
+    async fn availability_async(&self) -> Code {
+        let security = self.security.clone();
+        tokio::task::spawn_blocking(move || availability(&security))
+            .await
+            .unwrap_or(Code::CreationFailed)
+    }
+
     async fn list(&self) -> Outcome<Vec<wire::WorkspaceApp>> {
         let catalog = self.catalog.clone();
         tokio::task::spawn_blocking(move || {
@@ -118,6 +125,19 @@ impl AppViewBackend for Backend {
             .expect("app view catalog")
             .apps
             .contains_key(&id)
+    }
+
+    async fn knows_app_async(&self, id: u64) -> bool {
+        let catalog = self.catalog.clone();
+        tokio::task::spawn_blocking(move || {
+            catalog
+                .lock()
+                .expect("app view catalog")
+                .apps
+                .contains_key(&id)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     async fn list_windows(&self, app_id: u64) -> Outcome<wire::AppViewWindowCatalog> {

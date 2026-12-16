@@ -267,7 +267,7 @@ async fn monitor(
                 });
                 if endpoint.is_none() && !reconnect_relay { continue; }
 
-                let interfaces = node.interface_snapshot();
+                let interfaces = node.read_interface_snapshot().await;
                 if let Some(endpoint) = endpoint {
                     for (address, preference) in ranked_addresses(&options.candidates, &interfaces).into_iter().take(64) {
                         if current.connected && (preference >= current.preference

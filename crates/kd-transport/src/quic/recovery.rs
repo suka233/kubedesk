@@ -112,6 +112,8 @@ impl Runtime for DriverRuntime {
     }
 
     fn now(&self) -> std::time::Instant {
+        // Connection methods can be called from a runtime with a different clock.
+        let _entered = self.runtime.enter();
         TokioRuntime.now()
     }
 }

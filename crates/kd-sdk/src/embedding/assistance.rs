@@ -258,7 +258,7 @@ impl Client {
                 let args: Switch = params(value)?;
                 let host = self.host.borrow().clone();
                 if let Some(host) = host {
-                    host.set_lan_discovery(args.enabled)?;
+                    host.set_lan_discovery_async(args.enabled).await?;
                 } else if args.enabled {
                     return Err(RpcError::protocol(-32000, "host is not running"));
                 }

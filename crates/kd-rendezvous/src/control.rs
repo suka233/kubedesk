@@ -1,6 +1,8 @@
 use std::{
     collections::{HashMap, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
+    io,
+    net::SocketAddr,
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
@@ -20,10 +22,13 @@ use kd_transport::{
 };
 use tokio::{
     io::AsyncWriteExt,
+    runtime::{Builder, Handle, RuntimeFlavor},
     sync::{Notify, broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
+use tokio_util::task::AbortOnDropHandle;
+use tracing::instrument::WithSubscriber;
 
 use crate::{ConnectionFailures, Error, Result, ServerInfo, local_candidates, wire::Channel};
 
@@ -31,7 +36,24 @@ const QUIC_LEAD: Duration = Duration::from_millis(300);
 const WEBSOCKET_PREFERENCE_TTL: Duration = Duration::from_secs(10 * 60);
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
+const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 type QuicDestination = (String, [u8; 32]);
+
+fn control_runtime() -> io::Result<&'static Handle> {
+    static RUNTIME: LazyLock<io::Result<Handle>> = LazyLock::new(|| {
+        let runtime = Builder::new_current_thread().enable_all().build()?;
+        let handle = runtime.handle().clone();
+        std::thread::Builder::new()
+            .name("server-control".into())
+            .spawn(move || runtime.block_on(std::future::pending::<()>()))?;
+        Ok(handle)
+    });
+    RUNTIME
+        .as_ref()
+        .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+}
 
 /// Exponential reconnect delay with independent jitter on each wait.
 pub struct ReconnectBackoff(Duration);
@@ -133,6 +155,7 @@ pub struct Transports {
 impl Transports {
     /// Creates one dual-stack endpoint for control, relay, and later direct links.
     pub fn new(identity: &DeviceIdentity) -> Result<Self> {
+        let _entered = control_runtime()?.enter();
         let endpoint = QuicEndpoint::bind(
             "[::]:0".parse().expect("literal socket address"),
             *identity.to_seed(),
@@ -146,6 +169,20 @@ impl Transports {
         })
     }
 
+    /// Binds the node's shared endpoint with an I/O driver independent of its LocalSet.
+    pub fn bind_recovering_endpoint(
+        listen: SocketAddr,
+        identity: &DeviceIdentity,
+    ) -> kd_transport::Result<QuicEndpoint> {
+        // The normal multi-thread executor already drives UDP on its workers.
+        // With an embedded current-thread executor, the control thread drives UDP too.
+        let _entered = match Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => None,
+            _ => Some(control_runtime()?.enter()),
+        };
+        QuicEndpoint::bind_recovering(listen, *identity.to_seed(), QuicOptions::default())
+    }
+
     /// Uses only a system-trusted WebSocket connection.
     pub fn websocket_only() -> Self {
         Self {
@@ -156,12 +193,13 @@ impl Transports {
         }
     }
 
-    fn candidates(&self) -> Result<Vec<AddressCandidate>> {
-        self.quic
-            .as_ref()
-            .map(local_candidates)
-            .transpose()
-            .map(|v| v.unwrap_or_default())
+    async fn candidates(&self) -> Result<Vec<AddressCandidate>> {
+        let Some(endpoint) = self.quic.clone() else {
+            return Ok(Vec::new());
+        };
+        tokio::task::spawn_blocking(move || local_candidates(&endpoint))
+            .await
+            .map_err(io::Error::other)?
     }
 }
 
@@ -200,6 +238,7 @@ enum Response {
 
 struct Command {
     payload: Payload,
+    active_sessions: Option<Vec<String>>,
     reply: oneshot::Sender<Result<Response>>,
 }
 
@@ -262,6 +301,25 @@ impl ControlConnection {
         proxy: Option<ProxyConfig>,
         failures: Arc<ConnectionFailures>,
     ) -> Result<Self> {
+        // Establish on the same runtime that will own the socket, timers and reconnects.
+        // Dropping the startup future cancels the in-progress dial.
+        AbortOnDropHandle::new(
+            control_runtime()?.spawn(
+                Self::connect_on_control_thread(info, identity, transports, proxy, failures)
+                    .with_current_subscriber(),
+            ),
+        )
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    async fn connect_on_control_thread(
+        info: ServerInfo,
+        identity: Arc<DeviceIdentity>,
+        transports: Transports,
+        proxy: Option<ProxyConfig>,
+        failures: Arc<ConnectionFailures>,
+    ) -> Result<Self> {
         let channel = establish(
             &info,
             &identity,
@@ -300,20 +358,23 @@ impl ControlConnection {
         let (info_tx, info) = watch::channel(info);
         let reconnect = Arc::new(ReconnectTrigger::default());
         let active_session_ids = Arc::new(ActiveSessionIds::default());
-        let task = tokio::spawn(actor(
-            channel,
-            info_tx,
-            identity.clone(),
-            transports.clone(),
-            proxy.clone(),
-            receiver,
-            events.clone(),
-            registration_tx,
-            publish_status,
-            reconnect.clone(),
-            active_session_ids.clone(),
-            failures,
-        ));
+        let task = tokio::spawn(
+            actor(
+                channel,
+                info_tx,
+                identity.clone(),
+                transports.clone(),
+                proxy.clone(),
+                receiver,
+                events.clone(),
+                registration_tx,
+                publish_status,
+                reconnect.clone(),
+                active_session_ids.clone(),
+                failures,
+            )
+            .with_current_subscriber(),
+        );
         Ok(Self {
             policy,
             policy_task,
@@ -447,7 +508,7 @@ impl ControlConnection {
         if self.proxy.is_some() {
             candidates.clear();
         } else {
-            merge_candidates(&mut candidates, self.transports.candidates()?);
+            merge_candidates(&mut candidates, self.transports.candidates().await?);
         }
         let payload = Payload::Register(Register {
             id: id.unwrap_or_default(),
@@ -492,7 +553,7 @@ impl ControlConnection {
         if self.proxy.is_some() {
             candidates.clear();
         } else {
-            merge_candidates(&mut candidates, self.transports.candidates()?);
+            merge_candidates(&mut candidates, self.transports.candidates().await?);
             if let Some(observed) = self.registration().and_then(|v| v.observed_candidate) {
                 merge_candidates(&mut candidates, vec![observed]);
             }
@@ -548,9 +609,19 @@ impl ControlConnection {
         if self.transport_kind().is_none() {
             return Err(Error::Disconnected);
         }
+        let active_sessions = match &payload {
+            Payload::Register(request) if !request.controller_only => {
+                collect_session_ids(self.active_session_ids.clone()).await?
+            }
+            _ => None,
+        };
         let (reply, receive) = oneshot::channel();
         self.commands
-            .send(Command { payload, reply })
+            .send(Command {
+                payload,
+                active_sessions,
+                reply,
+            })
             .await
             .map_err(|_| Error::Disconnected)?;
         receive.await.map_err(|_| Error::Disconnected)?
@@ -856,7 +927,6 @@ async fn actor(
             &events,
             &registration,
             &mut saved,
-            &active_session_ids,
         )
         .await
         {
@@ -909,7 +979,7 @@ async fn actor(
                             saved.as_ref(),
                             &registration,
                             &events,
-                            &active_session_ids,
+                            active_session_ids.clone(),
                         )
                         .await
                         {
@@ -965,11 +1035,16 @@ async fn restore(
     saved: Option<&Register>,
     registration: &watch::Sender<Option<Registration>>,
     events: &broadcast::Sender<Event>,
-    active_session_ids: &ActiveSessionIds,
+    active_session_ids: Arc<ActiveSessionIds>,
 ) -> Result<()> {
     let Some(saved) = saved else { return Ok(()) };
-    tokio::time::timeout(Duration::from_secs(10), async {
-        send_registration(channel, saved, active_session_ids).await?;
+    tokio::time::timeout(CONTROL_REQUEST_TIMEOUT, async {
+        let active_sessions = if saved.controller_only {
+            None
+        } else {
+            collect_session_ids(active_session_ids).await?
+        };
+        send_registration(channel, saved, active_sessions).await?;
         loop {
             match channel.receive().await?.payload {
                 Some(Payload::RegisterResult(result)) => {
@@ -1010,24 +1085,29 @@ async fn restore(
     .map_err(|_| Error::Timeout)?
 }
 
-async fn send_registration(
-    channel: &mut Channel,
-    request: &Register,
-    active_session_ids: &ActiveSessionIds,
-) -> Result<()> {
-    if !request.controller_only {
-        let active_session_ids = active_session_ids
+async fn collect_session_ids(source: Arc<ActiveSessionIds>) -> Result<Option<Vec<String>>> {
+    Ok(tokio::task::spawn_blocking(move || {
+        source
             .lock()
             .expect("session ID source poisoned")
             .as_ref()
-            .map(|source| source());
-        if let Some(active_session_ids) = active_session_ids {
-            channel
-                .send(Payload::RegistrationSessions(RegistrationSessions {
-                    active_session_ids,
-                }))
-                .await?;
-        }
+            .map(|source| source())
+    })
+    .await
+    .map_err(io::Error::other)?)
+}
+
+async fn send_registration(
+    channel: &mut Channel,
+    request: &Register,
+    active_session_ids: Option<Vec<String>>,
+) -> Result<()> {
+    if let Some(active_session_ids) = active_session_ids {
+        channel
+            .send(Payload::RegistrationSessions(RegistrationSessions {
+                active_session_ids,
+            }))
+            .await?;
     }
     channel.send(Payload::Register(request.clone())).await
 }
@@ -1038,21 +1118,17 @@ async fn connected(
     events: &broadcast::Sender<Event>,
     registration: &watch::Sender<Option<Registration>>,
     saved: &mut Option<Register>,
-    active_session_ids: &ActiveSessionIds,
 ) -> Result<()> {
     let mut pending: Option<Pending> = None;
-    let mut heartbeat = tokio::time::interval_at(
-        Instant::now() + Duration::from_secs(5),
-        Duration::from_secs(5),
-    );
+    let mut heartbeat =
+        tokio::time::interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut last_received = Instant::now();
     loop {
+        let idle_deadline = last_received + HEARTBEAT_TIMEOUT;
         let deadline = pending
             .as_ref()
-            .map_or(last_received + Duration::from_secs(15), |p| {
-                p.deadline.min(last_received + Duration::from_secs(15))
-            });
+            .map_or(idle_deadline, |p| p.deadline.min(idle_deadline));
         tokio::select! {
             bytes = channel.reader.next() => {
                 let bytes = bytes.ok_or(Error::Disconnected)??;
@@ -1101,15 +1177,21 @@ async fn connected(
                 }
             }
             command = commands.recv(), if pending.is_none() => {
-                let Some(command) = command else { return Ok(()) };
-                if let Payload::Register(request) = &command.payload {
-                    send_registration(channel, request, active_session_ids).await?;
-                } else {
-                    channel.send(command.payload.clone()).await?;
-                }
-                pending = Some(Pending { command, deadline: Instant::now() + Duration::from_secs(10) });
+                let Some(mut command) = command else { return Ok(()) };
+                let deadline = Instant::now() + CONTROL_REQUEST_TIMEOUT;
+                tokio::time::timeout_at(deadline.min(idle_deadline), async {
+                    if let Payload::Register(request) = &command.payload {
+                        send_registration(channel, request, command.active_sessions.take()).await
+                    } else {
+                        channel.send(command.payload.clone()).await
+                    }
+                }).await.map_err(|_| Error::Timeout)??;
+                pending = Some(Pending { command, deadline });
             }
-            _ = heartbeat.tick() => channel.send(Payload::Heartbeat(Heartbeat {})).await?,
+            _ = heartbeat.tick() => {
+                tokio::time::timeout_at(deadline, channel.send(Payload::Heartbeat(Heartbeat {})))
+                    .await.map_err(|_| Error::Timeout)??;
+            }
             _ = tokio::time::sleep_until(deadline) => return Err(Error::Timeout),
             _ = channel.link.closed() => return Err(Error::Disconnected),
         }

@@ -66,6 +66,10 @@ pub trait MatchWindowLease: Send {
 pub trait MatchWindowBackend {
     /// Current host settings, accessibility permission and ownership.
     fn availability(&self) -> Status;
+    /// Checks availability without a synchronous wait when the backend requires native I/O.
+    async fn availability_async(&self) -> Status {
+        self.availability()
+    }
     /// Creates the display and moves windows from the selected native display.
     /// Retains the reservation until the native lease and desktop lock have been released.
     async fn start(
@@ -267,18 +271,18 @@ impl HostSession {
     }
 
     /// Availability included in the display list for the controller.
-    pub(super) fn report_match_window_status(
+    pub(super) async fn report_match_window_status(
         &self,
         grants: &[Permission],
     ) -> MatchWindowAvailability {
-        let available = self.match_window_availability(grants);
+        let available = self.match_window_availability(grants).await;
         if self.reported_match_window_status.replace(available) != available {
             tracing::info!(?available, "window match availability advertised");
         }
         available
     }
 
-    pub(super) fn match_window_availability(
+    pub(super) async fn match_window_availability(
         &self,
         grants: &[Permission],
     ) -> MatchWindowAvailability {
@@ -286,10 +290,10 @@ impl HostSession {
             Status::Unspecified
         } else if !grants.contains(&Permission::View) || !grants.contains(&Permission::Input) {
             Status::PermissionDenied
+        } else if let Some(backend) = &self.match_window_backend {
+            backend.availability_async().await
         } else {
-            self.match_window_backend
-                .as_ref()
-                .map_or(Status::Unsupported, |backend| backend.availability())
+            Status::Unsupported
         };
         let occupant = matches!(status, Status::Success | Status::Occupied)
             .then(|| self.match_window_occupant())
@@ -375,7 +379,7 @@ impl HostSession {
             }
             _ if self.macos_locked() => Status::CreationFailed,
             action => {
-                let available = self.match_window_availability(grants);
+                let available = self.match_window_availability(grants).await;
                 let can_replace = takeover && available.occupant.is_some();
                 if available.status != Status::Success && !can_replace {
                     if self.begin_match_restore(request_id, RestoreReply::Failed(available.status))
@@ -701,7 +705,7 @@ impl HostSession {
                 } else if self.collaboration().peer().shared_action().is_err() {
                     Status::ControlRequired
                 } else {
-                    self.match_window_availability(grants).status
+                    self.match_window_availability(grants).await.status
                 };
                 let status = if status == Status::Success {
                     match self.start_match_window(request_id, start, Some(takeover)) {
@@ -717,17 +721,17 @@ impl HostSession {
             }
             MatchWindowEffect::Update(update, progress) => {
                 let old_id = update.state.display.display_id;
-                let available = cancelled.unwrap_or_else(|| {
-                    if self.collaboration().peer().shared_action().is_err() {
-                        if update.takeover.is_some() {
-                            Status::ControlRequired
-                        } else {
-                            self.control_required_status()
-                        }
+                let available = if let Some(status) = cancelled {
+                    status
+                } else if self.collaboration().peer().shared_action().is_err() {
+                    if update.takeover.is_some() {
+                        Status::ControlRequired
                     } else {
-                        self.match_window_availability(grants).status
+                        self.control_required_status()
                     }
-                });
+                } else {
+                    self.match_window_availability(grants).await.status
+                };
                 let locally_restored = cancelled == Some(Status::Success)
                     || update
                         .state
@@ -1034,7 +1038,7 @@ impl HostSession {
         video: &mut MatchWindowVideo<'_>,
     ) -> Result<wire::MatchedDisplay> {
         let mut selected = video.selection();
-        self.refresh_display_inventory()?;
+        self.refresh_display_inventory().await?;
         let state = self.matched_display.as_mut().expect("active match");
         let (id, info) = self
             .displays
@@ -1195,7 +1199,7 @@ impl HostSession {
         grants: &[Permission],
         video: &mut MatchWindowVideo<'_>,
     ) -> Result<()> {
-        if let Err(error) = self.refresh_display_inventory() {
+        if let Err(error) = self.refresh_display_inventory().await {
             tracing::warn!(%error, "could not refresh the restored display layout");
         }
         if !grants.contains(&Permission::View) {
@@ -1306,7 +1310,9 @@ impl HostSession {
         if selection_changed && super::has_display_access(grants) {
             self.session
                 .control_sender()
-                .send(message(Payload::DisplayList(self.display_list(grants))))
+                .send(message(Payload::DisplayList(
+                    self.display_list(grants).await,
+                )))
                 .await?;
         }
         self.send_match_window_result(

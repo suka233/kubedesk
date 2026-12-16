@@ -96,15 +96,15 @@ fn accessibility_granted() -> bool {
 #[async_trait(?Send)]
 impl MatchWindowBackend for Backend {
     fn availability(&self) -> MatchStatus {
-        if !self.security.borrow().allow_remote_virtual_displays {
-            MatchStatus::Disabled
-        } else if !accessibility_granted() {
-            MatchStatus::AccessibilityDenied
-        } else if OCCUPIED.load(Ordering::Acquire) && !self.owner.load(Ordering::Acquire) {
-            MatchStatus::Occupied
-        } else {
-            MatchStatus::Success
-        }
+        availability(&self.security, &self.owner)
+    }
+
+    async fn availability_async(&self) -> MatchStatus {
+        let security = self.security.clone();
+        let owner = self.owner.clone();
+        tokio::task::spawn_blocking(move || availability(&security, &owner))
+            .await
+            .unwrap_or(MatchStatus::CreationFailed)
     }
 
     async fn start(
@@ -163,6 +163,21 @@ impl MatchWindowBackend for Backend {
             session_id: self.session.clone(),
             display,
         });
+    }
+}
+
+fn availability(
+    security: &watch::Receiver<HostSecuritySettings>,
+    owner: &AtomicBool,
+) -> MatchStatus {
+    if !security.borrow().allow_remote_virtual_displays {
+        MatchStatus::Disabled
+    } else if !accessibility_granted() {
+        MatchStatus::AccessibilityDenied
+    } else if OCCUPIED.load(Ordering::Acquire) && !owner.load(Ordering::Acquire) {
+        MatchStatus::Occupied
+    } else {
+        MatchStatus::Success
     }
 }
 

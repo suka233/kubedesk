@@ -658,14 +658,16 @@ impl HostSession {
             .unwrap_or_else(|_| app.snapshot.clone());
         seamless.refresh(&stage);
         self.apply_window_budgets();
-        let inventory_changed = self.refresh_display_inventory()?;
+        let inventory_changed = self.refresh_display_inventory().await?;
         selected.retain(|&id| self.displays.get(id).is_some());
         self.extend_app_window_selection(&previous, &mut selected);
         self.prune_app_window_streams(&mut video);
         if inventory_changed {
             self.session
                 .control_sender()
-                .send(message(Payload::DisplayList(self.display_list(grants))))
+                .send(message(Payload::DisplayList(
+                    self.display_list(grants).await,
+                )))
                 .await?;
         }
         self.select_app_view_video(&selected, &mut video).await?;
@@ -827,7 +829,7 @@ impl HostSession {
         grants: &[Permission],
         video: &mut MatchWindowVideo<'_>,
     ) -> Result<()> {
-        if self.macos_locked() || self.read_macos_screen_lock() == Some(true) {
+        if self.macos_locked() || self.read_macos_screen_lock().await == Some(true) {
             return Ok(());
         }
         let previous = self.app_window_selections();
@@ -848,14 +850,16 @@ impl HostSession {
         self.apply_window_budgets();
         let prior_selection = video.selection();
         let mut selected = prior_selection.clone();
-        let inventory_changed = self.refresh_display_inventory()?;
+        let inventory_changed = self.refresh_display_inventory().await?;
         self.extend_app_window_selection(&previous, &mut selected);
         selected.retain(|&id| self.displays.get(id).is_some());
         self.prune_app_window_streams(video);
         if inventory_changed {
             self.session
                 .control_sender()
-                .send(message(Payload::DisplayList(self.display_list(grants))))
+                .send(message(Payload::DisplayList(
+                    self.display_list(grants).await,
+                )))
                 .await?;
             self.select_app_view_video(&selected, video).await?;
         }

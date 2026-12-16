@@ -228,6 +228,10 @@ pub trait Capturer {
     fn display_capture_factory(&self) -> Option<DisplayCaptureFactory> {
         None
     }
+    /// Creates a source that can read this desktop's display inventory on a worker.
+    fn display_inventory_factory(&self) -> Option<DisplayCaptureFactory> {
+        None
+    }
     /// Constructs a filtered application capture source on a worker.
     fn app_view_capture_factory(&self) -> Option<DisplayCaptureFactory> {
         None

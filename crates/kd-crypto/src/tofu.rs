@@ -71,6 +71,7 @@ pub fn check_tofu(
 /// Use one instance per file; concurrent writers require host synchronization.
 /// JSON maps device IDs to arrays of 32 public key bytes.
 #[cfg(feature = "std-fs")]
+#[derive(Clone)]
 pub struct JsonKnownPeers {
     path: std::path::PathBuf,
     peers: BTreeMap<String, PublicIdentity>,

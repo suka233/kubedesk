@@ -249,6 +249,11 @@ impl HostHandle {
     pub fn set_lan_discovery(&self, enabled: bool) -> Result<()> {
         Ok(self.inner.set_lan_discovery(enabled)?)
     }
+    /// Changes LAN discovery without blocking the session executor.
+    #[cfg(feature = "assist")]
+    pub async fn set_lan_discovery_async(&self, enabled: bool) -> Result<()> {
+        Ok(self.inner.set_lan_discovery_async(enabled).await?)
+    }
     /// Closes active sessions and releases platform resources.
     pub async fn stop(&mut self) -> Result<()> {
         Ok(self.inner.stop().await?)

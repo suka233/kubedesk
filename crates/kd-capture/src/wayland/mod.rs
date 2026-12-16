@@ -78,6 +78,10 @@ impl Capturer for PortalCapturer {
         }))
     }
 
+    fn display_inventory_factory(&self) -> Option<DisplayCaptureFactory> {
+        self.display_capture_factory()
+    }
+
     fn start(&mut self, display_id: &str, options: CaptureOptions) -> Result<FrameReceiver> {
         options.validate()?;
         self.desktop.check_open()?;

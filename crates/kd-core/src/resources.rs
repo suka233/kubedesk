@@ -90,7 +90,27 @@ pub(crate) fn portal_resources(
 pub fn native_resources_with_capture(
     capturer: Box<dyn kd_capture::Capturer>,
 ) -> Result<HostResources> {
-    let map = DisplayMap::new(capturer.displays().map_err(kd_session::Error::from)?)?;
+    let map = kd_session::runtime::in_runtime_operation(
+        kd_session::runtime::RuntimeOperation::Capture,
+        || DisplayMap::new(capturer.displays()?),
+    )?;
+    resources_for_layout(capturer, map)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) async fn native_resources_for_session() -> Result<HostResources> {
+    if !cfg!(feature = "screen") && !cfg!(feature = "input") {
+        return pattern_resources();
+    }
+    let capturer = kd_capture::default_capturer().map_err(kd_session::Error::from)?;
+    let map = DisplayMap::from_capturer_async(&*capturer).await?;
+    resources_for_layout(capturer, map)
+}
+
+fn resources_for_layout(
+    capturer: Box<dyn kd_capture::Capturer>,
+    map: DisplayMap,
+) -> Result<HostResources> {
     Ok(HostResources {
         // Without input permission (for example macOS Accessibility) the host still
         // shares its screen; remote input is dropped until permission is granted.
@@ -223,17 +243,23 @@ struct RecoveringInput {
 }
 impl RecoveringInput {
     fn new(displays: Vec<kd_input::DisplayGeometry>) -> Self {
-        let inner = kd_input::create_injector(displays.clone()).ok();
+        use kd_session::runtime::{RuntimeOperation, in_runtime_operation};
+        let inner = in_runtime_operation(RuntimeOperation::Input, || {
+            kd_input::create_injector(displays.clone()).ok()
+        });
         Self { displays, inner }
     }
     fn apply(
         &mut self,
         operation: impl FnOnce(&mut dyn InputInjector) -> kd_input::Result<()>,
     ) -> kd_input::Result<()> {
-        if self.inner.is_none() {
-            self.inner = Some(kd_input::create_injector(self.displays.clone())?);
-        }
-        operation(&mut **self.inner.as_mut().expect("initialized input"))
+        use kd_session::runtime::{RuntimeOperation, in_runtime_operation};
+        in_runtime_operation(RuntimeOperation::Input, || {
+            if self.inner.is_none() {
+                self.inner = Some(kd_input::create_injector(self.displays.clone())?);
+            }
+            operation(&mut **self.inner.as_mut().expect("initialized input"))
+        })
     }
 }
 impl InputInjector for RecoveringInput {
@@ -257,20 +283,21 @@ impl InputInjector for RecoveringInput {
     }
 
     fn status(&mut self) -> Option<kd_input::InputIssue> {
-        if let Some(input) = &mut self.inner {
-            return input.status();
-        }
-        if let Some(issue) = kd_input::injection_issue() {
-            return Some(issue);
-        }
-        if self.inner.is_none() {
+        use kd_session::runtime::{RuntimeOperation, in_runtime_operation};
+        in_runtime_operation(RuntimeOperation::Input, || {
+            if let Some(input) = &mut self.inner {
+                return input.status();
+            }
+            if let Some(issue) = kd_input::injection_issue() {
+                return Some(issue);
+            }
             self.inner = kd_input::create_injector(self.displays.clone()).ok();
-        }
-        self.inner
-            .as_mut()
-            .map_or(Some(kd_input::InputIssue::InjectionFailed), |input| {
-                input.status()
-            })
+            self.inner
+                .as_mut()
+                .map_or(Some(kd_input::InputIssue::InjectionFailed), |input| {
+                    input.status()
+                })
+        })
     }
     fn mouse_move(&mut self, display: u64, x: f64, y: f64) -> kd_input::Result<()> {
         self.apply(|input| input.mouse_move(display, x, y))
@@ -309,8 +336,13 @@ impl InputInjector for RecoveringInput {
         self.apply(|input| input.text(text))
     }
     fn release_all(&mut self) -> kd_input::Result<()> {
-        self.inner
-            .as_mut()
-            .map_or(Ok(()), |input| input.release_all())
+        kd_session::runtime::in_runtime_operation(
+            kd_session::runtime::RuntimeOperation::Input,
+            || {
+                self.inner
+                    .as_mut()
+                    .map_or(Ok(()), |input| input.release_all())
+            },
+        )
     }
 }
