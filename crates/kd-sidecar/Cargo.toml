@@ -27,7 +27,7 @@ agent = ["kd-sdk/agent"]
 recording = ["kd-sdk/recording"]
 
 [dependencies]
-kd-sdk = { path = "../kd-sdk", default-features = false }
+kd-sdk = { path = "../kd-sdk", default-features = false, features = ["unstable-internal"] }
 anyhow.workspace = true
 clap = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["net", "io-util", "io-std", "process", "signal"] }

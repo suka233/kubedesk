@@ -433,6 +433,16 @@ fn builder(config: ClientConfig, server: Option<String>) -> kd_sdk::Builder {
     builder
 }
 
+fn run_cli<F: std::future::Future>(future: F) -> kd_sdk::Result<F::Output> {
+    kd_sdk::run(async {
+        let result = future.await;
+        kd_sdk::unstable_internal::internal::kd_rendezvous::shutdown_control_connections(
+            &tokio::runtime::Handle::current(),
+        );
+        result
+    })
+}
+
 fn main() -> Result<()> {
     let mut arguments = std::env::args_os().collect::<Vec<_>>();
     if arguments.first().is_some_and(|a| {
@@ -479,7 +489,7 @@ fn main() -> Result<()> {
         .command
         .context("choose info, serve, connect or echo (see --help)")?;
     if matches!(&command,Command::Serve(serve) if serve.isolated) {
-        return kd_sdk::run(isolated::run())?;
+        return run_cli(isolated::run())?;
     }
     if matches!(&command,Command::Connect(args) if args.connection.agent_token.is_some())
         || matches!(&command,Command::Echo {connection} if connection.agent_token.is_some())
@@ -492,16 +502,16 @@ fn main() -> Result<()> {
         if connect.view {
             return view::run(config, connect);
         }
-        return kd_sdk::run(connect_headless(config, *connect))?;
+        return run_cli(connect_headless(config, *connect))?;
     }
     if let Command::Measure(args) = command {
         if args.view {
             return view::run_measurement(config, args);
         }
-        return kd_sdk::run(measure::run(config, args, None))?;
+        return run_cli(measure::run(config, args, None))?;
     }
     if let Command::Term(term) = command {
-        let code = kd_sdk::run(channels::term(config, term))??;
+        let code = run_cli(channels::term(config, term))??;
         // The session and local executor have finished before returning the shell's status.
         if code != 0 {
             std::process::exit(code);
@@ -512,12 +522,12 @@ fn main() -> Result<()> {
     let command = match command {
         Command::Serve(serve) if !serve.pattern => {
             return kd_sdk::unstable_internal::internal::kd_capture::run_macos_accessory(
-                move || kd_sdk::run(serve_host(config, serve))?,
+                move || run_cli(serve_host(config, serve))?,
             )?;
         }
         command => command,
     };
-    kd_sdk::run(async move {
+    run_cli(async move {
         match command {
             Command::Info { server } => {
                 let desk = builder(config, server).build()?;
@@ -710,6 +720,11 @@ async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
         host.set_host_security(settings)?;
     }
     host.set_lan_discovery(serve.discover)?;
+    // Listen for Ctrl+C before telling callers that the host is ready.
+    #[cfg(unix)]
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    #[cfg(windows)]
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
     println!(
         "Hosting ID={} fingerprint={} listen={}",
         host.id().unwrap_or("offline"),
@@ -736,7 +751,7 @@ async fn serve_host(config: ClientConfig, serve: Serve) -> Result<()> {
     let mut group_chat = host.group_chat().messages();
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            _ = interrupt.recv() => break,
             Some(command) = received.recv() => { if let Err(error) = host_command(&host, &command).await { eprintln!("{error:#}"); } }
             event = agent_events.recv() => match event {
                 Ok(kd_sdk::AgentEvent::Started { session_id }) => eprintln!("AGENT IS OPERATING session={session_id}; Ctrl-C stops hosting"),

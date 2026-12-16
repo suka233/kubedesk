@@ -86,7 +86,13 @@ pub fn main() -> Result<()> {
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?
-                .block_on(LocalSet::new().run_until(run()))
+                .block_on(LocalSet::new().run_until(async {
+                    let result = run().await;
+                    kd_core::internal::kd_rendezvous::shutdown_control_connections(
+                        &tokio::runtime::Handle::current(),
+                    );
+                    result
+                }))
         }
         Entry::Helper {
             fd,

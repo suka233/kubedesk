@@ -2,8 +2,11 @@ use super::*;
 use crate::{Config, RunningServer};
 use kd_crypto::{DeviceIdentity, PublicIdentity};
 use kd_proto::v1::{PeerRole, Platform};
-use kd_rendezvous::{ControlConnection, Event, ServerPin, Transports, discover_with_pin};
-use kd_transport::Link;
+use kd_rendezvous::{
+    ControlConnection, Event, ServerPin, Transports, discover_with_pin,
+    shutdown_control_connections,
+};
+use kd_transport::{Link, TransportKind, quic::QuicEndpoint};
 use tokio::sync::broadcast;
 
 struct RelaySession {
@@ -115,6 +118,104 @@ async fn connect_control(server: &RunningServer, key: Arc<DeviceIdentity>) -> Co
         .unwrap()
 }
 
+#[test]
+fn normal_control_close_removes_online_registrations_for_its_runtime() {
+    let runtime = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let hosts = runtime();
+    runtime().block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let server = crate::start(Config {
+            data_dir: directory.path().into(),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+            public_url: "http://127.0.0.1:0".into(),
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let (info, _) = discover_with_pin(
+            &format!("http://{}", server.http_addr),
+            &mut ServerPin::Manual(server.public_key()),
+        )
+        .await
+        .unwrap();
+        let other = connect_control(&server, Arc::new(DeviceIdentity::generate().unwrap())).await;
+        let other_id = other
+            .register(None, "Other host", Platform::Linux, vec![])
+            .await
+            .unwrap();
+        let devices = hosts
+            .spawn(async move {
+                let mut devices = Vec::new();
+                for transport in [TransportKind::Quic, TransportKind::WebSocket] {
+                    let key = Arc::new(DeviceIdentity::generate().unwrap());
+                    let mut transports = Transports::websocket_only();
+                    if transport == TransportKind::Quic {
+                        transports.quic = Some(
+                            QuicEndpoint::bind(
+                                "127.0.0.1:0".parse().unwrap(),
+                                *key.to_seed(),
+                                Default::default(),
+                            )
+                            .unwrap(),
+                        );
+                        transports.websocket = false;
+                    }
+                    let device = ControlConnection::connect(info.clone(), key, transports)
+                        .await
+                        .unwrap();
+                    assert_eq!(device.transport_kind(), Some(transport));
+                    let id = device
+                        .register(None, "Controlled", Platform::Linux, vec![])
+                        .await
+                        .unwrap();
+                    devices.push((id, device));
+                }
+                devices
+            })
+            .await
+            .unwrap();
+        {
+            let online = server.state.online.lock().await;
+            assert!(devices.iter().all(|(id, _)| online.contains_key(id)));
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        shutdown_control_connections(hosts.handle());
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                let online = server.state.online.lock().await;
+                assert!(online.contains_key(&other_id));
+                if devices.iter().all(|(id, _)| !online.contains_key(id)) {
+                    break;
+                }
+                drop(online);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("device still registered after normal close");
+        assert_eq!(
+            other
+                .register(
+                    Some(other_id.clone()),
+                    "Other host",
+                    Platform::Linux,
+                    vec![]
+                )
+                .await
+                .unwrap(),
+            other_id
+        );
+        server.shutdown().await.unwrap();
+    });
+}
+
 async fn session_row(state: &State, id: &str) -> SqliteRow {
     sqlx::query(
         "SELECT path, confirmed, ended_at, bytes, device_connection FROM sessions WHERE id = ?",
@@ -159,6 +260,8 @@ async fn drop_control(state: &State, control: &ControlConnection) {
     })
     .await
     .unwrap();
+    // Session cleanup can continue after the device is offline.
+    let _sessions = state.sessions.lock().await;
 }
 
 async fn confirmed_direct(device: &ControlConnection, controller: &ControlConnection) -> String {

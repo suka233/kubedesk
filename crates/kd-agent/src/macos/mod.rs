@@ -84,7 +84,13 @@ pub fn main() -> anyhow::Result<()> {
     }
     let handoff = kd_core::internal::kd_capture::run_macos_accessory(move || {
         kd_core::internal::prioritize_runtime_thread();
-        kd_sdk::run(serve(directory))?
+        kd_sdk::run(async {
+            let result = serve(directory).await;
+            kd_core::internal::kd_rendezvous::shutdown_control_connections(
+                &tokio::runtime::Handle::current(),
+            );
+            result
+        })?
     })??;
     drop(lock);
     // EOF lets the replacement compete for the lock only after cleanup.

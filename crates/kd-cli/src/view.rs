@@ -99,7 +99,7 @@ fn run_view(config: crate::ClientConfig, request: Request) -> Result<()> {
         .name("viewer.network".into())
         .spawn(move || {
             let result = match request {
-                Request::Connect(connect) => kd_sdk::run(network(
+                Request::Connect(connect) => crate::run_cli(network(
                     config,
                     *connect,
                     worker_shared,
@@ -107,7 +107,7 @@ fn run_view(config: crate::ClientConfig, request: Request) -> Result<()> {
                     worker_pointer,
                     received,
                 )),
-                Request::Measure(args) => kd_sdk::run(crate::measure::run(
+                Request::Measure(args) => crate::run_cli(crate::measure::run(
                     config,
                     *args,
                     Some(MeasurementView {

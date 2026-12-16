@@ -19,6 +19,7 @@ use kd_sdk::unstable_internal::{
     HostServerStatus, SessionDiagnostics, SwitchError, SwitchEvent, SwitchInitiator, SwitchState,
     internal::{
         kd_overlay,
+        kd_rendezvous::shutdown_control_connections,
         kd_session::runtime::{
             DisplayPresentationReceiver, GameModeControl, GameModeStatus, PresentationFrame,
             RuntimeOperation, VideoMeasurement, VideoPresentation, in_runtime_operation,
@@ -134,6 +135,7 @@ struct Executor {
 #[cfg(all(target_os = "macos", not(test)))]
 struct Executor {
     stop: oneshot::Sender<()>,
+    runtime: tokio::runtime::Handle,
 }
 
 pub(crate) fn initialize() -> bool {
@@ -183,6 +185,7 @@ fn start_executor(
 ) -> std::io::Result<Executor> {
     // Keep the AppKit event loop responsive to desktop recovery if a session stalls.
     let (stop, stopped) = oneshot::channel();
+    let handle = runtime.handle().clone();
     std::thread::Builder::new()
         .name("native-sessions".into())
         .stack_size(8 * 1024 * 1024)
@@ -195,7 +198,10 @@ fn start_executor(
             drop(local);
             runtime.shutdown_background();
         })?;
-    Ok(Executor { stop })
+    Ok(Executor {
+        stop,
+        runtime: handle,
+    })
 }
 
 pub(crate) fn poll() {
@@ -217,11 +223,13 @@ pub(crate) fn shutdown() {
     EXECUTOR.with(|owner| {
         #[cfg(any(not(target_os = "macos"), test))]
         if let Some(Executor { local, runtime }) = owner.borrow_mut().take() {
+            shutdown_control_connections(runtime.handle());
             drop(local);
             runtime.shutdown_background();
         }
         #[cfg(all(target_os = "macos", not(test)))]
-        if let Some(Executor { stop }) = owner.borrow_mut().take() {
+        if let Some(Executor { stop, runtime }) = owner.borrow_mut().take() {
+            shutdown_control_connections(&runtime);
             // A stalled session must not block the platform thread during shutdown.
             let _ = stop.send(());
         }

@@ -176,7 +176,7 @@ fn service_main(_: Vec<OsString>) {
             } else {
                 None
             };
-            run(
+            let result = run(
                 directory,
                 stopped,
                 stop.clone(),
@@ -189,7 +189,11 @@ fn service_main(_: Vec<OsString>) {
                     Ok(())
                 },
             )
-            .await
+            .await;
+            kd_core::internal::kd_rendezvous::shutdown_control_connections(
+                &tokio::runtime::Handle::current(),
+            );
+            result
         })
     })();
     stop.store(true, Ordering::Release);
@@ -228,6 +232,7 @@ pub fn foreground(directory: PathBuf) -> Result<()> {
             || Ok(()),
         ),
     );
+    kd_core::internal::kd_rendezvous::shutdown_control_connections(runtime.handle());
     stop.store(true, Ordering::Release);
     result
 }

@@ -58,12 +58,13 @@ pub(crate) async fn serve(
     };
     let mut online = state.online.lock().await;
     let mut sessions = state.sessions.lock().await;
+    online.retain(|_, device| device.connection != connection);
+    drop(online);
     if let Err(error) =
         api::activity::end_connection(&state, &mut sessions, connection, reason).await
     {
         tracing::error!(%error,"session cleanup failed");
     }
-    online.retain(|_, device| device.connection != connection);
     tracing::info!(connection, transport = ?kind, "connection closed");
 }
 

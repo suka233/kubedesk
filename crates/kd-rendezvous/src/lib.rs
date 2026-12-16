@@ -11,7 +11,7 @@ mod wire;
 pub use candidates::local_candidates;
 pub use control::{
     ControlConnection, ControlStatus, Event, ReconnectBackoff, ReconnectTrigger, Registration,
-    Transports, clear_websocket_preferences, relay_bind,
+    Transports, clear_websocket_preferences, relay_bind, shutdown_control_connections,
 };
 pub use diagnostics::ConnectionFailures;
 pub use discovery::{

@@ -22,12 +22,15 @@ use kd_transport::{
 };
 use tokio::{
     io::AsyncWriteExt,
-    runtime::{Builder, Handle, RuntimeFlavor},
+    runtime::{Builder, Handle, Id, RuntimeFlavor},
     sync::{Notify, broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
-use tokio_util::task::AbortOnDropHandle;
+use tokio_util::{
+    sync::CancellationToken,
+    task::{AbortOnDropHandle, TaskTracker},
+};
 use tracing::instrument::WithSubscriber;
 
 use crate::{ConnectionFailures, Error, Result, ServerInfo, local_candidates, wire::Channel};
@@ -39,7 +42,49 @@ const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+// Leave time for the application to finish exiting after the network wait.
+const CONTROL_CLOSE_TIMEOUT: Duration = Duration::from_millis(450);
 type QuicDestination = (String, [u8; 32]);
+
+#[derive(Default)]
+struct ControlTasks {
+    stop: CancellationToken,
+    active: TaskTracker,
+}
+
+static CONTROL_TASKS: LazyLock<Mutex<HashMap<Id, ControlTasks>>> = LazyLock::new(Mutex::default);
+
+struct ControlTaskScope(Id);
+
+impl Drop for ControlTaskScope {
+    fn drop(&mut self) {
+        CONTROL_TASKS
+            .lock()
+            .expect("control tasks poisoned")
+            .remove(&self.0);
+    }
+}
+
+fn with_control_tasks<T>(owner: &Handle, operation: impl FnOnce(&ControlTasks) -> T) -> T {
+    let id = owner.id();
+    let mut scopes = CONTROL_TASKS.lock().expect("control tasks poisoned");
+    let mut new_scope = false;
+    let tasks = scopes.entry(id).or_insert_with(|| {
+        new_scope = true;
+        ControlTasks::default()
+    });
+    let result = operation(tasks);
+    drop(scopes);
+    if new_scope {
+        let scope = ControlTaskScope(id);
+        owner.spawn(async move {
+            // Keep the shutdown state until the owning runtime stops.
+            let _scope = scope;
+            std::future::pending::<()>().await;
+        });
+    }
+    result
+}
 
 fn control_runtime() -> io::Result<&'static Handle> {
     static RUNTIME: LazyLock<io::Result<Handle>> = LazyLock::new(|| {
@@ -53,6 +98,30 @@ fn control_runtime() -> io::Result<&'static Handle> {
     RUNTIME
         .as_ref()
         .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+}
+
+/// Closes the given runtime's server control connections within one shared 450 ms budget.
+/// Call from the application's shutdown path while the owning runtime is alive.
+pub fn shutdown_control_connections(owner: &Handle) {
+    let deadline = std::time::Instant::now() + CONTROL_CLOSE_TIMEOUT;
+    let tasks = with_control_tasks(owner, |controls| {
+        controls.stop.cancel();
+        controls.active.close();
+        controls.active.clone()
+    });
+    if tasks.is_empty() {
+        return;
+    }
+    let (done, finished) = std::sync::mpsc::channel();
+    // Tracked tasks already have a running control runtime.
+    if let Ok(runtime) = control_runtime() {
+        runtime.spawn(async move {
+            tasks.wait().await;
+            let _ = done.send(());
+        });
+        let _ =
+            finished.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+    }
 }
 
 /// Exponential reconnect delay with independent jitter on each wait.
@@ -260,7 +329,7 @@ pub struct ControlConnection {
     retry_status: watch::Receiver<(ControlStatus, Option<&'static str>)>,
     reconnect: Arc<ReconnectTrigger>,
     active_session_ids: Arc<ActiveSessionIds>,
-    task: JoinHandle<()>,
+    stop: CancellationToken,
     info: watch::Receiver<ServerInfo>,
     identity: Arc<DeviceIdentity>,
     transports: Transports,
@@ -303,14 +372,29 @@ impl ControlConnection {
     ) -> Result<Self> {
         // Establish on the same runtime that will own the socket, timers and reconnects.
         // Dropping the startup future cancels the in-progress dial.
-        AbortOnDropHandle::new(
-            control_runtime()?.spawn(
-                Self::connect_on_control_thread(info, identity, transports, proxy, failures)
+        let runtime = control_runtime()?;
+        let owner = Handle::try_current().unwrap_or_else(|_| runtime.clone());
+        let dial = with_control_tasks(&owner, |controls| {
+            if controls.stop.is_cancelled() {
+                return Err(Error::Disconnected);
+            }
+            Ok(AbortOnDropHandle::new(
+                controls.active.spawn_on(
+                    Self::connect_on_control_thread(
+                        info,
+                        identity,
+                        transports,
+                        proxy,
+                        failures,
+                        controls.stop.child_token(),
+                        controls.active.clone(),
+                    )
                     .with_current_subscriber(),
-            ),
-        )
-        .await
-        .map_err(io::Error::other)?
+                    runtime,
+                ),
+            ))
+        })?;
+        dial.await.map_err(io::Error::other)?
     }
 
     async fn connect_on_control_thread(
@@ -319,16 +403,14 @@ impl ControlConnection {
         transports: Transports,
         proxy: Option<ProxyConfig>,
         failures: Arc<ConnectionFailures>,
+        stop: CancellationToken,
+        tasks: TaskTracker,
     ) -> Result<Self> {
-        let channel = establish(
-            &info,
-            &identity,
-            &transports,
-            proxy.as_ref(),
-            false,
-            Some(&failures),
-        )
-        .await?;
+        let mut channel = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(Error::Disconnected),
+            channel = establish(&info, &identity, &transports, proxy.as_ref(), false, Some(&failures)) => channel?,
+        };
         let (commands, receiver) = mpsc::channel(32);
         let (events, mut observed) = broadcast::channel(64);
         let policy = watch::channel(None).0;
@@ -358,21 +440,26 @@ impl ControlConnection {
         let (info_tx, info) = watch::channel(info);
         let reconnect = Arc::new(ReconnectTrigger::default());
         let active_session_ids = Arc::new(ActiveSessionIds::default());
-        let task = tokio::spawn(
-            actor(
-                channel,
-                info_tx,
-                identity.clone(),
-                transports.clone(),
-                proxy.clone(),
-                receiver,
-                events.clone(),
-                registration_tx,
-                publish_status,
-                reconnect.clone(),
-                active_session_ids.clone(),
-                failures,
-            )
+        let close = stop.clone();
+        let control_identity = identity.clone();
+        let control_transports = transports.clone();
+        let control_proxy = proxy.clone();
+        let control_events = events.clone();
+        let control_reconnect = reconnect.clone();
+        let control_sessions = active_session_ids.clone();
+        tasks.spawn(
+            async move {
+                tokio::select! {
+                    biased;
+                    _ = close.cancelled() => {},
+                    () = actor(
+                        &mut channel, info_tx, control_identity, control_transports,
+                        control_proxy, receiver, control_events, registration_tx,
+                        publish_status, control_reconnect, control_sessions, failures,
+                    ) => {},
+                }
+                close_control(&mut channel).await;
+            }
             .with_current_subscriber(),
         );
         Ok(Self {
@@ -385,7 +472,7 @@ impl ControlConnection {
             retry_status,
             reconnect,
             active_session_ids,
-            task,
+            stop,
             info,
             identity,
             transports,
@@ -448,9 +535,9 @@ impl ControlConnection {
         self.reconnect.network_changed();
     }
 
-    /// Closes control and stops automatic registration restoration.
+    /// Starts closing control and stops automatic registration restoration without blocking.
     pub fn disconnect(&self) {
-        self.task.abort();
+        self.stop.cancel();
         self.policy_task.abort();
     }
 
@@ -606,7 +693,7 @@ impl ControlConnection {
     }
 
     async fn request(&self, payload: Payload) -> Result<Response> {
-        if self.transport_kind().is_none() {
+        if self.stop.is_cancelled() || self.transport_kind().is_none() {
             return Err(Error::Disconnected);
         }
         let active_sessions = match &payload {
@@ -906,7 +993,7 @@ impl Link for SharedLink {
 
 #[allow(clippy::too_many_arguments)]
 async fn actor(
-    mut channel: Channel,
+    channel: &mut Channel,
     info: watch::Sender<ServerInfo>,
     identity: Arc<DeviceIdentity>,
     transports: Transports,
@@ -921,21 +1008,11 @@ async fn actor(
 ) {
     let mut saved = None;
     loop {
-        let mut error = match connected(
-            &mut channel,
-            &mut commands,
-            &events,
-            &registration,
-            &mut saved,
-        )
-        .await
-        {
-            Ok(()) => {
-                channel.link.close("control handle closed");
-                return;
-            }
-            Err(error) => error,
-        };
+        let mut error =
+            match connected(channel, &mut commands, &events, &registration, &mut saved).await {
+                Ok(()) => return,
+                Err(error) => error,
+            };
         tracing::info!(%error, "server control disconnected");
         channel.link.close("control reconnecting");
         publish_status(ControlStatus::Connecting { retry_at: None }, None);
@@ -973,9 +1050,10 @@ async fn actor(
                 )
                 .await
                 {
-                    Ok(mut next) => {
+                    Ok(next) => {
+                        *channel = next;
                         match restore(
-                            &mut next,
+                            channel,
                             saved.as_ref(),
                             &registration,
                             &events,
@@ -983,10 +1061,10 @@ async fn actor(
                         )
                         .await
                         {
-                            Ok(()) => break next,
+                            Ok(()) => break,
                             Err(cause) => {
                                 failures.report("registration", &cause);
-                                next.link.close("registration restore failed");
+                                channel.link.close("registration restore failed");
                                 error = cause;
                             }
                         }
@@ -1012,16 +1090,28 @@ async fn actor(
                 tracing::debug!(%error, "server control reconnect failed");
             }
         };
-        channel = tokio::select! {
-            channel = retry => channel,
+        tokio::select! {
+            () = retry => {},
             () = reject_disconnected(&mut commands) => return,
-        };
+        }
         failures.clear();
         let kind = channel.link.metrics().kind;
         publish_status(ControlStatus::Connected(kind), None);
         tracing::info!(transport = ?kind, "server control reconnected");
         let _ = events.send(Event::Reconnected);
     }
+}
+
+async fn close_control(channel: &mut Channel) {
+    // Both transports send a FIN on the control stream. The server closes the
+    // link on EOF, which confirms it received the FIN before the runtime stops.
+    let _ = tokio::time::timeout(CONTROL_CLOSE_TIMEOUT, async {
+        channel.writer.shutdown().await?;
+        channel.link.closed().await;
+        Ok::<_, io::Error>(())
+    })
+    .await;
+    channel.link.close("control handle closed");
 }
 
 async fn reject_disconnected(commands: &mut mpsc::Receiver<Command>) {
@@ -1355,11 +1445,13 @@ mod tests {
             let mut channel = accept_control(&endpoint, &identity).await;
             acknowledge_registration(&mut channel, false, Some(&[])).await;
             acknowledge_registration(&mut channel, true, None).await;
-            channel.link.closed().await;
+            assert!(channel.reader.next().await.is_none());
+            channel.link.close("control stream ended");
 
             let mut channel = accept_control(&endpoint, &identity).await;
             acknowledge_registration(&mut channel, false, None).await;
-            channel.link.closed().await;
+            assert!(channel.reader.next().await.is_none());
+            channel.link.close("control stream ended");
         };
         let client = async {
             let connect = || {

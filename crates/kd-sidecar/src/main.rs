@@ -33,10 +33,14 @@ fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     kd_sdk::run(async move {
-        match args.socket {
+        let result = match args.socket {
             Some(path) => socket(path, args.pattern).await,
             None => stdio(args.pattern).await,
-        }
+        };
+        kd_sdk::unstable_internal::internal::kd_rendezvous::shutdown_control_connections(
+            &tokio::runtime::Handle::current(),
+        );
+        result
     })?
 }
 
