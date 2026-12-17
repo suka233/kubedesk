@@ -1,32 +1,17 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kubedesk_mobile/features/nearby/nearby_page.dart';
 import 'package:kubedesk_mobile/shell/screen_awake.dart';
 
 import '../../support/cast_fakes.dart';
 import '../../support/harness.dart';
+import '../../support/presentation_calls.dart';
 
 void main() {
-  final calls = <bool>[];
+  late PresentationCalls presentation;
+  List<bool> calls() => presentation.awake;
 
-  setUp(() {
-    calls.clear();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-      const MethodChannel(ScreenAwake.channelName),
-      (call) async {
-        calls.add((call.arguments as Map)['on'] as bool);
-        return null;
-      },
-    );
-  });
-
-  tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-      const MethodChannel(ScreenAwake.channelName),
-      null,
-    );
-  });
+  setUp(() => presentation = recordPresentation());
 
   Future<FakeCast> open(WidgetTester tester) async {
     final fake = FakeCast();
@@ -46,12 +31,12 @@ void main() {
     await fake.setReceiving(true);
     await tester.pumpAndSettle();
     expect(ScreenAwake.holders, 1);
-    expect(calls, [true]);
+    expect(calls(), [true]);
 
     await fake.setReceiving(false);
     await tester.pumpAndSettle();
     expect(ScreenAwake.holders, 0);
-    expect(calls, [true, false]);
+    expect(calls(), [true, false]);
   });
 
   testWidgets('leaving the page with receiving on lets the screen go', (tester) async {
@@ -61,7 +46,7 @@ void main() {
     expect(ScreenAwake.holders, 1);
     await tester.pumpWidget(const SizedBox());
     expect(ScreenAwake.holders, 0);
-    expect(calls.last, isFalse);
+    expect(calls().last, isFalse);
   });
 
   testWidgets('a page opened from another has the way back, one shown alone has its margin', (

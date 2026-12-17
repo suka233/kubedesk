@@ -308,6 +308,7 @@ void main() {
         KdErrorCode.kvmUnsupported,
         KdErrorCode.kvmPolicyDenied,
         KdErrorCode.kvmGroupFull,
+        KdErrorCode.nearAppClosed,
         'something else',
       ]) {
         final english = describeKvmError(l, KdError(code));
@@ -317,6 +318,15 @@ void main() {
         expect(chinese.title, isNot(english.title));
         expect(titles.add(english.title), isTrue, reason: code);
       }
+      // The one message about a computer whose app is closed, the same in casts and second screens.
+      expect(
+        describeKvmError(l, const KdError(KdErrorCode.nearAppClosed)).title,
+        "KubeDesk isn't open on the other computer",
+      );
+      expect(
+        describeKvmError(zh, const KdError(KdErrorCode.nearAppClosed)).title,
+        '对方电脑上的 KubeDesk 没有打开',
+      );
       expect(
         describeKvmError(l, const KdError(KdErrorCode.kvmNeedsDirect)).body,
         contains('relay or a proxy'),

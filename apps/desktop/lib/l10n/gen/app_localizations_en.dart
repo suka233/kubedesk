@@ -5046,9 +5046,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get nearbyBack => 'Back';
 
   @override
-  String get nearbyComingSoon => 'Coming soon';
-
-  @override
   String get nearbySecondScreenTitle => 'Second screen';
 
   @override
@@ -5303,6 +5300,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get castErrorUnreachableBody =>
       'Make sure it is online, on the same network or able to reach the server, and that no firewall blocks it.';
+
+  @override
+  String get nearAppClosedTitle => 'KubeDesk isn\'t open on the other computer';
+
+  @override
+  String get nearAppClosedBody =>
+      'The computer is on, but the KubeDesk app on it is closed. Open KubeDesk there and try again.';
 
   @override
   String get castErrorUnknownTitle => 'Couldn\'t start the cast';

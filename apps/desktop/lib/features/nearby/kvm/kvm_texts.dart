@@ -32,6 +32,12 @@ KvmErrorInfo describeKvmError(AppLocalizations l, Object error) {
       title: l.kvmErrorNeedsDirectTitle,
       body: l.kvmErrorNeedsDirectBody,
     ),
+    KdErrorCode.nearAppClosed => KvmErrorInfo(
+      icon: Icons.desktop_access_disabled_rounded,
+      tone: KdTone.warning,
+      title: l.nearAppClosedTitle,
+      body: l.nearAppClosedBody,
+    ),
     KdErrorCode.kvmPermissionMissing => KvmErrorInfo(
       icon: Icons.lock_outline_rounded,
       tone: KdTone.warning,

@@ -2584,6 +2584,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get castErrorUnreachableBody => '请确认对方在线，与你在同一个局域网或能连上服务器，并且防火墙没有拦截。';
 
   @override
+  String get nearAppClosedTitle => '对方电脑上的 KubeDesk 没有打开';
+
+  @override
+  String get nearAppClosedBody => '那台电脑是开着的，但上面的 KubeDesk 应用没有打开。请在那台电脑上打开 KubeDesk，再试一次。';
+
+  @override
   String get castErrorUnknownTitle => '无法开始投屏';
 
   @override

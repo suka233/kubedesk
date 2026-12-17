@@ -8427,12 +8427,6 @@ abstract class AppLocalizations {
   /// **'Back'**
   String get nearbyBack;
 
-  /// No description provided for @nearbyComingSoon.
-  ///
-  /// In en, this message translates to:
-  /// **'Coming soon'**
-  String get nearbyComingSoon;
-
   /// No description provided for @nearbySecondScreenTitle.
   ///
   /// In en, this message translates to:
@@ -8882,6 +8876,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Make sure it is online, on the same network or able to reach the server, and that no firewall blocks it.'**
   String get castErrorUnreachableBody;
+
+  /// No description provided for @nearAppClosedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'KubeDesk isn\'t open on the other computer'**
+  String get nearAppClosedTitle;
+
+  /// No description provided for @nearAppClosedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The computer is on, but the KubeDesk app on it is closed. Open KubeDesk there and try again.'**
+  String get nearAppClosedBody;
 
   /// No description provided for @castErrorUnknownTitle.
   ///

@@ -256,6 +256,7 @@ void main() {
         KdErrorCode.secondScreenPolicyDenied: 'Second screens are turned off by policy',
         KdErrorCode.secondScreenBusy: 'Already in use',
         KdErrorCode.secondScreenRejected: 'The other side declined',
+        KdErrorCode.nearAppClosed: "KubeDesk isn't open on the other computer",
         KdErrorCode.secondScreenUnsupported: 'Second screens are not supported here',
         KdErrorCode.castCodeWrong: 'That cast code is wrong',
         KdErrorCode.castUnreachable: "Can't reach the other device",
@@ -471,6 +472,7 @@ void main() {
       KdErrorCode.secondScreenBusy,
       KdErrorCode.secondScreenRejected,
       KdErrorCode.secondScreenUnsupported,
+      KdErrorCode.nearAppClosed,
     ]) {
       expect(describeSecondError(l, KdError(code), peer: 'x').title, isNotEmpty);
     }

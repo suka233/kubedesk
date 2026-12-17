@@ -96,6 +96,7 @@ class FakeSecondScreen implements SecondScreenApi {
     SecondScreenSide side = SecondScreenSide.right,
     int width = 2560,
     int height = 1440,
+    bool pen = false,
   }) {
     final id = 'fake-second-${++_sequence}';
     final viewer = MockRemoteSession(
@@ -103,6 +104,7 @@ class FakeSecondScreen implements SecondScreenApi {
       sessionId: id,
       peerId: name.toLowerCase().replaceAll(' ', '-'),
       peerName: name,
+      supportsPen: pen,
     )..simulatePermissions({SessionPermission.view, SessionPermission.input});
     final fake = _Fake(
       id: id,

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
@@ -7,6 +6,7 @@ import 'package:kubedesk_mobile/features/nearby/cast_view_page.dart';
 import 'package:kubedesk_mobile/shell/screen_awake.dart';
 
 import '../../support/harness.dart';
+import '../../support/presentation_calls.dart';
 
 IncomingCast _incoming({bool control = false, String id = 'in-1'}) {
   final session = MockRemoteSession(
@@ -206,25 +206,10 @@ void main() {
   });
 
   group('the screen', () {
-    final calls = <bool>[];
+    late PresentationCalls presentation;
+    List<bool> calls() => presentation.awake;
 
-    setUp(() {
-      calls.clear();
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel(ScreenAwake.channelName),
-        (call) async {
-          calls.add((call.arguments as Map)['on'] as bool);
-          return null;
-        },
-      );
-    });
-
-    tearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel(ScreenAwake.channelName),
-        null,
-      );
-    });
+    setUp(() => presentation = recordPresentation());
 
     testWidgets('stays on while the cast is shown and may turn off when it is over', (
       tester,
@@ -232,13 +217,13 @@ void main() {
       final incoming = _incoming();
       await _openViewer(tester, incoming);
       expect(ScreenAwake.holders, 1);
-      expect(calls, [true]);
+      expect(calls(), [true]);
       await incoming.stop();
       await tester.pumpAndSettle();
       CastViewer.dismiss();
       await tester.pumpAndSettle();
       expect(ScreenAwake.holders, 0);
-      expect(calls, [true, false]);
+      expect(calls(), [true, false]);
     });
 
     testWidgets('holds are counted, so that one page letting go does not turn it off', (
@@ -246,25 +231,58 @@ void main() {
     ) async {
       await ScreenAwake.hold();
       await ScreenAwake.hold();
-      expect(calls, [true]);
+      expect(calls(), [true]);
       await ScreenAwake.release();
-      expect(calls, [true]);
+      expect(calls(), [true]);
       await ScreenAwake.release();
-      expect(calls, [true, false]);
+      expect(calls(), [true, false]);
       // A release too many changes nothing.
       await ScreenAwake.release();
       expect(ScreenAwake.holders, 0);
-      expect(calls, [true, false]);
+      expect(calls(), [true, false]);
     });
 
     testWidgets('where the platform has no such channel nothing goes wrong', (tester) async {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel(ScreenAwake.channelName),
-        (call) async => throw MissingPluginException(),
-      );
+      presentation.missing = true;
       await ScreenAwake.hold();
       await ScreenAwake.release();
       expect(ScreenAwake.holders, 0);
+    });
+
+    testWidgets(
+      'a hold and the low-latency presentation are one request, so none undoes the other',
+      (
+        tester,
+      ) async {
+        // The page of a cast holds the screen awake, while the gate turns the presentation on.
+        await ScreenAwake.hold();
+        final rate = await ScreenAwake.setLowLatency(true);
+        expect(rate, 60);
+        expect(presentation.calls.last, (lowLatency: true, keepAwake: true));
+
+        // Letting go of the page leaves the screen awake for as long as the presentation is.
+        await ScreenAwake.release();
+        expect(presentation.calls.last, (lowLatency: true, keepAwake: true));
+
+        // Only when both are done is the window put back.
+        await ScreenAwake.setLowLatency(false);
+        expect(presentation.calls.last, (lowLatency: false, keepAwake: false));
+        final count = presentation.calls.length;
+        // And nothing is told again about what was put back.
+        await ScreenAwake.setLowLatency(false);
+        expect(presentation.calls.length, count);
+      },
+    );
+
+    testWidgets('the presentation turned off while a page still holds keeps the screen on', (
+      tester,
+    ) async {
+      await ScreenAwake.setLowLatency(true);
+      await ScreenAwake.hold();
+      await ScreenAwake.setLowLatency(false);
+      expect(presentation.calls.last, (lowLatency: false, keepAwake: true));
+      await ScreenAwake.release();
+      expect(presentation.calls.last, (lowLatency: false, keepAwake: false));
     });
   });
 

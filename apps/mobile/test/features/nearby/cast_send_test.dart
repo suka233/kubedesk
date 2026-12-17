@@ -226,6 +226,7 @@ void main() {
       (KdErrorCode.castUnsupported, "Casting isn't supported here", false),
       (KdErrorCode.castPolicyDenied, 'Casting is turned off by policy', false),
       (KdErrorCode.castUnreachable, "Can't reach the other device", false),
+      (KdErrorCode.nearAppClosed, "KubeDesk isn't open on the other computer", false),
     ];
     for (final (code, title, codeRelated) in cases) {
       testWidgets('$code is told, with the way on', (tester) async {

@@ -26,6 +26,9 @@ export const policies = defineMessages({
     "policies.section.accessHint": "How a controller gets in.",
     "policies.section.permissions": "Permissions",
     "policies.section.permissionsHint": "What a controller can do once connected.",
+    "policies.section.nearby": "Nearby devices",
+    "policies.section.nearbyHint":
+      "What the device itself may do with computers and phones near it. These do not depend on a controller being connected.",
     "policies.section.limits": "Limits and recording",
     "policies.access.password": "Password sign-in",
     "policies.access.password.desc": "Let people connect by entering the device's password.",
@@ -58,6 +61,17 @@ export const policies = defineMessages({
     "policies.perm.restart.desc": "Restart the device from the controller.",
     "policies.perm.agent": "Agent control",
     "policies.perm.agent.desc": "Let automation tools and AI agents operate the device.",
+    "policies.perm.cast_send": "Send casts",
+    "policies.perm.cast_send.desc": "Let the device show its screen on another device nearby.",
+    "policies.perm.cast_receive": "Receive casts",
+    "policies.perm.cast_receive.desc":
+      "Let the device show a screen that another device casts to it.",
+    "policies.perm.second_screen": "Second screen",
+    "policies.perm.second_screen.desc":
+      "Let the device serve as a second screen for another one, or lend its own.",
+    "policies.perm.kvm": "Keyboard and mouse sharing",
+    "policies.perm.kvm.desc":
+      "Let the device take part in using one keyboard and mouse across several computers.",
     "policies.idle": "Idle disconnect",
     "policies.idle.hint":
       "Disconnect a session after this many minutes without activity. 0 means never.",
@@ -97,6 +111,9 @@ export const policies = defineMessages({
     "policies.section.accessHint": "连接方如何进入设备。",
     "policies.section.permissions": "权限",
     "policies.section.permissionsHint": "连接成功后，连接方可以做的事。",
+    "policies.section.nearby": "附近设备",
+    "policies.section.nearbyHint":
+      "这台设备自己能和身边的电脑、手机一起做什么，与是否有人连接它无关。",
     "policies.section.limits": "限制与录制",
     "policies.access.password": "密码接入",
     "policies.access.password.desc": "允许通过输入设备密码来连接。",
@@ -129,6 +146,15 @@ export const policies = defineMessages({
     "policies.perm.restart.desc": "由连接方重启这台设备。",
     "policies.perm.agent": "Agent 控制",
     "policies.perm.agent.desc": "允许自动化工具和 AI Agent 操作这台设备。",
+    "policies.perm.cast_send": "发起投屏",
+    "policies.perm.cast_send.desc": "允许这台设备把自己的屏幕投到附近的其他设备上。",
+    "policies.perm.cast_receive": "接收投屏",
+    "policies.perm.cast_receive.desc": "允许这台设备显示其他设备投来的屏幕。",
+    "policies.perm.second_screen": "副屏",
+    "policies.perm.second_screen.desc":
+      "允许这台设备给其他设备当副屏，或把自己的一块屏幕借给对方。",
+    "policies.perm.kvm": "键鼠跨屏",
+    "policies.perm.kvm.desc": "允许这台设备参与键鼠跨屏，用同一套键盘鼠标操作多台电脑。",
     "policies.idle": "空闲断开",
     "policies.idle.hint": "会话连续无操作超过这个分钟数后自动断开，0 表示不限制。",
     "policies.idle.unit": "分钟",

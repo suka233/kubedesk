@@ -1,15 +1,18 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_texture/kd_texture.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
-import '../../shell/mobile_prefs.dart' show TouchMode;
+import '../../shell/mobile_prefs.dart';
 import '../../shell/mobile_theme.dart';
 import '../../shell/screen_awake.dart';
 import '../session/remote_surface.dart';
+import '../session/second_screen_input.dart';
 import '../session/session_live.dart';
 import '../session/touch_engine.dart';
 import '../session/view_controller.dart';
@@ -21,8 +24,11 @@ const String secondScreenViewRouteName = 'second-screen-view';
 const Duration kSecondScreenBarStay = Duration(seconds: 4);
 
 /// This device as the second screen of a computer: the picture of that computer's extra screen,
-/// the whole screen, and nothing else. A finger works that screen as it would a pointer on a
-/// display, and the computer sees it as input from its second screen.
+/// the whole screen, and nothing else. The input is that of a screen: a finger works it directly
+/// (tap, drag, two-finger scroll with its momentum, a two-finger tap or a long press for the
+/// right button), a stylus sends its pressure, tilt and hover where the computer takes them and
+/// is a mouse where it does not, and a turn of the screen or a new window size is reported by
+/// the page that opens this one ([SecondScreenInput] does the mapping).
 ///
 /// Only a small handle at the top edge is there all the time. A touch on it brings up a bar with
 /// the way out, which goes away again by itself. While the connection is gone and coming back, a
@@ -44,29 +50,91 @@ class SecondScreenViewPage extends StatefulWidget {
   State<SecondScreenViewPage> createState() => _SecondScreenViewPageState();
 }
 
-class _SecondScreenViewPageState extends State<SecondScreenViewPage> {
+class _SecondScreenViewPageState extends State<SecondScreenViewPage> with WidgetsBindingObserver {
   late final RemoteSession _session = widget.screen.session!;
   late final SessionLive _live = SessionLive(_session);
   late final RemoteViewController _view = RemoteViewController();
   late final TouchEngine _engine;
+  late final SecondScreenInput _input;
+  final GlobalKey _surfaceKey = GlobalKey(debugLabel: 'second screen surface');
+  StreamSubscription<void>? _geometry;
+  StreamSubscription<KdPencilHover>? _pencilHover;
   Timer? _hide;
   bool _barShown = false;
   late SecondScreenPhase _phase = widget.screen.currentPhase;
   StreamSubscription<SecondScreenPhase>? _phases;
 
-  bool get _canOperate => !_live.viewOnly.value;
+  /// Nothing may be sent: view only was chosen, the computer allows no input or is restarting,
+  /// the link is down, or the connection is gone and coming back.
+  bool get _inputBlocked =>
+      _live.viewOnly.value ||
+      !_live.allowsInput ||
+      _live.assistState.waitingRestart ||
+      _live.linkDown ||
+      _phase != SecondScreenPhase.live;
+
+  /// The picture on show is the one the computer's screen has now: while a turned or resized
+  /// screen waits for its new picture, a finger would land where the old one was.
+  bool get _pictureMatches {
+    final session = _session;
+    if (session case final SessionFrameGeometry geometry) {
+      final displayed = geometry.presentedFrameSize;
+      final expected = _live.currentDisplay;
+      return expected != null &&
+          displayed != null &&
+          secondScreenPictureMatches(
+            displayed,
+            Size(expected.width.toDouble(), expected.height.toDouble()),
+          );
+    }
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _engine = TouchEngine(
       view: _view,
       sink: SessionMouseSink(_session),
       mode: TouchMode.direct,
-    )..viewOnly = !_canOperate;
-    _live.viewOnly.addListener(_onViewOnly);
+    )..viewOnly = _inputBlocked;
+    final session = _session;
+    _input = SecondScreenInput(
+      view: _view,
+      mouse: SessionMouseSink(session),
+      platform: defaultTargetPlatform,
+      canSend: () => _live.connected && !_inputBlocked && _pictureMatches,
+      naturalScroll: () => MobilePrefs.instance.naturalScroll,
+      moveCursor: _engine.syncCursor,
+      pen: session is SecondScreenPenAccess ? session as SecondScreenPenAccess : null,
+    );
+    _live.viewOnly.addListener(_onInputBlock);
+    _live.grants?.addListener(_onInputBlock);
+    _live.assist?.addListener(_onInputBlock);
+    _live.link?.addListener(_onInputBlock);
+    _live.state.addListener(_onState);
+    _live.activeDisplay.addListener(_onDisplayChanged);
+    _live.displays.addListener(_onGeometry);
+    if (session case final SessionFrameGeometry geometry) {
+      _geometry = geometry.framePresentationChanges.listen((_) => _onGeometry());
+    }
+    if (defaultTargetPlatform == TargetPlatform.iOS && _input.pen?.supportsPen == true) {
+      _pencilHover = KdTexture.pencilHover.listen((event) {
+        final box = _surfaceKey.currentContext?.findRenderObject();
+        if (box is! RenderBox || !box.attached) return;
+        _input.penHover(
+          box.globalToLocal(event.position),
+          left: event.left,
+          tilt: event.tilt,
+          orientation: event.orientation,
+        );
+      });
+    }
     _phases = widget.screen.phase.listen((phase) {
-      if (mounted) setState(() => _phase = phase);
+      if (!mounted) return;
+      setState(() => _phase = phase);
+      _onInputBlock();
     });
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
     unawaited(ScreenAwake.hold());
@@ -74,9 +142,19 @@ class _SecondScreenViewPageState extends State<SecondScreenViewPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _hide?.cancel();
     unawaited(_phases?.cancel());
-    _live.viewOnly.removeListener(_onViewOnly);
+    unawaited(_geometry?.cancel());
+    unawaited(_pencilHover?.cancel());
+    _live.viewOnly.removeListener(_onInputBlock);
+    _live.grants?.removeListener(_onInputBlock);
+    _live.assist?.removeListener(_onInputBlock);
+    _live.link?.removeListener(_onInputBlock);
+    _live.state.removeListener(_onState);
+    _live.activeDisplay.removeListener(_onDisplayChanged);
+    _live.displays.removeListener(_onGeometry);
+    _input.dispose();
     _engine.dispose();
     _live.dispose();
     _view.dispose();
@@ -85,7 +163,38 @@ class _SecondScreenViewPageState extends State<SecondScreenViewPage> {
     super.dispose();
   }
 
-  void _onViewOnly() => _engine.viewOnly = !_canOperate;
+  void _onInputBlock() {
+    _input.cancelAll();
+    _engine
+      ..cancelAll()
+      ..viewOnly = _inputBlocked;
+  }
+
+  void _onState() {
+    if (_live.state.value.kind != SessionStateKind.connected) _input.cancelAll();
+  }
+
+  /// Another display: what a finger was doing on the old one is over.
+  void _onDisplayChanged() {
+    _input.cancelAll();
+    _engine
+      ..cancelAll()
+      ..resetCursor();
+    if (mounted) setState(() {});
+  }
+
+  void _onGeometry() {
+    if (!_pictureMatches) _input.cancelAll();
+    if (mounted) setState(() {});
+  }
+
+  /// Fingers cannot be tracked while the app is in the background.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) return;
+    _input.cancelAll();
+    _engine.cancelAll();
+  }
 
   void _showBar() {
     _hide?.cancel();
@@ -124,11 +233,15 @@ class _SecondScreenViewPageState extends State<SecondScreenViewPage> {
         fit: StackFit.expand,
         children: [
           RemoteSurface(
+            key: _surfaceKey,
             session: _session,
             live: _live,
             view: _view,
             engine: _engine,
-            showRemoteCursor: false,
+            secondScreenInput: _input,
+            // The host's own mouse can move onto this screen, and some hosts send
+            // frames without the pointer, so draw it from the reported position.
+            showRemoteCursor: true,
           ),
           if (reconnecting || ended) _Veil(name: widget.screen.peerName, ended: ended),
           Positioned(

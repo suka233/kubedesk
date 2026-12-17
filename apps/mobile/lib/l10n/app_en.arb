@@ -1864,6 +1864,8 @@
   "castErrorPolicyBody": "An administrator has turned off sending or receiving casts. Contact your administrator.",
   "castErrorUnreachableTitle": "Can't reach the other device",
   "castErrorUnreachableBody": "Make sure it is online, on the same network or able to reach the server, and that no firewall blocks it.",
+  "nearAppClosedTitle": "KubeDesk isn't open on the other computer",
+  "nearAppClosedBody": "The computer is on, but the KubeDesk app on it is closed. Open KubeDesk there and try again.",
   "castErrorUnknownTitle": "Couldn't start the cast",
   "castErrorUnknownBody": "Something went wrong while connecting. Try again.",
   "castReceiveTitle": "Receive casts",

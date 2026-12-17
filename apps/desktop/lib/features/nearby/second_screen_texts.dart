@@ -112,6 +112,13 @@ SecondErrorInfo describeSecondError(AppLocalizations l, Object error, {required 
         title: l.secondErrorRejectedTitle,
         body: l.secondErrorRejectedBody,
       );
+    case KdErrorCode.nearAppClosed:
+      return SecondErrorInfo(
+        icon: Icons.desktop_access_disabled_rounded,
+        tone: KdTone.warning,
+        title: l.nearAppClosedTitle,
+        body: l.nearAppClosedBody,
+      );
     case KdErrorCode.secondScreenUnsupported:
       return SecondErrorInfo(
         icon: Icons.do_not_disturb_on_outlined,

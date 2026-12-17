@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
@@ -7,9 +6,9 @@ import 'package:kubedesk_mobile/features/home/home_gate.dart';
 import 'package:kubedesk_mobile/features/nearby/nearby_page.dart';
 import 'package:kubedesk_mobile/features/nearby/second_screen_sheet.dart';
 import 'package:kubedesk_mobile/features/nearby/second_screen_view_page.dart';
-import 'package:kubedesk_mobile/shell/screen_awake.dart';
 
 import '../../support/harness.dart';
+import '../../support/presentation_calls.dart';
 import '../../support/second_screen_fakes.dart';
 
 final _view = find.byKey(const ValueKey('second-screen-view'));
@@ -255,6 +254,7 @@ void main() {
       KdErrorCode.secondScreenBusy: ('Already in use', true),
       KdErrorCode.secondScreenRejected: ('The other side declined', true),
       KdErrorCode.secondScreenUnsupported: ('Second screens are not supported here', false),
+      KdErrorCode.nearAppClosed: ("KubeDesk isn't open on the other computer", true),
       KdErrorCode.wrongPassword: ('', true),
       KdErrorCode.offline: ('', true),
     };
@@ -347,25 +347,9 @@ void main() {
   });
 
   group('the screen that fills this one', () {
-    final awake = <bool>[];
+    late PresentationCalls presentation;
 
-    setUp(() {
-      awake.clear();
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel(ScreenAwake.channelName),
-        (call) async {
-          awake.add((call.arguments as Map)['on'] as bool);
-          return null;
-        },
-      );
-    });
-
-    tearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel(ScreenAwake.channelName),
-        null,
-      );
-    });
+    setUp(() => presentation = recordPresentation());
 
     Future<FakeSecondScreen> gate(WidgetTester tester, {Size size = kPhone}) async {
       final api = FakeSecondScreen();
@@ -387,13 +371,14 @@ void main() {
       expect(_view, findsOneWidget);
       expect(find.byKey(const ValueKey('second-screen-handle')), findsOneWidget);
       expect(_barOpacity(tester), 0);
-      expect(awake, [true]);
+      // Low-latency presentation, with the screen kept on.
+      expect(presentation.calls.last, (lowLatency: true, keepAwake: true));
 
-      // It goes when the second screen does.
+      // It goes when the second screen does, and the window is put back as it was.
       fake.remove(screen.id);
       await tester.pumpAndSettle();
       expect(_view, findsNothing);
-      expect(awake, [true, false]);
+      expect(presentation.calls.last, (lowLatency: false, keepAwake: false));
     });
 
     testWidgets('a tap on the handle brings up the way out, which goes by itself', (tester) async {

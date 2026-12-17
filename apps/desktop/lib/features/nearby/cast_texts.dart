@@ -67,6 +67,12 @@ CastErrorInfo describeCastError(AppLocalizations l, Object error) {
       title: l.castErrorPolicyTitle,
       body: l.castErrorPolicyBody,
     ),
+    KdErrorCode.nearAppClosed => CastErrorInfo(
+      icon: Icons.desktop_access_disabled_rounded,
+      tone: KdTone.warning,
+      title: l.nearAppClosedTitle,
+      body: l.nearAppClosedBody,
+    ),
     KdErrorCode.castUnreachable => CastErrorInfo(
       icon: Icons.wifi_off_rounded,
       tone: KdTone.danger,
