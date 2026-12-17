@@ -6,7 +6,7 @@ ClassGuid = {4d36e968-e325-11ce-bfc1-08002be10318}
 ClassVer = 2.0
 Provider = %ProviderName%
 CatalogFile = KubeDeskVirtualDisplay.cat
-DriverVer = 12/01/2026,1.0.0.0
+DriverVer = 12/01/2026,1.0.0.1
 PnpLockdown = 1
 
 [Manufacturer]
@@ -43,6 +43,7 @@ AddService = WUDFRd,0x000001fa,Reflector
 UmdfService = KubeDeskVirtualDisplay,VirtualDisplayDriver
 UmdfServiceOrder = KubeDeskVirtualDisplay
 UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfImpersonationLevel = Identification
 
 [Reflector]
 ServiceType = 1
@@ -68,6 +69,7 @@ Needs = WUDFRD.NT.Services
 UmdfService = KubeDeskVirtualDisplay,VirtualDisplayDriver
 UmdfServiceOrder = KubeDeskVirtualDisplay
 UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfImpersonationLevel = Identification
 
 [AdapterSettings]
 HKR,,UpperFilters,0x00010008,"IndirectKmd"
@@ -77,7 +79,6 @@ HKR,WUDF,DeviceGroupId,0,"KubeDeskVirtualDisplay"
 UmdfLibraryVersion = 2.31.0
 ServiceBinary = %13%\KubeDeskVirtualDisplay.dll
 UmdfExtensions = IddCx0102
-UmdfImpersonationLevel = Identification
 
 [Strings]
 ProviderName = "KubeDesk"
