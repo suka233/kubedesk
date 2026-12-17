@@ -6,6 +6,7 @@ import 'errors.dart';
 import 'kvm.dart';
 import 'models.dart';
 import 'qr.dart';
+import 'second_screen.dart';
 import 'session.dart';
 
 /// Optional Android foreground screen-sharing control.
@@ -43,6 +44,7 @@ abstract class KubeDeskClient {
   static late KubeDeskClient instance;
 
   CastApi get cast;
+  SecondScreenApi get secondScreen;
 
   Future<void> start({required String dataDir});
 

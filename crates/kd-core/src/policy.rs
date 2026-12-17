@@ -55,6 +55,8 @@ pub struct EffectivePolicy {
     pub cast_send: bool,
     /// Whether the local device may receive casts.
     pub cast_receive: bool,
+    /// Whether either role may participate in a second-screen session.
+    pub second_screen: bool,
 }
 impl HostPolicy {
     /// Resolves untrusted server policy without expanding local limits.
@@ -74,6 +76,7 @@ impl EffectivePolicy {
             server_idle_disconnect_minutes: 0,
             cast_send: true,
             cast_receive: true,
+            second_screen: true,
         }
     }
     pub(crate) fn server(json: &str, local: &HostPolicy) -> serde_json::Result<Self> {
@@ -96,6 +99,8 @@ impl EffectivePolicy {
             cast_send: bool,
             #[serde(default = "default_true")]
             cast_receive: bool,
+            #[serde(default = "default_true")]
+            second_screen: bool,
             view: bool,
             input: bool,
             #[serde(default)]
@@ -163,6 +168,7 @@ impl EffectivePolicy {
             server_idle_disconnect_minutes: server.idle_disconnect_minutes,
             cast_send: server.permissions.cast_send,
             cast_receive: server.permissions.cast_receive,
+            second_screen: server.permissions.second_screen,
         })
     }
 }

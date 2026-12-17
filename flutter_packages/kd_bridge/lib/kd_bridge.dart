@@ -32,6 +32,7 @@ export 'src/api/maintenance.dart';
 export 'src/api/models.dart';
 export 'src/api/proxy.dart' show proxyUrl;
 export 'src/api/qr.dart';
+export 'src/api/second_screen.dart';
 export 'src/api/session.dart';
 export 'src/api/video_codec.dart';
 export 'src/api/voice.dart';

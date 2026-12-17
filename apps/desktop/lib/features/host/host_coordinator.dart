@@ -3,10 +3,12 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/native.dart' show secondScreenMetrics;
 
 import '../../l10n/l10n.dart';
 import '../../shell/kd_app.dart';
 import '../../shell/settings_controller.dart';
+import '../../windowing/window_host.dart';
 import '../../windowing/workspace.dart';
 import '../session/session_view_state.dart';
 import 'agent_confirmation_page.dart';
@@ -42,6 +44,7 @@ class HostCoordinator {
     required this.client,
     required this.workspace,
     this.casts,
+    this.secondScreens,
     this.windowSize = const Size(440, 660),
     this.elevationWindowSize = const Size(440, 640),
     this.controlSwitchWindowSize = const Size(440, 640),
@@ -53,6 +56,7 @@ class HostCoordinator {
   final KubeDeskClient client;
   final Workspace workspace;
   final CastApi? casts;
+  final SecondScreenApi? secondScreens;
   final Size windowSize;
 
   /// Height added to the confirmation window for the scam warning.
@@ -77,6 +81,8 @@ class HostCoordinator {
 
   StreamSubscription<IncomingRequest>? _subscription;
   StreamSubscription<IncomingCast?>? _castSubscription;
+  StreamSubscription<List<SecondScreenSession>>? _secondScreenSubscription;
+  final _secondScreenViews = <String, Future<_SecondScreenView?>>{};
   String? _castTab;
   WindowState? _castWindow;
 
@@ -128,6 +134,8 @@ class HostCoordinator {
         .distinct((previous, next) => previous?.sessionId == next?.sessionId)
         .listen((incoming) => unawaited(_showCast(incoming)));
 
+    _secondScreenSubscription ??= secondScreens?.sessions.listen(_showSecondScreens);
+
     final c = client;
     if (c is HostAgentAccess) {
       _agentSubscription ??= (c as HostAgentAccess).agentConfirmations.listen(
@@ -165,6 +173,7 @@ class HostCoordinator {
     final subscriptions = [
       _subscription,
       _castSubscription,
+      _secondScreenSubscription,
       _agentSubscription,
       _agentClosedSubscription,
       _elevationSubscription,
@@ -179,6 +188,8 @@ class HostCoordinator {
     _cameraWindows.clear();
     _subscription = null;
     _castSubscription = null;
+    _secondScreenSubscription = null;
+    _showSecondScreens(const []);
     _agentSubscription = null;
     _agentClosedSubscription = null;
     _elevationSubscription = null;
@@ -540,6 +551,35 @@ class HostCoordinator {
     return lookupAppLocalizations(Locale(locale.languageCode == 'zh' ? 'zh' : 'en'));
   }
 
+  void _showSecondScreens(List<SecondScreenSession> sessions) {
+    final viewing = {
+      for (final screen in sessions)
+        if (screen.session != null && !screen.session!.currentState.isClosed) screen.id: screen,
+    };
+    for (final id in _secondScreenViews.keys.toList()) {
+      if (!viewing.containsKey(id)) {
+        final view = _secondScreenViews.remove(id)!;
+        unawaited(view.then((value) => value?.close(workspace)));
+      }
+    }
+    for (final entry in viewing.entries) {
+      _secondScreenViews.putIfAbsent(entry.key, () => _openSecondScreen(entry.value));
+    }
+  }
+
+  Future<_SecondScreenView?> _openSecondScreen(SecondScreenSession screen) async {
+    try {
+      final opened = await workspace.openSecondScreen(screen);
+      if (opened != null) {
+        return _SecondScreenView(screen, opened.tab.id, opened.window)..watch(workspace);
+      }
+    } on Object catch (error) {
+      debugPrint('Could not present the extended display: $error');
+    }
+    await screen.stop();
+    return null;
+  }
+
   Future<void> _showCast(IncomingCast? incoming) async {
     final oldTab = _castTab;
     final oldWindow = _castWindow;
@@ -741,5 +781,51 @@ class _TrackedRequest implements IncomingRequest, IncomingCollaborationAccess {
     } on KdError catch (error) {
       if (error.code != KdErrorCode.timeout) rethrow;
     }
+  }
+}
+
+class _SecondScreenView {
+  _SecondScreenView(this.screen, this.tab, this.window);
+
+  final SecondScreenSession screen;
+  final String tab;
+  final WindowState window;
+  StreamSubscription<WindowEvent>? _events;
+  Timer? _settled;
+
+  void watch(Workspace workspace) {
+    _events = workspace.host.events.listen((event) {
+      if (event is WindowGeometryChanged && event.viewId == window.viewId ||
+          event is WindowFullscreenChanged && event.viewId == window.viewId) {
+        _settled?.cancel();
+        _settled = Timer(const Duration(milliseconds: 250), () => unawaited(_report(workspace)));
+      }
+    });
+    unawaited(_report(workspace));
+  }
+
+  Future<void> _report(Workspace workspace) async {
+    try {
+      final geometry = (await workspace.host.snapshot()).byViewId(window.viewId)?.frame.center;
+      final view = ui.PlatformDispatcher.instance.views
+          .where((view) => view.viewId == window.viewId)
+          .firstOrNull;
+      await screen.updateScreen(
+        screen: secondScreenMetrics(view),
+        center: geometry == null ? null : (x: geometry.dx, y: geometry.dy),
+      );
+    } on Object catch (error) {
+      if (screen.session?.currentState.isClosed == false) {
+        debugPrint('Could not report the display mode: $error');
+      }
+    }
+  }
+
+  Future<void> close(Workspace workspace) async {
+    _settled?.cancel();
+    await _events?.cancel();
+    if (window.isMain) await window.controls.setFullscreen(false);
+    await workspace.closeTab(tab);
+    await screen.unpinWindow();
   }
 }

@@ -24,6 +24,7 @@ import 'native_host_security.dart';
 import 'native_kvm.dart';
 import 'native_maintenance.dart';
 import 'native_qr.dart';
+import 'native_second_screen.dart';
 import 'native_session.dart';
 import 'native_store.dart';
 import 'native_voice.dart';
@@ -206,6 +207,13 @@ class NativeKubeDeskClient
   late final NativeCast _cast = NativeCast(() => _sharing, () => proxyUrl(_store.settings.proxy));
   @override
   CastApi get cast => _cast;
+  final _secondScreen = NativeSecondScreen();
+
+  @override
+  SecondScreenApi get secondScreen {
+    _secondScreen.start();
+    return _secondScreen;
+  }
 
   AndroidHostApprovals? _androidHostApprovals;
 
@@ -895,10 +903,12 @@ class NativeKubeDeskClient
       case 'connecting':
         _setStatus(const ServerStatus.connecting());
       case 'authenticating':
+        _secondScreen.stage(event.operationId, SessionStateKind.authenticating, event.text);
         final callbacks = _stages[event.operationId];
         callbacks?.stage?.call(SessionStateKind.authenticating);
         if (event.text.isNotEmpty) callbacks?.sas?.call(event.text);
       case 'waitingApproval':
+        _secondScreen.stage(event.operationId, SessionStateKind.waitingApproval);
         _stages[event.operationId]?.stage?.call(SessionStateKind.waitingApproval);
       case 'incoming':
         final request = _NativeIncoming(event.incoming!);
@@ -910,6 +920,18 @@ class NativeKubeDeskClient
         _requests.add(_cast.offer(event.incoming!, jsonDecode(event.text) as Map<String, dynamic>));
       case 'cast_sending':
         _cast.sendingEvent(event.operationId, jsonDecode(event.text) as Map<String, dynamic>);
+      case 'second_screen_session':
+        _secondScreen.receive(jsonDecode(event.text) as Map<String, dynamic>);
+      case 'second_screen_incoming':
+        final info = event.session!;
+        final session = NativeRemoteSession(
+          info,
+          viewOnly: !info.inputAllowed,
+          keyboardMode: _store.settings.keyboardMode,
+        );
+        _sessions[session.sessionId] = session;
+        _maintenance?.notifyActiveSessionCountChanged();
+        _secondScreen.receive(jsonDecode(event.text) as Map<String, dynamic>, session);
       case 'cast_incoming':
         final info = event.session!;
         final metadata = jsonDecode(event.text) as Map<String, dynamic>;
@@ -1836,6 +1858,7 @@ class NativeKubeDeskClient
       await session.disposeStreams();
     }
     await _events?.cancel();
+    await _secondScreen.dispose();
     await _cast.dispose();
     _closeIncomingApprovals();
     await _kvm.dispose();

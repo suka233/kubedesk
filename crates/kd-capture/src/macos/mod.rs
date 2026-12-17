@@ -34,6 +34,7 @@ pub(super) mod desktop;
 mod match_capture;
 pub(super) mod match_recovery;
 pub(super) mod screen_lock;
+pub(super) mod second_screen_window;
 mod shareable_content;
 pub(super) mod virtual_display;
 pub(super) mod window_preview;

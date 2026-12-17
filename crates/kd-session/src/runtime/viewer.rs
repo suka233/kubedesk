@@ -1004,11 +1004,10 @@ impl ViewerSession {
             .negotiated
             .features
             .contains(&wire::Feature::VirtualDisplay);
-        let match_supported = ready.peer_platform == wire::Platform::Macos
-            && ready
-                .negotiated
-                .features
-                .contains(&wire::Feature::MatchWindow);
+        let match_supported = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::MatchWindow);
         let (match_window, observed_match_window) = watch::channel(MatchWindowState {
             supported: match_supported,
             multi_display: match_supported
@@ -1388,7 +1387,12 @@ impl ViewerSession {
         let multi_match = match_state.multi_display;
         // A macOS host can share a matched display even with single-display mobile viewers.
         let macos_host = ready.peer_platform == wire::Platform::Macos;
-        let changing_displays = macos_host
+        let changing_displays = ready.second_screen.is_some()
+            || ready
+                .cast
+                .as_ref()
+                .is_some_and(|cast| cast.request.second_screen.is_some())
+            || macos_host
             || multi_display
             || virtual_display
             || match_window

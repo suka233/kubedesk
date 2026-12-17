@@ -3,6 +3,9 @@
 mod activity;
 pub use activity::{RuntimeActivity, RuntimeOperation, in_runtime_operation};
 mod auth;
+mod second_screen;
+pub use second_screen::{SECOND_SCREEN_PERMISSIONS, SecondScreenChannel, second_screen_media};
+
 mod cast;
 pub use cast::{
     CastAuthorization, CastCodes, CastReceiver, CastSession, CastVideo, CastVideoInput,
@@ -95,8 +98,8 @@ pub use host::{
     AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret,
     AppViewStartWindows, AppViewTarget, CongestionController, CongestionSample, HostHandle,
     HostResources, HostSession, InputRebuilder, MatchWindowBackend, MatchWindowLease,
-    MatchWindowReservation, MatchedDisplay, RemoteVirtualDisplay, VirtualDisplayBackend,
-    VirtualDisplayLease,
+    MatchWindowReservation, MatchedDisplay, RemoteVirtualDisplay, SecondScreenHostControl,
+    SecondScreenLease, VirtualDisplayBackend, VirtualDisplayLease,
 };
 pub use kd_proto::v1::{
     AppViewEndReason, AppViewStatus, DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize,

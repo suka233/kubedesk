@@ -20,6 +20,7 @@ import 'native_collaboration.dart';
 import 'native_elevation.dart';
 import 'native_features.dart';
 import 'native_group_chat.dart';
+import 'native_second_screen.dart';
 import 'native_unsupported.dart';
 import 'native_workspace.dart';
 
@@ -105,6 +106,36 @@ class NativeRemoteSession
     _files = NativeFiles(_feature);
     _chat = NativeChat((text) => command('chat', text: text));
     _attachWorkspace();
+  }
+
+  final _companionChanges = StreamController<bool>.broadcast();
+  bool _companionAvailable = false;
+  bool _companionEnabled = false;
+
+  @override
+  bool get peerCanBeSecondScreen => _companionAvailable && !_state.isClosed;
+
+  @override
+  Stream<bool> get peerSecondScreenChanges async* {
+    yield _companionEnabled;
+    yield* _companionChanges.stream;
+  }
+
+  void _updateCompanion(Map<String, dynamic> state) {
+    _companionAvailable = state['available'] == true;
+    final enabled = state['enabled'] == true;
+    if (_companionEnabled == enabled) return;
+    _companionEnabled = enabled;
+    if (!_companionChanges.isClosed) _companionChanges.add(enabled);
+  }
+
+  @override
+  Future<void> setPeerAlsoSecondScreen(bool on, {SecondScreenSide? side}) async {
+    final state = await callSecondScreen(
+      'companion',
+      {'id': sessionId, 'enabled': on, 'side': side?.name},
+    ) as Map<String, dynamic>;
+    _updateCompanion(state);
   }
 
   final _gameMode = ValueNotifier(const GameModeStatus());
@@ -856,6 +887,9 @@ class NativeRemoteSession
   void handleEvent(rust.NativeEvent event) {
     if (_state.isClosed) return;
     switch (event.kind) {
+      case 'second_screen_companion':
+        _updateCompanion(jsonDecode(event.text) as Map<String, dynamic>);
+
       case 'game_mode':
         _updateGameMode(event.gameMode);
       case 'collaboration_state' ||
@@ -1283,6 +1317,7 @@ class NativeRemoteSession
   }
 
   void _markClosed(String reason) {
+    _updateCompanion(const {'available': false, 'enabled': false});
     _updateGameMode(null);
     if (_workspace?.currentTarget != null) _workspace?.update('null');
     _clipboard.reset();
@@ -1668,6 +1703,7 @@ class NativeRemoteSession
     _cursorGeneration++;
     _retireImage(_cursor.shape);
     await Future.wait([
+      _companionChanges.close(),
       _cursorEvents.close(),
       _files.dispose(),
       _clipboard.dispose(),

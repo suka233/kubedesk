@@ -191,3 +191,107 @@ mod tests {
         );
     }
 }
+
+/// Side of the primary display used by an additional desktop display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplaySide {
+    /// To the right of the primary display.
+    #[default]
+    Right,
+    /// To the left of the primary display.
+    Left,
+    /// Above the primary display.
+    Top,
+    /// Below the primary display.
+    Bottom,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+impl DisplaySide {
+    /// Places a display along the primary's edge, clearing other displays in its path.
+    pub(crate) fn origin(
+        self,
+        primary: Rect,
+        others: impl Iterator<Item = Rect>,
+        size: (u32, u32),
+    ) -> Point {
+        let horizontal = matches!(self, Self::Left | Self::Right);
+        let (cross, span) = if horizontal {
+            (primary.y, size.1)
+        } else {
+            (primary.x, size.0)
+        };
+        let extent = |rect: Rect| {
+            if horizontal {
+                (
+                    rect.x,
+                    rect.x.saturating_add_unsigned(rect.width),
+                    rect.y,
+                    rect.y.saturating_add_unsigned(rect.height),
+                )
+            } else {
+                (
+                    rect.y,
+                    rect.y.saturating_add_unsigned(rect.height),
+                    rect.x,
+                    rect.x.saturating_add_unsigned(rect.width),
+                )
+            }
+        };
+        let (near, far, _, _) = extent(primary);
+        let negative = matches!(self, Self::Left | Self::Top);
+        let edge = others
+            .map(extent)
+            .filter(|&(_, _, start, end)| {
+                start < cross.saturating_add_unsigned(span) && cross < end
+            })
+            .fold(
+                if negative { near } else { far },
+                |edge, (start, end, _, _)| {
+                    if negative {
+                        edge.min(start)
+                    } else {
+                        edge.max(end)
+                    }
+                },
+            );
+        let axis = if negative {
+            edge.saturating_sub_unsigned(if horizontal { size.0 } else { size.1 })
+        } else {
+            edge
+        };
+        if horizontal {
+            Point { x: axis, y: cross }
+        } else {
+            Point { x: cross, y: axis }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn extension_stays_beside_the_primary_and_clears_displays_in_its_path() {
+    let primary = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let beside = Rect {
+        x: 1920,
+        y: 0,
+        width: 1280,
+        height: 720,
+    };
+    for (side, expected) in [
+        (DisplaySide::Right, Point { x: 3200, y: 0 }),
+        (DisplaySide::Left, Point { x: -1440, y: 0 }),
+        (DisplaySide::Top, Point { x: 0, y: -900 }),
+        (DisplaySide::Bottom, Point { x: 0, y: 1080 }),
+    ] {
+        assert_eq!(
+            side.origin(primary, [beside].into_iter(), (1440, 900)),
+            expected
+        );
+    }
+}

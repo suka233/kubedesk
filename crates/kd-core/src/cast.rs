@@ -606,6 +606,7 @@ pub struct Sender {
     resources: ResourceFactory,
     videos: SourceVideos,
     collaboration: CollaborationHost,
+    second_screen: Option<crate::second_screen::BackendRef>,
 }
 
 impl Sender {
@@ -621,7 +622,115 @@ impl Sender {
             resources,
             videos: Default::default(),
             collaboration: CollaborationHost::default(),
+            second_screen: None,
         })
+    }
+
+    /// Replaces the virtual display backend alongside application-owned capture resources.
+    pub fn with_second_screen_backend(
+        mut self,
+        backend: Rc<dyn crate::second_screen::Backend>,
+    ) -> Self {
+        self.second_screen = Some(backend);
+        self
+    }
+
+    /// Extends this local desktop onto the authenticated cast receiver.
+    pub async fn start_second_screen(
+        &self,
+        route: Route,
+        side: Option<crate::second_screen::Side>,
+        code: Option<&str>,
+        waiting: impl Fn(),
+    ) -> Result<crate::second_screen::Session> {
+        self.start_second_screen_cast(route, side, code, Vec::new(), waiting)
+            .await
+    }
+
+    pub(crate) async fn start_second_screen_cast(
+        &self,
+        route: Route,
+        side: Option<crate::second_screen::Side>,
+        code: Option<&str>,
+        parent_token: Vec<u8>,
+        waiting: impl Fn(),
+    ) -> Result<crate::second_screen::Session> {
+        use crate::second_screen::{self as screen, Status as ScreenStatus};
+        if !self.node.cast_policy().second_screen {
+            return Err(screen::failure(ScreenStatus::PolicyDenied));
+        }
+        if parent_token.is_empty() {
+            check_native_sender(&self.node)?;
+        }
+        let backend = self
+            .second_screen
+            .clone()
+            .unwrap_or_else(|| Rc::new(screen::Native::local(&self.node)));
+        let support = backend.availability();
+        if support != ScreenStatus::Success {
+            return Err(screen::failure(support));
+        }
+        if !self
+            .node
+            .stored_host_security()
+            .allow_remote_virtual_displays
+        {
+            return Err(screen::failure(ScreenStatus::DisabledInSettings));
+        }
+        if code.is_some_and(|code| !valid_code(code)) {
+            return Err(failure(Status::CodeWrong));
+        }
+        let resources = (self.resources)()?;
+        let mut hello = host_hello(&*resources.encoders);
+        if let Some(caps) = &mut hello.capabilities {
+            caps.codecs.retain(|&codec| {
+                matches!(
+                    wire::Codec::try_from(codec),
+                    Ok(wire::Codec::H264 | wire::Codec::Vp8 | wire::Codec::Vp9)
+                )
+            });
+        }
+        let request = CastRequest {
+            source_kind: CastSourceKind::Display as i32,
+            source_name: "Extended display".into(),
+            allow_control: true,
+            with_code: code.is_some(),
+            second_screen: Some(wire::SecondScreenSetup {
+                side: side.unwrap_or_default() as i32,
+                parent_token,
+                screen: None,
+                use_preferred_side: side.is_none(),
+            }),
+            ..Default::default()
+        };
+        let (mut candidate, server_id, scope) = self.candidate(route).await?;
+        let ready = candidate
+            .session
+            .authenticate_cast_sender(hello, request, code, waiting)
+            .await?;
+        let meta = ready.cast.ok_or(Error::Closed)?;
+        let peer = PeerInfo::from(candidate.session.info());
+        self.node
+            .peer_store(&scope)
+            .commit_on_worker(&peer.id, candidate.session.info().peer_identity)
+            .await?;
+        let id = if server_id.is_empty() {
+            race::local_session_id(&candidate.session)
+        } else {
+            server_id.clone()
+        };
+        screen::StartHost {
+            candidate,
+            id,
+            resources,
+            backend,
+            screen: meta.screen,
+            side: side.unwrap_or_else(|| self.node.second_screen_preference(&peer.fingerprint).0),
+            server_id: Arc::new(Mutex::new((!server_id.is_empty()).then_some(server_id))),
+            security: None,
+        }
+        .start(&self.node)
+        .await
     }
 
     /// Lists display sources and the windows supported by this capture backend.
@@ -713,6 +822,7 @@ impl Sender {
             display_id: window.is_none().then(|| display.id.clone()),
             with_code: code.is_some(),
             code_generation: generation,
+            second_screen: None,
         };
         let connected = self.connect(route, hello, request, code, waiting).await?;
         let codec = connected.codec;
@@ -1001,7 +1111,7 @@ fn check_sender_policy(node: &Node) -> Result<()> {
     Ok(())
 }
 
-struct SenderDelegate;
+pub(crate) struct SenderDelegate;
 
 #[async_trait::async_trait(?Send)]
 impl HostDelegate for SenderDelegate {

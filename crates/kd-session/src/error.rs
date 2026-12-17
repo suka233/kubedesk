@@ -17,6 +17,9 @@ pub enum Error {
     /// A cast negotiation or authorization finished without opening media.
     #[error("cast failed: {0:?}")]
     Cast(kd_proto::v1::CastStatus),
+    /// The requested second screen could not be started or configured.
+    #[error("second screen failed: {0:?}")]
+    SecondScreen(kd_proto::v1::SecondScreenStatus),
     #[error("operation is not permitted")]
     PermissionDenied,
     /// The affected operation is reserved to the current collaborative operator.

@@ -241,6 +241,18 @@ impl SecureSession {
         {
             return self.receive_cast(&peer_hello, cast).await;
         }
+        let second_screen = peer_hello.second_screen_setup.take().map(|setup| *setup);
+        if let Some(setup) = &second_screen {
+            if !hello.second_screen
+                || !peer_hello.second_screen
+                || !peer_hello.switch_credential.is_empty()
+            {
+                return Err(Error::Protocol("second screen was not negotiated"));
+            }
+            super::second_screen::validate_setup(setup, false)?;
+            super::second_screen_media(hello);
+            super::second_screen_media(&mut peer_hello);
+        }
         let credential = zeroize::Zeroizing::new(std::mem::take(&mut peer_hello.switch_credential));
         if hello.recording_required && !peer_hello.recording_ready {
             return Err(Error::PermissionDenied);
@@ -251,6 +263,14 @@ impl SecureSession {
         } else {
             (permissions(&peer_hello.requested_permissions)?, Vec::new())
         };
+        if second_screen.is_some()
+            && (requested.len() != 2
+                || !super::SECOND_SCREEN_PERMISSIONS
+                    .iter()
+                    .all(|grant| requested.contains(grant)))
+        {
+            return Err(Error::PermissionDenied);
+        }
         let result = if credential.is_empty() {
             let windows_session_hint = if negotiated
                 .features
@@ -309,6 +329,11 @@ impl SecureSession {
             video_codecs: video_codecs(&peer_hello, hello, &negotiated),
             negotiated,
             cast: None,
+            second_screen_control: hello.second_screen
+                && peer_hello.second_screen
+                && (second_screen.is_some() || hello.second_screen_companion),
+            second_screen,
+            peer_second_screen_companion: false,
         })
     }
 
@@ -438,6 +463,12 @@ impl SecureSession {
     ) -> Result<SessionReady> {
         let switch_auth = !hello.switch_credential.is_empty();
         let peer_hello = self.exchange_hello(hello).await?;
+        let second_screen = hello.second_screen_setup.as_deref().cloned();
+        if second_screen.is_some() && !(hello.second_screen && peer_hello.second_screen) {
+            return Err(Error::SecondScreen(
+                kd_proto::v1::SecondScreenStatus::Unsupported,
+            ));
+        }
         if peer_hello.recording_required && !hello.recording_ready {
             return Err(Error::PermissionDenied);
         }
@@ -473,6 +504,9 @@ impl SecureSession {
                 video_codecs: video_codecs(hello, &peer_hello, &negotiated),
                 negotiated,
                 cast: None,
+                second_screen: None,
+                second_screen_control: false,
+                peer_second_screen_companion: false,
             });
         }
         let (requested, request) = requested_permissions(hello, &negotiated)?;
@@ -544,6 +578,14 @@ impl SecureSession {
                         video_codecs: video_codecs(hello, &peer_hello, &negotiated),
                         negotiated,
                         cast: None,
+                        second_screen_control: hello.second_screen
+                            && peer_hello.second_screen
+                            && (second_screen.is_some() || peer_hello.second_screen_companion),
+                        peer_second_screen_companion: second_screen.is_none()
+                            && hello.second_screen
+                            && peer_hello.second_screen
+                            && peer_hello.second_screen_companion,
+                        second_screen,
                     });
                 }
                 _ => return Err(Error::Protocol("unexpected authentication message")),

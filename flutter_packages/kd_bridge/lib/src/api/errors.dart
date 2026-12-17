@@ -6,6 +6,12 @@ abstract final class KdErrorCode {
   static const castBusy = 'castBusy';
   static const castUnsupported = 'castUnsupported';
   static const castPolicyDenied = 'castPolicyDenied';
+  static const secondScreenUnsupported = 'secondScreenUnsupported';
+  static const secondScreenNoDriver = 'secondScreenNoDriver';
+  static const secondScreenDisabled = 'secondScreenDisabled';
+  static const secondScreenPolicyDenied = 'secondScreenPolicyDenied';
+  static const secondScreenBusy = 'secondScreenBusy';
+  static const secondScreenRejected = 'secondScreenRejected';
   static const castUnreachable = 'castUnreachable';
 
   /// A field value is invalid.

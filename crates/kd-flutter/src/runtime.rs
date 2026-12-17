@@ -60,6 +60,8 @@ mod windows_elevation;
 
 #[path = "cast.rs"]
 pub(crate) mod cast;
+#[path = "second_screen.rs"]
+pub(crate) mod second_screen;
 
 type Reply<T> = oneshot::Sender<Result<T, BridgeError>>;
 type ViewerCommand = (SessionCommand, Reply<()>, u64);
@@ -613,6 +615,7 @@ struct Root {
     desk: Option<KubeDesk>,
     casting: cast::Casting,
     kvm: Option<crate::kvm::Bridge>,
+    second_screen: second_screen::Bridge,
     account: Option<(String, kd_sdk::account::AccountClient)>,
     account_events: Option<tokio::sync::watch::Receiver<Option<kd_sdk::account::AccountUser>>>,
     account_pending: Rc<std::cell::Cell<usize>>,
@@ -1027,6 +1030,7 @@ impl Root {
             || !self.attempts.borrow().is_empty()
             || self.account_pending.get() != 0
             || self.casting.active_sends()
+            || self.second_screen.has_attempts()
         {
             return Err(BridgeError::new(
                 "busy",
@@ -1886,6 +1890,10 @@ impl Root {
         request: assistance::AssistanceRequest,
         reply: Reply<String>,
     ) {
+        if let Some(screen) = request.second_screen {
+            self.second_screen_call(screen, reply).await;
+            return;
+        }
         if let Some(cast) = request.cast {
             self.cast_call(cast, reply).await;
             return;
@@ -2425,6 +2433,15 @@ impl Root {
                 },
                 command = commands.recv() => match command { Some(command) => self.command(command).await, None => break },
                 event = async { match &mut self.host { Some(host) => host.next_event().await, None => std::future::pending().await } } => self.host_event(event),
+                update = self.second_screen.next() => match update {
+                    second_screen::Update::Sessions => self.second_screen.publish(),
+                    second_screen::Update::Companion(incoming) => {
+                        let sessions = self.sessions.clone();
+                        tokio::task::spawn_local(async move {
+                            let _ = cast::register_receiver(incoming.remote, sessions, "Extended display").await;
+                        });
+                    }
+                },
                 update = self.casting.next() => match update {
                     cast::Update::State => self.casting.publish_state(),
                     cast::Update::Host(event) => match *event {
@@ -2757,6 +2774,7 @@ impl Root {
         let account_server_changed = self.app_server != server || self.app_pin != pin;
         self.cancel_startup().await;
         self.controller.shutdown().await;
+        self.second_screen.reset().await;
         self.casting.reset().await;
         if let Some(mut host) = self.host.take() {
             host.stop().await?;
@@ -2842,6 +2860,7 @@ impl Root {
         // a later settings retry remain available.
         self.set_desk(Some(desk.clone()));
         self.casting.bind(&desk);
+        self.second_screen.bind(desk.core_node());
         self.casting.publish_state();
         self.info = Some(info.clone());
         tracing::info!(
@@ -3693,6 +3712,7 @@ impl Root {
                 let _ = reply.send(result);
             }
             Command::Stop(reply) => {
+                self.second_screen.reset().await;
                 self.casting.reset().await;
                 self.kvm.take();
                 self.abandon_switches();
@@ -3744,6 +3764,7 @@ impl Root {
     }
 
     async fn close_update_sessions(&mut self) -> Result<(), BridgeError> {
+        self.second_screen.reset().await;
         self.casting.reset().await;
         self.abandon_switches();
         let mut viewer_closes = self.close_viewers();
@@ -4210,7 +4231,8 @@ async fn open_session(
             (session, target)
         }
     };
-    register_viewer(
+    let observer = desk.clone();
+    let result = register_viewer(
         session,
         sessions,
         features,
@@ -4222,7 +4244,9 @@ async fn open_session(
             password,
         }),
     )
-    .await
+    .await?;
+    second_screen::publish_companion(observer, result.session_id.clone());
+    Ok(result)
 }
 
 async fn register_viewer(

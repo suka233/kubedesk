@@ -22,6 +22,7 @@ import '../api/maintenance.dart';
 import '../api/models.dart';
 import '../api/proxy.dart';
 import '../api/qr.dart';
+import '../api/second_screen.dart';
 import '../api/session.dart';
 import '../api/voice.dart';
 import '../api/windows_install.dart';
@@ -43,6 +44,7 @@ import 'mock_kvm.dart';
 import 'mock_maintenance.dart';
 import 'mock_options.dart';
 import 'mock_qr.dart';
+import 'mock_second_screen.dart';
 import 'mock_session.dart';
 import 'mock_social.dart';
 import 'mock_voice.dart';
@@ -155,6 +157,10 @@ class MockKubeDeskClient extends KubeDeskClient
   late final MockCast mockCast = MockCast(options, _incoming.add);
   @override
   CastApi get cast => mockCast;
+
+  late final MockSecondScreen mockSecondScreen = MockSecondScreen(options);
+  @override
+  SecondScreenApi get secondScreen => mockSecondScreen;
 
   late final MockHostCollaboration mockHostCollaboration = MockHostCollaboration(
     platform: CollaborationPlatform.values.byName(options.platform.name),
@@ -1708,6 +1714,7 @@ class MockKubeDeskClient extends KubeDeskClient
       workspaceZoomPreferences: _workspaceZoom.putIfAbsent(recentKey(id), () => {}),
       random: _random,
     );
+    session.configureSecondScreen(mockSecondScreen);
     _sessions.add(session);
     session.permissionChanges.listen((_) {
       _voice.grantsChanged(session.sessionId, hosted: false);
@@ -2022,6 +2029,7 @@ class MockKubeDeskClient extends KubeDeskClient
   }
 
   Future<void> dispose() async {
+    await mockSecondScreen.dispose();
     await mockCast.dispose();
     _disposed = true;
     await mockKvm.dispose();

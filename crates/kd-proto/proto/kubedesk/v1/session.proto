@@ -135,6 +135,7 @@ message SessionMessage {
     AppViewStagePointer app_view_stage_pointer = 874;
     CastRequest cast_request = 900;
     CastResult cast_result = 901;
+    SecondScreenMessage second_screen = 919;
     KvmPacket kvm = 940;
   }
 }
@@ -199,6 +200,12 @@ message Hello {
   // peer advertises it when initiating a cast; the listening peer advertises
   // support independently of whether receiving is currently enabled.
   bool cast = 900;
+  // Opts in to second-screen control messages.
+  bool second_screen = 920;
+  // Present when this viewer is requesting a dedicated second-screen session.
+  SecondScreenSetup second_screen_setup = 921;
+  // This endpoint can accept a companion session authorized by this connection.
+  bool second_screen_companion = 922;
   // Opts into an input-only keyboard and mouse sharing session.
   bool kvm = 940;
 }
@@ -219,6 +226,7 @@ message CastRequest {
   // The code itself is proved with the existing PAKE messages.
   bool with_code = 907;
   bytes code_generation = 908;
+  SecondScreenSetup second_screen = 923;
 }
 
 message CastScreen {
@@ -248,6 +256,58 @@ message CastResult {
   // Viewer capabilities and the grants accepted by both sides.
   Capabilities viewer = 917;
   repeated Permission granted_permissions = 918;
+  bool second_screen_game_mode = 938;
+}
+
+enum SecondScreenSide {
+  SECOND_SCREEN_SIDE_RIGHT = 0;
+  SECOND_SCREEN_SIDE_LEFT = 1;
+  SECOND_SCREEN_SIDE_TOP = 2;
+  SECOND_SCREEN_SIDE_BOTTOM = 3;
+}
+
+enum SecondScreenStatus {
+  SECOND_SCREEN_STATUS_UNSPECIFIED = 0;
+  SECOND_SCREEN_STATUS_SUCCESS = 1;
+  SECOND_SCREEN_STATUS_UNSUPPORTED = 2;
+  SECOND_SCREEN_STATUS_NO_DRIVER = 3;
+  SECOND_SCREEN_STATUS_OS_TOO_OLD = 4;
+  SECOND_SCREEN_STATUS_DISABLED_IN_SETTINGS = 5;
+  SECOND_SCREEN_STATUS_POLICY_DENIED = 6;
+  SECOND_SCREEN_STATUS_BUSY = 7;
+  SECOND_SCREEN_STATUS_REJECTED = 8;
+}
+
+message SecondScreenSetup {
+  SecondScreenSide side = 924;
+  // A display-initiated session supplies its screen during ordinary authentication.
+  CastScreen screen = 925;
+  // A companion cast proves possession of a one-use grant from the parent session.
+  bytes parent_token = 926;
+  // When absent on a new device pair the host uses the right side.
+  bool use_preferred_side = 939;
+}
+
+message SecondScreenState {
+  SecondScreenStatus status = 927;
+  SecondScreenSide side = 928;
+  uint32 pixel_width = 929;
+  uint32 pixel_height = 930;
+  double scale = 931;
+}
+
+message SecondScreenCompanion {
+  bytes token = 932;
+  SecondScreenSide side = 933;
+}
+
+message SecondScreenMessage {
+  oneof payload {
+    CastScreen screen = 934;
+    SecondScreenState state = 935;
+    SecondScreenCompanion companion = 936;
+    SecondScreenStatus companion_status = 937;
+  }
 }
 
 enum KvmEdge {

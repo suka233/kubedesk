@@ -24,6 +24,7 @@ struct RegisteredStream {
 struct ExcludedWindow {
     display: Option<u32>,
     window: Option<Shared<SCWindow>>,
+    second_screen: bool,
 }
 
 impl ExcludedWindow {
@@ -204,20 +205,36 @@ impl Drop for AnnotationWindow {
 
 /// Registers an AppKit window before ordering it on screen.
 pub fn reserve_annotation_window(id: u32) -> AnnotationWindow {
-    reserve_window(id, None)
+    reserve_window(id, None, false)
 }
 
 /// Registers an AppKit overlay contained within one Quartz display before ordering it on screen.
 pub fn reserve_display_overlay(id: u32, display: u32) -> AnnotationWindow {
-    reserve_window(id, Some(display))
+    reserve_window(id, Some(display), false)
 }
 
-fn reserve_window(id: u32, display: Option<u32>) -> AnnotationWindow {
+/// Reserves a second-screen playback window before displaying its first frame.
+pub fn reserve_second_screen_window(id: u32) -> AnnotationWindow {
+    reserve_window(id, None, true)
+}
+
+/// Whether window matching must leave this local playback window on its physical display.
+pub fn is_second_screen_window(id: u64) -> bool {
+    u32::try_from(id).is_ok_and(|id| {
+        registry()
+            .windows
+            .get(&id)
+            .is_some_and(|window| window.second_screen)
+    })
+}
+
+fn reserve_window(id: u32, display: Option<u32>, second_screen: bool) -> AnnotationWindow {
     registry().windows.insert(
         id,
         ExcludedWindow {
             display,
             window: None,
+            second_screen,
         },
     );
     AnnotationWindow(id)
@@ -311,6 +328,17 @@ mod tests {
         assert!(is_excluded(u64::from(id)));
         assert!(registry().windows[&id].window.is_none());
         drop(reservation);
+        assert!(!is_excluded(u64::from(id)));
+    }
+
+    #[test]
+    fn a_second_screen_window_is_excluded_and_pinned_until_released() {
+        let id = u32::MAX - 1;
+        let reservation = reserve_second_screen_window(id);
+        assert!(is_excluded(u64::from(id)));
+        assert!(is_second_screen_window(u64::from(id)));
+        drop(reservation);
+        assert!(!is_second_screen_window(u64::from(id)));
         assert!(!is_excluded(u64::from(id)));
     }
 
