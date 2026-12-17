@@ -612,6 +612,7 @@ pub(crate) fn permission_names(grants: &[kd_sdk::Permission]) -> Vec<String> {
 struct Root {
     desk: Option<KubeDesk>,
     casting: cast::Casting,
+    kvm: Option<crate::kvm::Bridge>,
     account: Option<(String, kd_sdk::account::AccountClient)>,
     account_events: Option<tokio::sync::watch::Receiver<Option<kd_sdk::account::AccountUser>>>,
     account_pending: Rc<std::cell::Cell<usize>>,
@@ -749,6 +750,40 @@ fn addresses_changed(
 }
 
 impl Root {
+    fn set_desk(&mut self, desk: Option<KubeDesk>) {
+        self.kvm.take();
+        self.kvm = desk.as_ref().and_then(|desk| {
+            let account = self
+                .account
+                .as_ref()
+                .filter(|(server, _)| {
+                    desk.core_node().server_address() == Some(server.trim_end_matches('/'))
+                })
+                .map(|(_, account)| account.clone());
+            crate::kvm::Bridge::attach(desk, account)
+                .inspect_err(
+                    |error| tracing::warn!(%error, "keyboard and mouse sharing unavailable"),
+                )
+                .ok()
+        });
+        self.desk = desk;
+    }
+
+    fn refresh_kvm_account(&mut self) {
+        let configured = self
+            .desk
+            .as_ref()
+            .and_then(|desk| desk.core_node().server_address());
+        let account = self
+            .account
+            .as_ref()
+            .filter(|(server, _)| configured == Some(server.trim_end_matches('/')))
+            .map(|(_, account)| account.clone());
+        if let Some(bridge) = &mut self.kvm {
+            bridge.account(account);
+        }
+    }
+
     fn switch_backend(&self) -> Option<control_switch::Backend> {
         if let Some(service) = &self.service {
             return service
@@ -1016,7 +1051,7 @@ impl Root {
         }
         self.host = None;
         self.agent_events = None;
-        self.desk = None;
+        self.set_desk(None);
         self.windows_handoff = true;
         // The same private state directory holds the key and server routing.
         // Keep proxy credentials out of the elevated command line and logs.
@@ -1053,7 +1088,7 @@ impl Root {
                 return Ok(());
             }
         }
-        self.desk = Some(self.app_desk(false).await?);
+        self.set_desk(Some(self.app_desk(false).await?));
         self.start_app_host().await?;
         Ok(())
     }
@@ -1095,7 +1130,7 @@ impl Root {
             HostServerStatus::Offline
         };
         let (status, changes) = watch::channel(initial);
-        self.desk = Some(desk.clone());
+        self.set_desk(Some(desk.clone()));
         self.server_status = Some(changes);
         self.controller.spawn_local(async move {
             if let Err(error) = desk
@@ -1220,7 +1255,7 @@ impl Root {
         }
         self.host = None;
         self.agent_events = None;
-        self.desk = Some(controller);
+        self.set_desk(Some(controller));
         self.macos_handoff = true;
         self.macos_controller = true;
         Ok(())
@@ -1234,7 +1269,7 @@ impl Root {
                 self.try_service().await;
             }
         } else if self.macos_controller {
-            self.desk = Some(self.app_desk(false).await?);
+            self.set_desk(Some(self.app_desk(false).await?));
             self.macos_controller = false;
             self.service = None;
             self.start_app_host().await?;
@@ -1406,6 +1441,7 @@ impl Root {
             }
             self.account = None;
             self.account_events = None;
+            self.refresh_kvm_account();
             self.claim_retry_context = None;
             emit(NativeEvent {
                 kind: "account_user".into(),
@@ -1852,6 +1888,25 @@ impl Root {
     ) {
         if let Some(cast) = request.cast {
             self.cast_call(cast, reply).await;
+            return;
+        }
+        if request.kind == "kvm" {
+            if let Some(bridge) = &self.kvm {
+                let service = bridge.service();
+                tokio::task::spawn_local(async move {
+                    let result = service
+                        .call(&request.text)
+                        .await
+                        .map(|()| "null".into())
+                        .map_err(crate::kvm::Bridge::error);
+                    let _ = reply.send(result);
+                });
+            } else {
+                let _ = reply.send(Err(BridgeError::new(
+                    "kvmUnsupported",
+                    "Keyboard and mouse sharing is unavailable",
+                )));
+            }
             return;
         }
         if request.kind == "voice" {
@@ -2389,7 +2444,10 @@ impl Root {
                     if let Some((kind, value)) = event { crate::collaboration::host_event(kind, value); }
                     else { self.host_collaboration = None; }
                 },
-                user = async { match &mut self.account_events { Some(events) => { let _ = events.changed().await; events.borrow_and_update().clone() }, None => std::future::pending().await } } => emit(NativeEvent { kind:"account_user".into(), text:serde_json::json!(user).to_string(), ..Default::default() }),
+                user = async { match &mut self.account_events { Some(events) => { let _ = events.changed().await; events.borrow_and_update().clone() }, None => std::future::pending().await } } => {
+                    self.refresh_kvm_account();
+                    emit(NativeEvent { kind:"account_user".into(), text:serde_json::json!(user).to_string(), ..Default::default() });
+                },
                 event = async { match &mut self.agent_events { Some(events) => events.recv().await, None => std::future::pending().await } } => self.agent_event(event),
             }
             self.retry_device_claim();
@@ -2719,7 +2777,7 @@ impl Root {
         self.service = None;
         #[cfg(windows)]
         self.publish_windows_host_status(None);
-        self.desk = None;
+        self.set_desk(None);
         self.app_directory = std::path::PathBuf::from(&directory);
         self.service_directory = std::path::Path::new(&directory)
             .parent()
@@ -2782,7 +2840,7 @@ impl Root {
         }
         // Retain the local node when registration fails so direct viewing and
         // a later settings retry remain available.
-        self.desk = Some(desk.clone());
+        self.set_desk(Some(desk.clone()));
         self.casting.bind(&desk);
         self.casting.publish_state();
         self.info = Some(info.clone());
@@ -2969,7 +3027,7 @@ impl Root {
                 .as_ref()
                 .is_some_and(|desk| desk.data_dir() != self.app_directory)
         {
-            self.desk = Some(self.app_desk(false).await?);
+            self.set_desk(Some(self.app_desk(false).await?));
         }
         emit(NativeEvent {
             kind: "service_mode".into(),
@@ -3636,6 +3694,7 @@ impl Root {
             }
             Command::Stop(reply) => {
                 self.casting.reset().await;
+                self.kvm.take();
                 self.abandon_switches();
                 let mut viewer_closes = self.close_viewers();
                 self.cancel_startup().await;
@@ -3659,7 +3718,7 @@ impl Root {
                 self.account = None;
                 self.account_events = None;
                 self.claim_retry_context = None;
-                self.desk = None;
+                self.set_desk(None);
                 self.info = None;
                 #[cfg(windows)]
                 let result = elevation.and(result);

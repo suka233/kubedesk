@@ -39,6 +39,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGEventSourceFlagsState(state: CGEventSourceStateID) -> u64;
     fn CGEventPost(tap: u32, event: *const std::ffi::c_void);
+    fn CGEventSetIntegerValueField(event: *const std::ffi::c_void, field: u32, value: i64);
 }
 
 pub(crate) fn permission_status() -> PermissionStatus {
@@ -190,6 +191,10 @@ impl Platform {
                     EventField::KEYBOARD_EVENT_AUTOREPEAT,
                     i64::from(repeated),
                 );
+                event.set_integer_value_field(
+                    core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+                    i64::from(crate::capture::INJECTED_TAG),
+                );
                 event.post(CGEventTapLocation::HID);
                 if toggles_caps {
                     self.caps_lock = !self.caps_lock;
@@ -205,12 +210,20 @@ impl Platform {
                     EventField::KEYBOARD_EVENT_AUTOREPEAT,
                     i64::from(repeated),
                 );
+                event.set_integer_value_field(
+                    core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+                    i64::from(crate::capture::INJECTED_TAG),
+                );
                 event.post(CGEventTapLocation::HID);
             }
             HeldInput::Button(button) => {
                 let event = self.button_event(button, down)?;
                 event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
                 event.set_flags(flags);
+                event.set_integer_value_field(
+                    core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+                    i64::from(crate::capture::INJECTED_TAG),
+                );
                 event.post(CGEventTapLocation::HID);
             }
         }
@@ -341,6 +354,10 @@ impl Platform {
             event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy);
         }
         event.set_flags(modifier_flags(self.caps_lock, held, None));
+        event.set_integer_value_field(
+            core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+            i64::from(crate::capture::INJECTED_TAG),
+        );
         event.post(CGEventTapLocation::HID);
         self.position = position;
         self.relative_motion = delta.is_some();
@@ -387,6 +404,10 @@ impl Platform {
                 event.set_integer_value_field(SCROLL_WHEEL_EVENT_MOMENTUM_PHASE, wheel.momentum);
             }
             event.set_flags(modifier_flags(self.caps_lock, held, None));
+            event.set_integer_value_field(
+                core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+                i64::from(crate::capture::INJECTED_TAG),
+            );
             event.post(CGEventTapLocation::HID);
         }
         accumulator.x = rest_x;
@@ -539,7 +560,15 @@ fn post_media_key(key: u16, down: bool, repeated: bool, flags: CGEventFlags) -> 
         let cg_event = event.CGEvent().ok_or_else(|| event_error(()))?;
         // SAFETY: The retained CGEvent is live across this borrowed, non-owning
         // call. NSEvent and Quartz expose the same native CGEventRef type.
-        unsafe { CGEventPost(0, std::ptr::from_ref(&*cg_event).cast()) };
+        unsafe {
+            let native = std::ptr::from_ref(&*cg_event).cast();
+            CGEventSetIntegerValueField(
+                native,
+                core_graphics::event::EventField::EVENT_SOURCE_USER_DATA,
+                i64::from(crate::capture::INJECTED_TAG),
+            );
+            CGEventPost(0, native);
+        };
         Ok(())
     })
 }

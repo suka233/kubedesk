@@ -22,6 +22,8 @@ mod host_security;
 pub use host_security::{
     HostSecurityOverrides, HostSecuritySettings, SettingsAuthorization, SettingsLockState,
 };
+/// Keyboard and mouse sharing over trusted direct sessions.
+pub mod kvm;
 mod node;
 mod paths;
 mod policy;
@@ -148,6 +150,7 @@ pub mod internal {
         pub use ::kd_capture::*;
         pub use ::kd_capture::{CpuFrame as Frame, Frame as CaptureFrame};
     }
+    pub use crate::kvm;
     pub use kd_codec;
     pub use kd_crypto;
     pub use kd_input;

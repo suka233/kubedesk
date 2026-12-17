@@ -57,6 +57,7 @@ pub(crate) struct Candidate {
     pub path: SessionPath,
     pub probes: Vec<SocketAddr>,
     pub mode: ConnectionPath,
+    pub kvm: bool,
 }
 
 struct CandidatePeers {
@@ -123,10 +124,19 @@ pub(crate) async fn handshake(
         path,
         probes: peer_addr.into_iter().collect(),
         mode: ConnectionPath::Auto,
+        kvm: false,
     })
 }
 
-pub(crate) async fn race(node: &Node, mut attempt: Attempt<'_>) -> Result<Candidate> {
+pub(crate) async fn race(node: &Node, attempt: Attempt<'_>) -> Result<Candidate> {
+    race_inner(node, attempt, false).await
+}
+
+pub(crate) async fn race_kvm(node: &Node, attempt: Attempt<'_>) -> Result<Candidate> {
+    race_inner(node, attempt, true).await
+}
+
+async fn race_inner(node: &Node, mut attempt: Attempt<'_>, kvm: bool) -> Result<Candidate> {
     if node.proxy().is_some() {
         attempt.path = ConnectionPath::RelayOnly;
         attempt.candidates = &[];
@@ -190,7 +200,7 @@ pub(crate) async fn race(node: &Node, mut attempt: Attempt<'_>) -> Result<Candid
     });
     let result = tokio::time::timeout(
         Duration::from_secs(50),
-        choose(node, &attempt, &mut incoming, &mut jobs, &mut relay),
+        choose(node, &attempt, &mut incoming, &mut jobs, &mut relay, kvm),
     )
     .await
     .map_err(|_| Error::Connection("no authenticated path before deadline".into()))?;
@@ -311,6 +321,7 @@ async fn choose<'a>(
     incoming: &mut mpsc::Receiver<QuicLink>,
     jobs: &mut FuturesUnordered<CandidateJob<'a>>,
     relay: &mut Option<CandidateJob<'_>>,
+    kvm: bool,
 ) -> Result<Candidate> {
     let mut ready: Vec<ReadyCandidate> = Vec::new();
     let mut measurements = FuturesUnordered::<LocalBoxFuture<'static, ReadyCandidate>>::new();
@@ -443,7 +454,7 @@ async fn choose<'a>(
                 // Keep polling other handshakes while selection is acknowledged.
                 selection = Some(
                     async move {
-                        let result = select(&candidate.session, candidate.path).await;
+                        let result = select(&candidate.session, candidate.path, kvm).await;
                         (candidate, result)
                     }
                     .boxed_local(),
@@ -529,12 +540,23 @@ async fn pong(session: &SecureSession, nonce: u64) -> Result<()> {
 }
 
 pub(crate) async fn select_single(session: &SecureSession, path: SessionPath) -> Result<()> {
-    select(session, path).await?;
+    select(session, path, false).await?;
     log_selected(path, &[(path.detail(), None)]);
     Ok(())
 }
 
-async fn select(session: &SecureSession, path: SessionPath) -> Result<()> {
+pub(crate) async fn select_kvm(session: &SecureSession, path: SessionPath) -> Result<()> {
+    select(session, path, true).await
+}
+
+pub(crate) fn kvm_direct(path: SessionPath, peer: Option<IpAddr>) -> bool {
+    matches!(
+        path,
+        SessionPath::Direct(DirectRoute::Lan | DirectRoute::Overlay)
+    ) || path.direct_route().is_some() && peer.is_some_and(|ip| ip.to_canonical().is_loopback())
+}
+
+async fn select(session: &SecureSession, path: SessionPath, kvm: bool) -> Result<()> {
     let exchange = async {
         let route = match path.direct_route() {
             Some(DirectRoute::Lan) => WireRoute::Lan,
@@ -542,7 +564,31 @@ async fn select(session: &SecureSession, path: SessionPath) -> Result<()> {
             Some(DirectRoute::Internet) => WireRoute::Internet,
             None => WireRoute::Unspecified,
         };
-        ping(session, SELECT_NONCE, route).await?;
+        if kvm {
+            if !kvm_direct(
+                path,
+                session.metrics().peer_addr.map(|address| address.ip()),
+            ) {
+                return Err(Error::Connection(
+                    "keyboard and mouse sharing needs a local direct link".into(),
+                ));
+            }
+            let open = kd_proto::v1::KvmPacket {
+                transfer_id: 0,
+                action: Some(kd_proto::v1::kvm_packet::Action::Open(
+                    kd_proto::v1::KvmAck {
+                        accepted: true,
+                        ..Default::default()
+                    },
+                )),
+            };
+            session
+                .control_sender()
+                .send_wait(message(Payload::Kvm(open)))
+                .await?;
+        } else {
+            ping(session, SELECT_NONCE, route).await?;
+        }
         loop {
             match session.recv_control().await?.payload {
                 Some(Payload::Pong(pong)) if pong.timestamp_us == SELECT_NONCE => return Ok(()),
@@ -570,6 +616,18 @@ pub(crate) async fn await_selection(candidate: &mut Candidate) -> Result<()> {
 async fn receive_selection(candidate: &mut Candidate) -> Result<()> {
     loop {
         match candidate.session.recv_control().await?.payload {
+            Some(Payload::Kvm(open))
+                if open.transfer_id == 0
+                    && matches!(&open.action, Some(kd_proto::v1::kvm_packet::Action::Open(ack)) if ack.accepted) =>
+            {
+                if !kvm_direct(candidate.path, candidate.source_ip) {
+                    return Err(Error::Connection(
+                        "keyboard and mouse sharing needs a local direct link".into(),
+                    ));
+                }
+                candidate.kvm = true;
+                return Ok(());
+            }
             Some(Payload::Ping(ping)) if ping.timestamp_us == SELECT_NONCE => {
                 if candidate.path.direct_route().is_some() {
                     let route = match WireRoute::try_from(ping.direct_route) {

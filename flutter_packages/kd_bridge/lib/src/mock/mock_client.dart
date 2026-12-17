@@ -17,6 +17,7 @@ import '../api/errors.dart';
 import '../api/group_chat.dart';
 import '../api/host_platform.dart';
 import '../api/host_security.dart';
+import '../api/kvm.dart';
 import '../api/maintenance.dart';
 import '../api/models.dart';
 import '../api/proxy.dart';
@@ -38,6 +39,7 @@ import 'mock_elevation.dart';
 import 'mock_files.dart';
 import 'mock_group_chat.dart';
 import 'mock_host_security.dart';
+import 'mock_kvm.dart';
 import 'mock_maintenance.dart';
 import 'mock_options.dart';
 import 'mock_qr.dart';
@@ -637,6 +639,17 @@ class MockKubeDeskClient extends KubeDeskClient
   bool _hasFixed = false;
   String? _fixedPassword;
   final StreamController<IncomingRequest> _incoming = StreamController.broadcast();
+
+  /// Simulation controls for keyboard and mouse sharing.
+  late final mockKvm = MockKvm(
+    localDevice.id ?? 'local-desktop',
+    localDevice.name,
+    localDevice.platform.name,
+    _incoming.add,
+  );
+
+  @override
+  KvmApi get kvm => mockKvm;
   final StreamController<List<HostSessionInfo>> _hostController = StreamController.broadcast();
   final List<HostSessionInfo> _hostSessions = [];
   Timer? _hostTrafficTimer;
@@ -2011,6 +2024,7 @@ class MockKubeDeskClient extends KubeDeskClient
   Future<void> dispose() async {
     await mockCast.dispose();
     _disposed = true;
+    await mockKvm.dispose();
     await _maintenance?.dispose();
     await mockGroupChat.dispose();
     _serverRetry?.cancel();

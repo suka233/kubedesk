@@ -2616,6 +2616,12 @@ async fn run_host(
         end_log.finish("permission_denied");
         return Err(kd_session::Error::PermissionDenied.into());
     }
+    if candidate.kvm {
+        return node
+            .kvm
+            .accept(candidate.session, invitation.is_some())
+            .await;
+    }
     let traffic = candidate.session.traffic();
     let path = if candidate.path.direct_route().is_some() {
         "direct"

@@ -10,6 +10,7 @@ export 'src/mock/mock_demo.dart' show MockDemo;
 export 'src/mock/mock_demo_desktop.dart' show DemoLayout;
 export 'src/mock/mock_files.dart' show MockFileSystem, MockFileTransfer, MockFlatItem, MockFsFlavor;
 export 'src/mock/mock_group_chat.dart' show MockGroupChat;
+export 'src/mock/mock_kvm.dart' show MockKvm;
 export 'src/mock/mock_maintenance.dart'
     show MockDesktopMaintenance, MockLinuxServiceMaintenance, MockManualUpdateMaintenance;
 export 'src/mock/mock_options.dart'

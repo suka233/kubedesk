@@ -1,0 +1,1042 @@
+use super::*;
+use bytes::BytesMut;
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use std::{
+    collections::BTreeSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use wire::{KvmAdmission, KvmGroup, KvmPair, kvm_packet::Action};
+
+fn proof(group: &[u8], introducer: Key, joiner: Key, joining: bool) -> Vec<u8> {
+    let mut message = b"input-sharing-admission-v1\0".to_vec();
+    message.extend_from_slice(group);
+    message.extend_from_slice(&introducer);
+    message.extend_from_slice(&joiner);
+    message.push(u8::from(joining));
+    message
+}
+
+fn verify(key: Key, proof: &[u8], signature: &[u8]) -> bool {
+    VerifyingKey::from_bytes(&key).is_ok_and(|key| {
+        Signature::from_slice(signature)
+            .is_ok_and(|signature| key.verify_strict(proof, &signature).is_ok())
+    })
+}
+
+fn clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn roster_verified(group: &KvmGroup) -> bool {
+    if !layout::group_valid(group) || group.admissions.len() > 256 || group.founder_key.len() != 32
+    {
+        return false;
+    }
+    let Ok(founder) = Key::try_from(group.founder_key.as_slice()) else {
+        return false;
+    };
+    let mut linked = BTreeSet::from([founder]);
+    for entry in &group.admissions {
+        let Ok(introducer) = Key::try_from(entry.introducer_key.as_slice()) else {
+            return false;
+        };
+        let Ok(joiner) = Key::try_from(entry.member_key.as_slice()) else {
+            return false;
+        };
+        if !linked.contains(&introducer)
+            || !linked.insert(joiner)
+            || !verify(
+                introducer,
+                &proof(&group.id, introducer, joiner, false),
+                &entry.invite_signature,
+            )
+            || !verify(
+                joiner,
+                &proof(&group.id, introducer, joiner, true),
+                &entry.join_signature,
+            )
+        {
+            return false;
+        }
+    }
+    group
+        .members
+        .iter()
+        .all(|member| linked.contains(member.public_key.as_slice()))
+        && group
+            .removed_keys
+            .iter()
+            .all(|key| linked.contains(key.as_slice()))
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Option<KvmGroup> {
+    let mut framed = BytesMut::from(bytes);
+    let group = kd_proto::framing::decode_message(&mut framed).ok()??;
+    (framed.is_empty() && roster_verified(&group)).then_some(group)
+}
+
+impl Actor {
+    fn sign(&self, group: &[u8], introducer: Key, joiner: Key, joining: bool) -> Result<Vec<u8>> {
+        let node = self.node.upgrade().ok_or(Error::Unsupported)?;
+        let key = SigningKey::from_bytes(&node.identity.to_seed());
+        Ok(key
+            .sign(&proof(group, introducer, joiner, joining))
+            .to_bytes()
+            .to_vec())
+    }
+
+    pub(super) fn candidate_values(&self) -> Vec<Value> {
+        let mut values = BTreeMap::new();
+        for device in &self.lan {
+            if device.id != self.local.device_id && !self.group_has_id(&device.id) {
+                values.insert(device.id.clone(), json!({
+                    "deviceId": device.id, "name": device.name, "platform": "unknown", "sameAccount": false,
+                }));
+            }
+        }
+        for device in self.account.values() {
+            if device.id != self.local.device_id && !self.group_has_id(&device.id) {
+                values.insert(device.id.clone(), json!({
+                    "deviceId": device.id, "name": device.name, "platform": device.platform, "sameAccount": true,
+                }));
+            }
+        }
+        values.into_values().collect()
+    }
+
+    fn group_has_id(&self, id: &str) -> bool {
+        self.group
+            .as_ref()
+            .is_some_and(|group| group.members.iter().any(|member| member.device_id == id))
+    }
+
+    fn full(&self) -> bool {
+        self.group
+            .as_ref()
+            .is_some_and(|group| group.members.len() >= layout::MAX_MEMBERS)
+    }
+
+    pub(super) fn refresh_desktop(&mut self) {
+        let before = self.desktop.displays().to_vec();
+        self.desktop.refresh_displays();
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        if self.group.is_none() {
+            self.local.device_id = node.session_id();
+        }
+        let name = node.name();
+        let changed_name = self.local.name != name;
+        self.local.name = name;
+        if before == self.desktop.displays() && !self.local.screens.is_empty() && !changed_name {
+            return;
+        }
+        self.end_transfer(None);
+        let mut screens = self
+            .desktop
+            .displays()
+            .iter()
+            .map(desktop::screen)
+            .collect::<Vec<_>>();
+        if screens.is_empty() {
+            return;
+        }
+        for screen in &mut screens {
+            if let Some(previous) = self
+                .local
+                .screens
+                .iter()
+                .find(|previous| previous.display_id == screen.display_id)
+            {
+                screen.x = previous.x;
+                screen.y = previous.y;
+            }
+        }
+        self.local.screens = screens;
+        if let Some(mut group) = self.group.clone()
+            && let Some(member) = group
+                .members
+                .iter_mut()
+                .find(|member| member.public_key == self.key)
+            && (member.screens != self.local.screens || member.name != self.local.name)
+        {
+            *member = self.local.clone();
+            if let Err(error) = self.edit_group(group) {
+                tracing::warn!(%error, "could not update sharing display inventory");
+            }
+        }
+    }
+
+    pub(super) fn discover(&mut self) {
+        if !self.desktop.advertise_lan() {
+            self.redial();
+            return;
+        }
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        if self.advertisement_id.as_deref() != Some(&node.session_id())
+            && let Ok(address) = node.local_addr()
+        {
+            let id = node.session_id();
+            match kd_assist::lan::advertise(&id, &node.name(), &node.fingerprint(), address.port())
+            {
+                Ok(advertisement) => {
+                    self.advertisement = Some(advertisement);
+                    self.advertisement_id = Some(id);
+                }
+                Err(error) => tracing::debug!(%error, "could not advertise input sharing"),
+            }
+        }
+        let network = self.network.clone();
+        tokio::task::spawn_local(async move {
+            if let Ok(devices) = kd_assist::lan::discover(Duration::from_secs(1)).await {
+                let _ = network.send(Network::Discovered(devices)).await;
+            }
+        });
+        self.redial();
+    }
+
+    fn target(&self, id: &str, key: Option<Key>) -> Option<link::Target> {
+        let node = self.node.upgrade()?;
+        let mut addresses = Vec::new();
+        let fingerprint = key
+            .and_then(|key| kd_crypto::PublicIdentity::from_bytes(key).ok())
+            .map(|key| key.fingerprint());
+        for hint in self.lan.iter().filter(|hint| {
+            fingerprint
+                .as_ref()
+                .map_or(hint.id == id, |value| hint.fingerprint == *value)
+        }) {
+            addresses.extend_from_slice(&hint.addresses);
+        }
+        if let Some(address) = key.and_then(|key| self.last_paths.get(&key)) {
+            addresses.push(*address);
+        }
+        addresses.sort_unstable();
+        addresses.dedup();
+        let server =
+            node.server_address().is_some() && (self.account.contains_key(id) || key.is_some());
+        if addresses.is_empty() && !server {
+            return None;
+        }
+        let fingerprint = fingerprint.or_else(|| {
+            self.lan
+                .iter()
+                .find(|hint| hint.id == id)
+                .map(|hint| hint.fingerprint.clone())
+        });
+        Some(link::Target {
+            id: id.into(),
+            key,
+            addresses,
+            fingerprint,
+            server,
+        })
+    }
+
+    fn redial(&mut self) {
+        let peers = self
+            .group
+            .iter()
+            .flat_map(|group| &group.members)
+            .filter_map(|member| {
+                let key = Key::try_from(member.public_key.as_slice()).ok()?;
+                if key == self.key || self.peers.values().any(|peer| peer.remote.key == key) {
+                    return None;
+                }
+                self.target(&member.device_id, Some(key))
+            })
+            .collect::<Vec<_>>();
+        for target in peers {
+            if !self.connecting.contains_key(&target.id) {
+                self.dial(target, None);
+            }
+        }
+    }
+
+    fn dial(&mut self, target: link::Target, invitation: Option<Invite>) {
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        let id = target.id.clone();
+        self.connecting.insert(id.clone(), Instant::now());
+        let network = self.network.clone();
+        tokio::task::spawn_local(async move {
+            let result = async {
+                let session = target.connect(&node).await?;
+                let remote = link::hello(&session).await?;
+                if target.key.is_some_and(|key| key != remote.key)
+                    || target.key.is_none() && target.id != remote.id
+                {
+                    return Err(Error::Rejected);
+                }
+                Ok((session, remote))
+            }
+            .await;
+            let event = match result {
+                Ok((session, remote)) => Network::Connected {
+                    session: Box::new(session),
+                    remote,
+                    invitation,
+                    via_server: false,
+                    target: Some(id),
+                },
+                Err(error) => Network::Failed {
+                    target: id,
+                    invitation,
+                    error,
+                },
+            };
+            let _ = network.send(event).await;
+        });
+    }
+
+    pub(super) fn invite(&mut self, device_id: String, reply: Reply) {
+        let result = (|| {
+            self.permitted()?;
+            if self.full() {
+                return Err(Error::GroupFull);
+            }
+            if self.local.device_id == device_id
+                || self.group_has_id(&device_id)
+                || self.status.locked
+                || self.connecting.contains_key(&device_id)
+                || self.peers.values().any(|peer| peer.request.is_some())
+            {
+                return Err(Error::Rejected);
+            }
+            if !layout::member_valid(&self.local) {
+                return Err(Error::Unsupported);
+            }
+            let target = self.target(&device_id, None).ok_or(Error::NeedsDirect)?;
+            let group_id = match &self.group {
+                Some(group) => group.id.clone(),
+                None => {
+                    let mut random = vec![0; 16];
+                    getrandom::getrandom(&mut random)
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    random
+                }
+            };
+            Ok((target, group_id))
+        })();
+        match result {
+            Ok((target, group_id)) => self.dial(
+                target,
+                Some(Invite {
+                    group_id,
+                    target: device_id,
+                    reply,
+                }),
+            ),
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
+    pub(super) fn accept_session(&self, session: SecureSession, via_server: bool) {
+        let Ok(permit) = self.accepting.clone().try_acquire_owned() else {
+            return;
+        };
+        let network = self.network.clone();
+        tokio::task::spawn_local(async move {
+            let _permit = permit;
+            if let Ok(remote) = link::hello(&session).await {
+                let _ = network
+                    .send(Network::Connected {
+                        session: Box::new(session),
+                        remote,
+                        invitation: None,
+                        via_server,
+                        target: None,
+                    })
+                    .await;
+            }
+        });
+    }
+
+    pub(super) fn accept_link(&self, link: QuicLink) {
+        let Ok(permit) = self.accepting.clone().try_acquire_owned() else {
+            return;
+        };
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        let network = self.network.clone();
+        tokio::task::spawn_local(async move {
+            let _permit = permit;
+            if let Ok(Ok(session)) = tokio::time::timeout(
+                link::CONNECT_TIMEOUT,
+                super::link::accept_address(&node, link),
+            )
+            .await
+                && let Ok(remote) = super::link::hello(&session).await
+            {
+                let _ = network
+                    .send(Network::Connected {
+                        session: Box::new(session),
+                        remote,
+                        invitation: None,
+                        via_server: false,
+                        target: None,
+                    })
+                    .await;
+            }
+        });
+    }
+
+    pub(super) fn network(&mut self, event: Network) {
+        match event {
+            Network::Failed {
+                target,
+                invitation,
+                error,
+            } => {
+                self.connecting.remove(&target);
+                if let Some(invite) = invitation {
+                    let _ = invite.reply.send(Err(error));
+                }
+            }
+            Network::Discovered(devices) => {
+                let own = self.node.upgrade().map(|node| node.fingerprint());
+                self.lan = devices
+                    .into_iter()
+                    .filter(|device| Some(&device.fingerprint) != own.as_ref())
+                    .collect();
+                if self.enabled() {
+                    self.redial();
+                }
+            }
+            Network::Connected {
+                session,
+                remote,
+                invitation,
+                via_server,
+                target,
+            } => {
+                if let Some(target) = target {
+                    self.connecting.remove(&target);
+                }
+                self.attach(*session, remote, invitation, via_server);
+            }
+            Network::Disconnected(serial) => self.disconnect(serial),
+            #[cfg(feature = "clipboard")]
+            Network::Clipboard(link, offer) => self.incoming_clipboard(link, offer),
+            Network::Packet(serial, packet) => {
+                if self.enabled() && self.peers.contains_key(&serial) {
+                    if packet.transfer_id == 0 {
+                        match packet.action {
+                            Some(Action::Pair(pair)) => self.pair(serial, pair),
+                            Some(Action::Group(group)) => self.receive_group(serial, group),
+                            Some(Action::Ack(ack)) => self.pair_answer(serial, ack),
+                            _ => self.disconnect(serial),
+                        }
+                    } else {
+                        self.transfer_message(serial, packet);
+                    }
+                }
+            }
+        }
+    }
+
+    fn attach(
+        &mut self,
+        session: SecureSession,
+        remote: link::Remote,
+        invitation: Option<Invite>,
+        via_server: bool,
+    ) {
+        if !self.enabled()
+            || self.status.locked
+            || self.peers.len() >= LINK_LIMIT
+            || remote.key == self.key
+            || !layout::member_valid(&self.local)
+        {
+            if let Some(invite) = invitation {
+                let _ = invite.reply.send(Err(Error::Rejected));
+            }
+            return;
+        }
+        let preferred =
+            (session.info().role == kd_session::Role::Controller) == (self.key < remote.key);
+        if let Some((&serial, existing)) = self
+            .peers
+            .iter()
+            .find(|(_, peer)| peer.remote.key == remote.key)
+        {
+            // Both members can discover each other at once. Keep the same
+            // connection at both ends, while protecting approvals and active use.
+            if !preferred
+                || existing.preferred
+                || existing.request.is_some()
+                || existing.approval.is_some()
+                || existing.approved_group.is_some()
+                || self.switching.link() == Some(serial)
+            {
+                if let Some(invite) = invitation {
+                    let _ = invite.reply.send(Err(Error::Rejected));
+                }
+                return;
+            }
+            self.disconnect(serial);
+        }
+        let approved_group = self
+            .prefs
+            .consents
+            .iter()
+            .find(|consent| consent.peer == remote.key && consent.expires_ms > clock_ms())
+            .map(|consent| consent.group.clone());
+        if let Some(address) = session.metrics().peer_addr {
+            self.last_paths.insert(remote.key, address);
+        }
+        let serial = self.next_id();
+        let (outgoing, messages) = mpsc::channel(256);
+        let invite_group = invitation
+            .as_ref()
+            .map_or_else(Vec::new, |invite| invite.group_id.clone());
+        let invite_signature = if invite_group.is_empty() {
+            Vec::new()
+        } else {
+            match self.sign(&invite_group, self.key, remote.key, false) {
+                Ok(signature) => signature,
+                Err(error) => {
+                    if let Some(invite) = invitation {
+                        let _ = invite.reply.send(Err(error));
+                    }
+                    return;
+                }
+            }
+        };
+        let send_profile = invitation.is_some()
+            || approved_group.is_some()
+            || self
+                .group
+                .as_ref()
+                .is_some_and(|group| layout::member(group, &remote.key).is_some());
+        let session = Arc::new(session);
+        #[cfg(feature = "clipboard")]
+        let clipboard = clipboard::Sharing::new(&session);
+        #[cfg(feature = "clipboard")]
+        let sharing = clipboard.0.clone();
+        let peer = Peer {
+            #[cfg(test)]
+            session: Arc::downgrade(&session),
+            remote,
+            outgoing,
+            #[cfg(feature = "clipboard")]
+            clipboard,
+            profile: None,
+            profile_sent: send_profile,
+            request: invitation,
+            approval: None,
+            approved_group,
+            authorized: false,
+            via_server,
+            preferred,
+            deadline: Instant::now() + APPROVAL_WINDOW,
+        };
+        self.peers.insert(serial, peer);
+        let pair = KvmPair {
+            member: Some(self.local.clone()),
+            invite_group,
+            invite_signature,
+        };
+        if send_profile {
+            self.send(serial, link::packet(0, Action::Pair(pair)));
+        }
+        tokio::task::spawn_local(link::drive(
+            session,
+            messages,
+            self.network.clone(),
+            serial,
+            #[cfg(feature = "clipboard")]
+            sharing,
+        ));
+    }
+
+    fn pair(&mut self, serial: u64, pair: KvmPair) {
+        let Some(peer) = self.peers.get(&serial) else {
+            return;
+        };
+        let Some(member) = pair.member.as_ref() else {
+            self.disconnect(serial);
+            return;
+        };
+        let key = peer.remote.key;
+        if peer.profile.is_some()
+            || !layout::member_valid(member)
+            || member.public_key != key
+            || member.platform() != peer.remote.platform
+        {
+            self.disconnect(serial);
+            return;
+        }
+        let automatically = peer.via_server && self.account.contains_key(&peer.remote.id);
+        let known_group = self
+            .group
+            .as_ref()
+            .filter(|group| layout::member(group, &key).is_some())
+            .cloned();
+        let Some(peer) = self.peers.get_mut(&serial) else {
+            return;
+        };
+        peer.profile = Some(member.clone());
+        if let Some(group) = known_group {
+            self.send(serial, link::packet(0, Action::Group(group)));
+            return;
+        }
+        if pair.invite_group.is_empty() {
+            if peer.request.is_none() && peer.approved_group.is_none() {
+                let previous = self
+                    .prefs
+                    .withdrawals
+                    .iter()
+                    .rev()
+                    .filter_map(|data| decode(data))
+                    .find(|group| layout::member(group, &key).is_some());
+                if let Some(group) = previous {
+                    self.send_profile(serial);
+                    self.send(serial, link::packet(0, Action::Group(group)));
+                }
+                self.disconnect(serial);
+            }
+            return;
+        }
+        if member.device_id != peer.remote.id
+            || pair.invite_group.len() != 16
+            || !verify(
+                key,
+                &proof(&pair.invite_group, key, self.key, false),
+                &pair.invite_signature,
+            )
+            || self.prefs.retired.contains(&pair.invite_group)
+            || self.group.as_ref().is_some_and(|group| {
+                group.id != pair.invite_group || group.removed_keys.contains(&key.to_vec())
+            })
+            || self.full()
+        {
+            self.reject(serial);
+            return;
+        }
+        let expires = Instant::now() + APPROVAL_WINDOW;
+        let expires_ms = clock_ms() + APPROVAL_WINDOW.as_millis() as u64;
+        if let Some(peer) = self.peers.get_mut(&serial) {
+            peer.deadline = expires;
+            peer.approval = Some(Approval {
+                incoming: pair,
+                expires,
+                expires_ms,
+            });
+        }
+        if automatically {
+            let _ = self.answer(serial, true);
+        }
+    }
+
+    fn send_profile(&mut self, serial: u64) {
+        if let Some(peer) = self.peers.get_mut(&serial)
+            && !peer.profile_sent
+        {
+            peer.profile_sent = true;
+            self.send(
+                serial,
+                link::packet(
+                    0,
+                    Action::Pair(KvmPair {
+                        member: Some(self.local.clone()),
+                        ..Default::default()
+                    }),
+                ),
+            );
+        }
+    }
+
+    fn reject(&mut self, serial: u64) {
+        self.send(
+            serial,
+            link::packet(0, Action::Ack(wire::KvmAck::default())),
+        );
+        self.disconnect(serial);
+    }
+
+    pub(super) fn answer(&mut self, serial: u64, accept: bool) -> Result<()> {
+        if !accept {
+            if self
+                .peers
+                .get(&serial)
+                .is_some_and(|peer| peer.approval.is_some())
+            {
+                self.reject(serial);
+            }
+            return Ok(());
+        }
+        self.permitted()?;
+        if self.full() {
+            return Err(Error::GroupFull);
+        }
+        if self.status.locked {
+            return Err(Error::Rejected);
+        }
+        let peer = self.peers.get(&serial).ok_or(Error::Rejected)?;
+        let approval = peer
+            .approval
+            .as_ref()
+            .filter(|approval| Instant::now() < approval.expires)
+            .ok_or(Error::Rejected)?;
+        let group_id = approval.incoming.invite_group.clone();
+        let key = peer.remote.key;
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.id != group_id)
+        {
+            self.reject(serial);
+            return Err(Error::Rejected);
+        }
+        let signature = self.sign(&group_id, key, self.key, true)?;
+        let now = clock_ms();
+        self.configure(|prefs| {
+            prefs
+                .consents
+                .retain(|consent| consent.peer != key && consent.expires_ms > now);
+            if prefs.consents.len() == LINK_LIMIT {
+                prefs.consents.remove(0);
+            }
+            prefs.consents.push(Consent {
+                group: group_id.clone(),
+                peer: key,
+                expires_ms: now + 90_000,
+            });
+        })?;
+        if let Some(peer) = self.peers.get_mut(&serial) {
+            peer.approval.take();
+            peer.approved_group = Some(group_id);
+        }
+        self.send_profile(serial);
+        let ack = wire::KvmAck {
+            accepted: true,
+            join_signature: signature,
+        };
+        if self.send(serial, link::packet(0, Action::Ack(ack))) {
+            Ok(())
+        } else {
+            Err(Error::NeedsDirect)
+        }
+    }
+
+    fn pair_answer(&mut self, serial: u64, ack: wire::KvmAck) {
+        let Some(peer) = self.peers.get_mut(&serial) else {
+            return;
+        };
+        let Some(invite) = peer.request.take() else {
+            return;
+        };
+        let key = peer.remote.key;
+        let profile = peer.profile.clone();
+        let result = (|| {
+            if !ack.accepted
+                || !verify(
+                    key,
+                    &proof(&invite.group_id, self.key, key, true),
+                    &ack.join_signature,
+                )
+            {
+                return Err(Error::Rejected);
+            }
+            let mut profile = profile
+                .filter(|profile| profile.device_id == invite.target)
+                .ok_or(Error::Rejected)?;
+            if self.full() {
+                return Err(Error::GroupFull);
+            }
+            let mut group = self.group.clone().unwrap_or_else(|| KvmGroup {
+                id: invite.group_id.clone(),
+                members: vec![self.local.clone()],
+                founder_key: self.key.to_vec(),
+                ..Default::default()
+            });
+            if group.id != invite.group_id
+                || group.removed_keys.contains(&key.to_vec())
+                || group
+                    .members
+                    .iter()
+                    .any(|member| member.device_id == profile.device_id || member.public_key == key)
+            {
+                return Err(Error::Rejected);
+            }
+            group.admissions.push(KvmAdmission {
+                introducer_key: self.key.to_vec(),
+                member_key: key.to_vec(),
+                invite_signature: self.sign(&group.id, self.key, key, false)?,
+                join_signature: ack.join_signature,
+            });
+            layout::place_new(&group, &mut profile);
+            group.members.push(profile);
+            self.edit_group(group)
+        })();
+        let accepted = result.is_ok();
+        let _ = invite.reply.send(result);
+        if !accepted {
+            self.disconnect(serial);
+        }
+    }
+
+    fn receive_group(&mut self, serial: u64, mut incoming: KvmGroup) {
+        let Some(peer) = self.peers.get(&serial) else {
+            return;
+        };
+        if peer.profile.is_none() || !roster_verified(&incoming) {
+            self.disconnect(serial);
+            return;
+        }
+        let key = peer.remote.key;
+        let was_authorized = peer.authorized;
+        let current = self.group.clone();
+        let joining = current.is_none()
+            && peer.approved_group.as_ref() == Some(&incoming.id)
+            && layout::member(&incoming, &key).is_some();
+        if !joining
+            && current.as_ref().is_none_or(|group| {
+                group.id != incoming.id
+                    || group.founder_key != incoming.founder_key
+                    || layout::member(group, &key).is_none()
+            })
+        {
+            self.disconnect(serial);
+            return;
+        }
+        let mut echo = !was_authorized;
+        if let Some(mut current) = current {
+            if (incoming.revision, &incoming.editor_key) < (current.revision, &current.editor_key) {
+                std::mem::swap(&mut incoming, &mut current);
+                echo = true;
+            }
+            let mut known = incoming
+                .admissions
+                .iter()
+                .map(|entry| entry.member_key.clone())
+                .collect::<BTreeSet<_>>();
+            known.insert(incoming.founder_key.clone());
+            for admission in current.admissions {
+                if !known.contains(&admission.member_key)
+                    && known.contains(&admission.introducer_key)
+                    && incoming.admissions.len() < 256
+                {
+                    known.insert(admission.member_key.clone());
+                    incoming.admissions.push(admission);
+                    echo = true;
+                }
+            }
+            for key in current.removed_keys {
+                if known.contains(&key) && !incoming.removed_keys.contains(&key) {
+                    incoming.removed_keys.push(key);
+                    echo = true;
+                }
+            }
+            incoming.removed_keys.sort();
+            incoming
+                .members
+                .retain(|member| !incoming.removed_keys.contains(&member.public_key));
+            for member in current.members {
+                if incoming.members.len() < layout::MAX_MEMBERS
+                    && known.contains(&member.public_key)
+                    && !incoming.removed_keys.contains(&member.public_key)
+                    && incoming.members.iter().all(|existing| {
+                        existing.public_key != member.public_key
+                            && existing.device_id != member.device_id
+                    })
+                {
+                    incoming.members.push(member);
+                    echo = true;
+                }
+            }
+        }
+        if layout::member(&incoming, &self.key).is_none() {
+            self.end_transfer(None);
+            if let Err(error) = self.commit_group(None, Some(&incoming)) {
+                tracing::warn!(%error, "could not persist sharing group exit");
+                self.disable();
+            }
+            self.peers.clear();
+            return;
+        }
+        if self.group.as_ref() != Some(&incoming) {
+            self.end_transfer(None);
+            if let Err(error) = self.commit_group(Some(incoming.clone()), None) {
+                tracing::warn!(%error, "could not persist sharing group");
+                self.disconnect(serial);
+                return;
+            }
+            self.broadcast_group(&incoming, Some(serial));
+        }
+        if let Some(peer) = self.peers.get_mut(&serial) {
+            peer.authorized = layout::member(&incoming, &key).is_some();
+            peer.approved_group = None;
+        }
+        if echo {
+            self.send(serial, link::packet(0, Action::Group(incoming.clone())));
+        }
+        self.retire_peers(&incoming);
+    }
+
+    fn commit_group(&mut self, group: Option<KvmGroup>, retired: Option<&KvmGroup>) -> Result<()> {
+        let mut prefs = self.prefs.clone();
+        if let Some(retired) = retired {
+            if prefs.retired.len() == 256 {
+                prefs.retired.remove(0);
+            }
+            prefs.retired.push(retired.id.clone());
+            prefs.consents.retain(|consent| consent.group != retired.id);
+            if prefs.withdrawals.len() == 8 {
+                prefs.withdrawals.remove(0);
+            }
+            let mut encoded = BytesMut::new();
+            kd_proto::framing::encode_message(retired, &mut encoded).map_err(|_| Error::Invalid)?;
+            prefs.withdrawals.push(encoded.to_vec());
+        }
+        let mut encoded = BytesMut::new();
+        if let Some(group) = &group {
+            if !roster_verified(group) {
+                return Err(Error::Invalid);
+            }
+            kd_proto::framing::encode_message(group, &mut encoded).map_err(|_| Error::Invalid)?;
+            prefs.consents.retain(|consent| consent.group != group.id);
+        }
+        prefs.group = encoded.to_vec();
+        self.put_preferences(prefs)?;
+        if let Some(member) = group
+            .as_ref()
+            .and_then(|group| layout::member(group, &self.key))
+        {
+            self.local = member.clone();
+        }
+        self.group = group;
+        Ok(())
+    }
+
+    fn edit_group(&mut self, mut group: KvmGroup) -> Result<()> {
+        group.revision = group.revision.checked_add(1).ok_or(Error::Invalid)?;
+        group.editor_key = self.key.to_vec();
+        self.end_transfer(None);
+        self.commit_group(Some(group.clone()), None)?;
+        self.broadcast_group(&group, None);
+        self.retire_peers(&group);
+        Ok(())
+    }
+
+    fn broadcast_group(&self, group: &KvmGroup, skip: Option<u64>) {
+        for (&serial, peer) in &self.peers {
+            if Some(serial) != skip
+                && (peer.authorized || layout::member(group, &peer.remote.key).is_some())
+            {
+                self.send(serial, link::packet(0, Action::Group(group.clone())));
+            }
+        }
+    }
+
+    fn retire_peers(&mut self, group: &KvmGroup) {
+        let removed = self
+            .peers
+            .iter()
+            .filter_map(|(&serial, peer)| {
+                group
+                    .removed_keys
+                    .contains(&peer.remote.key.to_vec())
+                    .then_some(serial)
+            })
+            .collect::<Vec<_>>();
+        for serial in removed {
+            self.disconnect(serial);
+        }
+    }
+
+    pub(super) fn expire_peers(&mut self, now: Instant) {
+        let expired = self
+            .peers
+            .iter()
+            .filter_map(|(&serial, peer)| {
+                (!peer.authorized && now >= peer.deadline).then_some(serial)
+            })
+            .collect::<Vec<_>>();
+        for serial in expired {
+            self.reject(serial);
+        }
+    }
+
+    fn disconnect(&mut self, serial: u64) {
+        if self.switching.link() == Some(serial) {
+            self.end_transfer(None);
+        }
+        if let Some(peer) = self.peers.remove(&serial)
+            && let Some(invite) = peer.request
+        {
+            let _ = invite.reply.send(Err(Error::Rejected));
+        }
+    }
+
+    pub(super) fn remove(&mut self, key: Key) -> Result<()> {
+        let Some(mut group) = self.group.clone() else {
+            return Ok(());
+        };
+        if layout::member(&group, &key).is_none() {
+            return Err(Error::Invalid);
+        }
+        group.members.retain(|member| member.public_key != key);
+        group.removed_keys.push(key.to_vec());
+        if key == self.key {
+            self.end_transfer(None);
+            group.revision = group.revision.checked_add(1).ok_or(Error::Invalid)?;
+            group.editor_key = key.to_vec();
+            self.commit_group(None, Some(&group))?;
+            self.broadcast_group(&group, None);
+            self.peers.clear();
+            Ok(())
+        } else {
+            self.edit_group(group)
+        }
+    }
+
+    pub(super) fn set_layout(&mut self, edits: Vec<ScreenEdit>) -> Result<()> {
+        let mut group = self.group.clone().ok_or(Error::Invalid)?;
+        let total = group
+            .members
+            .iter()
+            .map(|member| member.screens.len())
+            .sum::<usize>();
+        if edits.len() != total {
+            return Err(Error::Invalid);
+        }
+        let mut seen = BTreeSet::new();
+        for edit in edits {
+            let id = layout::screen_id(&edit.display_id).ok_or(Error::Invalid)?;
+            if !seen.insert((edit.device_id.clone(), id)) {
+                return Err(Error::Invalid);
+            }
+            let screen = group
+                .members
+                .iter_mut()
+                .find(|member| member.device_id == edit.device_id)
+                .and_then(|member| {
+                    member
+                        .screens
+                        .iter_mut()
+                        .find(|screen| screen.display_id == id)
+                })
+                .ok_or(Error::Invalid)?;
+            if screen.width != edit.width || screen.height != edit.height {
+                return Err(Error::Invalid);
+            }
+            screen.x = edit.x;
+            screen.y = edit.y;
+            if !layout::valid_screen(screen) {
+                return Err(Error::Invalid);
+            }
+        }
+        self.edit_group(group)
+    }
+}

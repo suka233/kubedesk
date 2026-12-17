@@ -21,6 +21,7 @@ import 'native_collaboration.dart';
 import 'native_elevation.dart';
 import 'native_group_chat.dart';
 import 'native_host_security.dart';
+import 'native_kvm.dart';
 import 'native_maintenance.dart';
 import 'native_qr.dart';
 import 'native_session.dart';
@@ -189,6 +190,18 @@ class NativeKubeDeskClient
   String? _dataDir;
   final _status = StreamController<ServerStatus>.broadcast();
   final _requests = StreamController<IncomingRequest>.broadcast();
+  late final _kvm = NativeKvm(
+    (payload) async {
+      await nativeCall(
+        () => rust.clientAssistance(payload: jsonEncode({'kind': 'kvm', 'text': payload})),
+      );
+    },
+    _requests.add,
+  );
+
+  @override
+  KvmApi get kvm => _kvm;
+
   final _incomingApprovals = <int, _NativeIncoming>{};
   late final NativeCast _cast = NativeCast(() => _sharing);
   @override
@@ -710,6 +723,10 @@ class NativeKubeDeskClient
 
   void _event(rust.NativeEvent event) {
     switch (event.kind) {
+      case 'kvm':
+        _kvm.receive(event.text);
+      case 'kvm_reset':
+        _kvm.reset();
       case 'control_switch':
         unawaited(_receiveControlSwitch(event));
       case 'host_elevation':
@@ -1821,6 +1838,7 @@ class NativeKubeDeskClient
     await _events?.cancel();
     await _cast.dispose();
     _closeIncomingApprovals();
+    await _kvm.dispose();
     await _voice.dispose();
     await _camera.dispose();
     await _security.dispose();

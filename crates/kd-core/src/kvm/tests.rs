@@ -1,0 +1,745 @@
+use std::collections::VecDeque;
+
+use kd_input::{DisplayGeometry, HidUsage};
+use wire::session_message::Payload;
+
+use super::*;
+
+#[derive(Default)]
+struct Inputs {
+    point: Option<capture::Point>,
+    modifiers: u8,
+    slot: Option<u8>,
+    captured: bool,
+    stops: usize,
+    releases: usize,
+    locked: bool,
+    secure: bool,
+    #[cfg(feature = "clipboard")]
+    clipboard: bool,
+    events: VecDeque<capture::Event>,
+    injected: Vec<Payload>,
+    positions: Vec<layout::Located>,
+}
+
+struct Fake {
+    inputs: Arc<Mutex<Inputs>>,
+    displays: [DisplayGeometry; 1],
+}
+
+impl Desktop for Fake {
+    fn advertise_lan(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "clipboard")]
+    fn clipboard_enabled(&self) -> bool {
+        self.inputs.lock().unwrap().clipboard
+    }
+
+    fn status(&self) -> capture::Status {
+        let inputs = self.inputs.lock().unwrap();
+        capture::Status {
+            supported: true,
+            permission: capture::Permission::Granted,
+            secure_input: inputs.secure,
+            locked: inputs.locked,
+        }
+    }
+
+    fn cursor(&self) -> Option<capture::Cursor> {
+        let inputs = self.inputs.lock().unwrap();
+        Some(capture::Cursor {
+            point: inputs.point?,
+            modifiers: inputs.modifiers,
+            switch_slot: inputs.slot,
+            dragging: false,
+        })
+    }
+
+    fn refresh_displays(&mut self) {}
+    fn displays(&self) -> &[DisplayGeometry] {
+        &self.displays
+    }
+
+    fn start(&mut self, _: capture::Hotkey) -> Result<()> {
+        self.inputs.lock().unwrap().captured = true;
+        Ok(())
+    }
+
+    fn stop(&mut self, point: Option<capture::Point>) {
+        let mut inputs = self.inputs.lock().unwrap();
+        if inputs.captured {
+            inputs.captured = false;
+            inputs.stops += 1;
+            if let Some(point) = point {
+                inputs.point = Some(point);
+            }
+        }
+    }
+
+    fn event(&self) -> Option<capture::Event> {
+        self.inputs.lock().unwrap().events.pop_front()
+    }
+
+    fn place(&mut self, _: &wire::KvmScreen, pointer: layout::Located) -> Result<()> {
+        self.inputs.lock().unwrap().positions.push(pointer);
+        Ok(())
+    }
+
+    fn inject(&mut self, payload: Payload) -> Result<()> {
+        self.inputs.lock().unwrap().injected.push(payload);
+        Ok(())
+    }
+
+    fn release(&mut self) -> Result<()> {
+        self.inputs.lock().unwrap().releases += 1;
+        Ok(())
+    }
+}
+
+struct Device {
+    _dir: tempfile::TempDir,
+    node: Arc<Node>,
+    service: Service,
+    input: Arc<Mutex<Inputs>>,
+}
+
+impl Device {
+    async fn new(name: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::new(crate::NodeConfig {
+            data_dir: Some(dir.path().into()),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            server: Some(String::new()),
+            device_name: Some(name.into()),
+            ..Default::default()
+        })
+        .unwrap();
+        Self::with_node(dir, node).await
+    }
+
+    async fn with_node(dir: tempfile::TempDir, node: Arc<Node>) -> Self {
+        let input = Arc::new(Mutex::new(Inputs {
+            point: Some(capture::Point { x: 50.0, y: 40.0 }),
+            ..Default::default()
+        }));
+        let fake = Fake {
+            inputs: input.clone(),
+            displays: [DisplayGeometry {
+                id: 1,
+                origin_x: 0.0,
+                origin_y: 0.0,
+                pixel_width: 100,
+                pixel_height: 100,
+                scale_factor: 1.0,
+            }],
+        };
+        let service = Service::start(&node, move || Box::new(fake)).unwrap();
+        let device = Self {
+            _dir: dir,
+            node,
+            service,
+            input,
+        };
+        device
+            .call(json!({"kind": "setEnabled", "on": true}))
+            .await
+            .unwrap();
+        device
+    }
+
+    async fn call(&self, json: Value) -> Result<()> {
+        self.service.call(&json.to_string()).await
+    }
+
+    async fn see(&self, peer: &Device) {
+        let hint = LanDevice {
+            id: peer.node.session_id(),
+            name: peer.node.name(),
+            fingerprint: peer.node.fingerprint(),
+            addresses: vec![peer.node.local_addr().unwrap()],
+        };
+        self.service
+            .commands
+            .send(Command::Network(Box::new(Network::Discovered(vec![hint]))))
+            .await
+            .unwrap();
+        self.wait(|snapshot| {
+            snapshot["candidates"].as_array().is_some_and(|hints| {
+                hints
+                    .iter()
+                    .any(|hint| hint["deviceId"] == peer.node.session_id())
+            })
+        })
+        .await;
+    }
+
+    async fn wait(&self, condition: impl Fn(&Value) -> bool) -> Value {
+        let mut state = self.service.subscribe();
+        let diagnostic = state.clone();
+        let result = tokio::time::timeout(
+            Duration::from_secs(6),
+            state.wait_for(|text| {
+                serde_json::from_str(text).is_ok_and(|snapshot| condition(&snapshot))
+            }),
+        )
+        .await;
+        match result {
+            Ok(Ok(snapshot)) => serde_json::from_str(&snapshot).unwrap(),
+            Ok(Err(error)) => panic!("{} sharing worker stopped: {error}", self.node.name()),
+            Err(error) => panic!(
+                "{} state deadline: {error}, last state {}",
+                self.node.name(),
+                diagnostic.borrow().as_str()
+            ),
+        }
+    }
+
+    async fn role(&self, role: &str) {
+        self.wait(|state| state["role"] == role).await;
+    }
+
+    async fn paired(a: &Device, b: &Device) {
+        a.see(b).await;
+        let join = a.call(json!({"kind": "invite", "deviceId": b.node.session_id()}));
+        let accept = async {
+            let state = b
+                .wait(|state| !state["invites"].as_array().unwrap().is_empty())
+                .await;
+            let id = state["invites"][0]["id"].as_u64().unwrap();
+            b.call(json!({"kind": "answer", "id": id, "accept": true}))
+                .await
+                .unwrap();
+        };
+        let (joined, ()) = tokio::join!(join, accept);
+        joined.unwrap();
+        for (local, remote) in [(a, b), (b, a)] {
+            local
+                .wait(|state| {
+                    state["members"].as_array().unwrap().iter().any(|member| {
+                        member["deviceId"] == remote.node.session_id() && member["direct"] == true
+                    })
+                })
+                .await;
+        }
+    }
+
+    async fn switch(&self, peer: &Device) {
+        self.call(json!({"kind": "switchTo", "deviceId": peer.node.session_id()}))
+            .await
+            .unwrap();
+        self.role("sending").await;
+        peer.role("receiving").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_loopback_edge_motion_key_return_and_disconnect() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    Device::paired(&a, &b).await;
+    a.call(json!({"kind":"setRequireModifier","on":true}))
+        .await
+        .unwrap();
+    a.input.lock().unwrap().point = Some(capture::Point { x: 99.0, y: 40.0 });
+    tokio::time::sleep(Duration::from_millis(240)).await;
+    assert!(!a.input.lock().unwrap().captured, "Shift is required");
+
+    a.input.lock().unwrap().modifiers = 2;
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    assert!(
+        !a.input.lock().unwrap().captured,
+        "crossing waits out the dwell interval"
+    );
+    a.role("sending").await;
+    b.role("receiving").await;
+    {
+        let mut input = a.input.lock().unwrap();
+        input
+            .events
+            .push_back(capture::Event::Motion { dx: 20, dy: 5 });
+        input.events.push_back(capture::Event::Key {
+            usage: HidUsage::keyboard(4),
+            down: true,
+            modifiers: 2,
+            scan_code: 30,
+            virtual_key: 65,
+            character: Some('A'),
+        });
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if b.input.lock().unwrap().injected.iter().any(|event| {
+                matches!(event, Payload::KeyEvent(key) if key.usage_code == 0x0007_0004 && key.state() == wire::KeyState::Down)
+            }) { break }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(
+        b.input
+            .lock()
+            .unwrap()
+            .positions
+            .iter()
+            .any(|p| p.point.x == 123.0 && p.point.y == 45.0)
+    );
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    a.input
+        .lock()
+        .unwrap()
+        .events
+        .push_back(capture::Event::Motion { dx: -50, dy: 0 });
+    a.role("idle").await;
+    b.role("idle").await;
+    assert_eq!(
+        a.input.lock().unwrap().point,
+        Some(capture::Point { x: 95.0, y: 45.0 })
+    );
+    assert!(b.input.lock().unwrap().releases >= 2);
+
+    a.switch(&b).await;
+    a.service.commands.send(Command::CutLinks).await.unwrap();
+    tokio::time::timeout(Duration::from_millis(1600), async {
+        b.role("idle").await;
+        a.role("idle").await;
+    })
+    .await
+    .expect("transport loss releases before the heartbeat deadline");
+    assert!(!a.input.lock().unwrap().captured);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_loopback_heartbeat_loss_explicit_release_and_safety_events() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    Device::paired(&a, &b).await;
+
+    a.switch(&b).await;
+    a.call(json!({"kind":"switchTo","deviceId":null}))
+        .await
+        .unwrap();
+    a.role("idle").await;
+    b.role("idle").await;
+
+    for reason in [
+        capture::Release::Hotkey,
+        capture::Release::Desktop,
+        capture::Release::CaptureLost,
+    ] {
+        a.switch(&b).await;
+        a.input
+            .lock()
+            .unwrap()
+            .events
+            .push_back(capture::Event::Released(reason));
+        a.role("idle").await;
+        b.role("idle").await;
+        assert!(!a.input.lock().unwrap().captured);
+    }
+
+    a.switch(&b).await;
+    b.input.lock().unwrap().locked = true;
+    a.role("idle").await;
+    b.role("idle").await;
+    b.input.lock().unwrap().locked = false;
+    tokio::time::sleep(SAFETY_INTERVAL).await;
+
+    a.switch(&b).await;
+    a.input.lock().unwrap().secure = true;
+    a.role("idle").await;
+    b.role("idle").await;
+    a.input.lock().unwrap().secure = false;
+
+    a.switch(&b).await;
+    a.service
+        .commands
+        .send(Command::SilenceHeartbeats)
+        .await
+        .unwrap();
+    b.service
+        .commands
+        .send(Command::SilenceHeartbeats)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(a.input.lock().unwrap().captured);
+    tokio::time::timeout(Duration::from_millis(2000), async {
+        a.role("idle").await;
+        b.role("idle").await;
+    })
+    .await
+    .expect("expiry releases both desktops");
+    assert!(!a.input.lock().unwrap().captured);
+}
+
+const SAFETY_INTERVAL: Duration = Duration::from_millis(100);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_loopback_decline_layout_sync_and_exit() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    a.see(&b).await;
+    let invite = a.call(json!({"kind": "invite", "deviceId": b.node.session_id()}));
+    let decline = async {
+        let pending = b
+            .wait(|state| !state["invites"].as_array().unwrap().is_empty())
+            .await;
+        let id = pending["invites"][0]["id"].as_u64().unwrap();
+        b.call(json!({"kind":"answer","id":id,"accept":false}))
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(invite, decline);
+    assert!(matches!(result, Err(Error::Rejected)));
+    assert_eq!(
+        a.wait(|_| true).await["members"].as_array().unwrap().len(),
+        1
+    );
+
+    Device::paired(&a, &b).await;
+    b.call(json!({"kind": "setLayout", "screens": [
+        {"deviceId": a.node.session_id(), "displayId": "1", "width": 100, "height": 100, "x": 0.0, "y": 0.0},
+        {"deviceId": b.node.session_id(), "displayId": "1", "width": 100, "height": 100, "x": -100.0, "y": 0.0}
+    ]})).await.unwrap();
+    a.wait(|snapshot| {
+        snapshot["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| {
+                member["deviceId"] == b.node.session_id() && member["screens"][0]["x"] == -100.0
+            })
+    })
+    .await;
+    a.switch(&b).await;
+    b.call(json!({"kind": "leaveGroup"})).await.unwrap();
+    a.wait(|snapshot| {
+        snapshot["members"].as_array().unwrap().len() == 1 && snapshot["role"] == "idle"
+    })
+    .await;
+    b.role("idle").await;
+    assert!(!a.input.lock().unwrap().captured);
+    assert!(matches!(
+        a.call(json!({"kind":"switchTo","deviceId": b.node.session_id()}))
+            .await,
+        Err(Error::Invalid)
+    ));
+}
+
+#[test]
+fn kvm_swap_preserves_key_edges_and_translated_characters() {
+    let key = wire::KeyEvent {
+        usage_code: 0x07_00e4,
+        state: wire::KeyState::Up as i32,
+        modifiers: 0x18,
+        mode: wire::KeyMode::Mapped as i32,
+        character: None,
+    };
+    let swapped = desktop::swap_modifiers(key.clone());
+    assert_eq!(swapped.usage_code, 0x07_00e7);
+    assert_eq!(swapped.modifiers, 0x81);
+    assert_eq!(swapped.state(), wire::KeyState::Up);
+    assert_eq!(desktop::swap_modifiers(swapped), key);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_three_members_verify_a_delegated_admission_and_layout() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    let c = Device::new("Desk C").await;
+    Device::paired(&a, &b).await;
+    Device::paired(&b, &c).await;
+    let a_roster = a
+        .wait(|snapshot| snapshot["members"].as_array().unwrap().len() == 3)
+        .await;
+    assert!(
+        a_roster["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| member["deviceId"] == c.node.session_id())
+    );
+    let saved = std::fs::read(a.node.data_dir().join("input-sharing.json")).unwrap();
+    let saved: Preferences = serde_json::from_slice(&saved).unwrap();
+    let mut roster = group::decode(&saved.group).unwrap();
+    assert_eq!(roster.admissions.len(), 2);
+    roster.admissions[1].join_signature[0] ^= 1;
+    let mut encoded = bytes::BytesMut::new();
+    kd_proto::framing::encode_message(&roster, &mut encoded).unwrap();
+    assert!(
+        group::decode(&encoded).is_none(),
+        "an altered approval cannot admit a member"
+    );
+
+    b.call(json!({"kind":"setLayout","screens": [
+        {"deviceId":a.node.session_id(),"displayId":"1","width":100,"height":100,"x":0.0,"y":0.0},
+        {"deviceId":b.node.session_id(),"displayId":"1","width":100,"height":100,"x":100.0,"y":20.0},
+        {"deviceId":c.node.session_id(),"displayId":"1","width":100,"height":100,"x":200.0,"y":40.0},
+    ]})).await.unwrap();
+    for local in [&a, &c] {
+        local
+            .wait(|state| {
+                state["members"].as_array().unwrap().iter().any(|member| {
+                    member["deviceId"] == c.node.session_id() && member["screens"][0]["y"] == 40.0
+                })
+            })
+            .await;
+    }
+    b.call(json!({"kind":"removeMember","deviceId": c.node.session_id()}))
+        .await
+        .unwrap();
+    a.wait(|state| state["members"].as_array().unwrap().len() == 2)
+        .await;
+    c.wait(|state| state["members"].as_array().unwrap().len() == 1)
+        .await;
+}
+
+#[cfg(all(feature = "clipboard", feature = "files"))]
+mod clipboard_tests {
+    use super::*;
+    use kd_clipboard::{
+        Clipboard, ClipboardContent, ClipboardEvents, ClipboardSnapshot, FileContentProvider,
+        FileDescriptor,
+    };
+    use std::io::{self, Read};
+
+    struct Bytes;
+
+    impl FileContentProvider for Bytes {
+        fn open(&self, index: usize) -> io::Result<Box<dyn Read + Send>> {
+            assert_eq!(index, 0);
+            Ok(Box::new(io::Cursor::new(b"clipboard file".to_vec())))
+        }
+    }
+
+    type Deferred = (Vec<FileDescriptor>, Arc<dyn FileContentProvider>);
+
+    #[derive(Default)]
+    struct ClipboardDouble {
+        copied: Mutex<Option<ClipboardContent>>,
+        pasted: Mutex<Option<ClipboardContent>>,
+        deferred: Mutex<Option<Deferred>>,
+    }
+
+    impl Clipboard for ClipboardDouble {
+        fn read(&self) -> kd_clipboard::Result<ClipboardSnapshot> {
+            Ok(ClipboardSnapshot {
+                sequence: 1,
+                contents: self.copied.lock().unwrap().clone().into_iter().collect(),
+                file_provider: Some(Arc::new(Bytes)),
+            })
+        }
+        fn write_text(&self, text: &str) -> kd_clipboard::Result<()> {
+            *self.pasted.lock().unwrap() = Some(ClipboardContent::Text(text.into()));
+            Ok(())
+        }
+        fn write_html(&self, html: &str, alt_text: &str) -> kd_clipboard::Result<()> {
+            *self.pasted.lock().unwrap() = Some(ClipboardContent::Html {
+                html: html.into(),
+                alt_text: alt_text.into(),
+            });
+            Ok(())
+        }
+        fn write_image(&self, bytes: &[u8]) -> kd_clipboard::Result<()> {
+            *self.pasted.lock().unwrap() = Some(ClipboardContent::Image(bytes.to_vec()));
+            Ok(())
+        }
+        fn write_files_deferred(
+            &self,
+            entries: Vec<FileDescriptor>,
+            source: Arc<dyn FileContentProvider>,
+        ) -> kd_clipboard::Result<()> {
+            *self.deferred.lock().unwrap() = Some((entries, source));
+            Ok(())
+        }
+        fn watch(&self) -> kd_clipboard::Result<ClipboardEvents> {
+            Err(kd_clipboard::Error::Unsupported)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kvm_clipboard_is_one_snapshot_and_deferred_files_remain_pastable() {
+        let a = Device::new("Desk A").await;
+        let b = Device::new("Desk B").await;
+        let source = Arc::new(ClipboardDouble::default());
+        let target = Arc::new(ClipboardDouble::default());
+        for (desk, board) in [(&a, source.clone()), (&b, target.clone())] {
+            desk.service
+                .commands
+                .send(Command::TestClipboard(board))
+                .await
+                .unwrap();
+            desk.input.lock().unwrap().clipboard = true;
+        }
+        Device::paired(&a, &b).await;
+
+        *source.copied.lock().unwrap() = Some(ClipboardContent::Text("first copy".into()));
+        a.switch(&b).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while target.pasted.lock().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        *source.copied.lock().unwrap() = Some(ClipboardContent::Text("second copy".into()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            *target.pasted.lock().unwrap(),
+            Some(ClipboardContent::Text("first copy".into()))
+        );
+        a.call(json!({"kind":"switchTo","deviceId":null}))
+            .await
+            .unwrap();
+        b.role("idle").await;
+
+        *source.copied.lock().unwrap() = Some(ClipboardContent::Files(vec![FileDescriptor {
+            path: "example.txt".into(),
+            size: 14,
+            modified_unix_ms: None,
+            is_directory: false,
+        }]));
+        a.switch(&b).await;
+        let (entries, provider) = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(result) = target.deferred.lock().unwrap().take() {
+                    break result;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(entries[0].path, "example.txt");
+        a.call(json!({"kind":"switchTo","deviceId":null}))
+            .await
+            .unwrap();
+        b.role("idle").await;
+        let copy = provider.clone();
+        let data = tokio::task::spawn_blocking(move || {
+            let mut output = Vec::new();
+            copy.open(0).unwrap().read_to_end(&mut output).unwrap();
+            output
+        })
+        .await
+        .unwrap();
+        assert_eq!(data, b"clipboard file");
+
+        b.call(json!({"kind":"leaveGroup"})).await.unwrap();
+        assert!(provider.open(0).is_err());
+    }
+}
+
+#[tokio::test]
+async fn kvm_registered_pairing_uses_the_direct_path_and_owned_device_consent() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let server = kd_server::start(kd_server::Config {
+                data_dir: directory.path().join("server"),
+                http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+                public_url: "http://127.0.0.1:0".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let open = |name: &str| {
+                let dir = tempfile::tempdir().unwrap();
+                let node = Node::new(crate::NodeConfig {
+                    data_dir: Some(dir.path().into()),
+                    device_name: Some(name.into()),
+                    server: Some(format!("http://{}", server.http_addr)),
+                    server_key: Some(server.public_key().to_bytes()),
+                    ..Default::default()
+                })
+                .unwrap();
+                (dir, node)
+            };
+            let (a_dir, a_node) = open("Desk A");
+            let (b_dir, b_node) = open("Desk B");
+            let mut a_host = a_node
+                .host(crate::HostConfig {
+                    id: Some("desk-a".into()),
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let mut b_host = b_node
+                .host(crate::HostConfig {
+                    id: Some("desk-b".into()),
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let a = Device::with_node(a_dir, a_node).await;
+            let b = Device::with_node(b_dir, b_node).await;
+            *b.node.kvm.service.lock().unwrap() = Some(b.service.clone());
+            a.service
+                .set_account_devices(vec![AccountCandidate {
+                    id: b.node.session_id(),
+                    name: b.node.name(),
+                    platform: "macos".into(),
+                    online: true,
+                }])
+                .await;
+            b.service
+                .set_account_devices(vec![AccountCandidate {
+                    id: a.node.session_id(),
+                    name: a.node.name(),
+                    platform: "macos".into(),
+                    online: true,
+                }])
+                .await;
+            a.call(json!({"kind":"invite","deviceId": b.node.session_id()}))
+                .await
+                .unwrap();
+            a.wait(|state| {
+                state["members"].as_array().unwrap().iter().any(|member| {
+                    member["deviceId"] == b.node.session_id() && member["direct"] == true
+                })
+            })
+            .await;
+            a.switch(&b).await;
+            assert!(
+                b.wait(|_| true).await["invites"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            a.call(json!({"kind":"switchTo","deviceId":null}))
+                .await
+                .unwrap();
+            b.role("idle").await;
+            a_host.stop().await.unwrap();
+            b_host.stop().await.unwrap();
+            server.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+#[test]
+fn kvm_refuses_relays_and_public_direct_addresses() {
+    use crate::{DirectRoute, SessionPath};
+    for route in [
+        SessionPath::RelayQuic,
+        SessionPath::RelayWs,
+        SessionPath::Direct(DirectRoute::Internet),
+    ] {
+        assert!(!crate::race::kvm_direct(
+            route,
+            Some("192.0.2.1".parse().unwrap())
+        ));
+    }
+    assert!(crate::race::kvm_direct(
+        SessionPath::Direct(DirectRoute::Lan),
+        None
+    ));
+    assert!(crate::race::kvm_direct(
+        SessionPath::Direct(DirectRoute::Overlay),
+        None
+    ));
+}
