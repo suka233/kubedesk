@@ -16,6 +16,7 @@ terminal = ["kd-session/terminal"]
 tunnel = ["kd-session/tunnel"]
 codec-platform = ["kd-session/codec-platform"]
 codec-av1 = ["kd-session/codec-av1"]
+broadcast = []
 
 audio = ["kd-session/audio", "kd-assist/audio"]
 assist = ["kd-session/assist", "kd-assist/assist"]

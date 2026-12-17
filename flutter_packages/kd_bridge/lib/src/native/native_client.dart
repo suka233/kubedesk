@@ -190,7 +190,7 @@ class NativeKubeDeskClient
   final _status = StreamController<ServerStatus>.broadcast();
   final _requests = StreamController<IncomingRequest>.broadcast();
   final _incomingApprovals = <int, _NativeIncoming>{};
-  late final NativeCast _cast = NativeCast(() => _sharing);
+  late final NativeCast _cast = NativeCast(() => _sharing, () => proxyUrl(_store.settings.proxy));
   @override
   CastApi get cast => _cast;
 

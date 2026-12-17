@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../account/account_support.dart';
+import '../cast/ios_broadcast.dart';
 import '../connect/connect_flow.dart';
 import 'admin_block.dart';
 import 'camera_scanner_backend.dart';
@@ -144,7 +146,14 @@ class _ScanPageState extends State<ScanPage>
         if (source == null) throw const KdError(KdErrorCode.castUnsupported);
         await _backend.stop();
         try {
-          await cast.startCastFromQr(text, CastOptions(source: source)).result;
+          final sending = await cast.startCastFromQr(text, CastOptions(source: source)).result;
+          if (Platform.isIOS) {
+            if (mounted) {
+              await showIosBroadcast(context, sending);
+            } else {
+              await sending.stop();
+            }
+          }
         } on Object {
           if (mounted) unawaited(_backend.start());
           rethrow;

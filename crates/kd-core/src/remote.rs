@@ -884,6 +884,8 @@ impl Node {
         if let Some(recording) = attempt.recording.borrow_mut().take() {
             viewer.attach_recording(recording)?;
         }
+        #[cfg(not(feature = "recording"))]
+        let _ = attempt;
         let (driver, features) = driver.with_features(kd_session::runtime::FeatureOptions {
             clipboard: config.clipboard,
             app_clipboard: config.app_clipboard,

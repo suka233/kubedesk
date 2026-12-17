@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
@@ -9,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../../shell/routes.dart';
 import '../account/account_header.dart';
 import '../account/my_devices.dart';
+import '../cast/ios_broadcast.dart';
 import '../connect/connect_flow.dart';
 import '../debug/mock_debug_menu.dart';
 import '../onboarding/brand_mark.dart';
@@ -145,6 +147,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   status,
                                   const SizedBox(height: gutter),
                                   connect,
+                                  if (Platform.isIOS) const IosCastButton(),
                                   if (_isAndroid) ...[const SizedBox(height: gutter), device],
                                 ],
                               ),
@@ -164,6 +167,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             status,
                             const SizedBox(height: gutter),
                             connect,
+                            if (Platform.isIOS) const IosCastButton(),
                             const SizedBox(height: KdTokens.s24),
                             myDevices,
                             recent,

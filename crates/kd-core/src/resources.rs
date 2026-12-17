@@ -182,8 +182,12 @@ pub fn sized_pattern_resources(width: u32, height: u32) -> Result<HostResources>
 }
 
 fn pattern_host_resources(capture: kd_testkit::pattern::PatternCapturer) -> HostResources {
+    video_only_resources(Box::new(capture))
+}
+
+pub(crate) fn video_only_resources(capturer: Box<dyn kd_capture::Capturer>) -> HostResources {
     HostResources {
-        capturer: Box::new(capture),
+        capturer,
         cursor: CursorReader::fixed(CursorState::hidden()),
         input: Box::new(NullInput),
         encoders: Box::new(RegistryEncoderFactory),

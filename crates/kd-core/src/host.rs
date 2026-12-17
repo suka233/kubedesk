@@ -3154,7 +3154,10 @@ async fn run_host(
     let camera_limits = camera_available.then(|| watch::channel(camera_policy(&policy.borrow(), &security.borrow())));
     let (driver, features) = driver.with_features(kd_session::runtime::FeatureOptions {
         annotation,
+        #[cfg(any(feature = "audio", feature = "assist", feature = "screen"))]
         availability: callbacks.assistance.availability.clone(),
+        #[cfg(not(any(feature = "audio", feature = "assist", feature = "screen")))]
+        availability: None,
         #[cfg(feature = "agent")]
         agent: Some(agent_tx),
         clipboard: callbacks.clipboard.clone(),

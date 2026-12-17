@@ -26,7 +26,7 @@ const FPS: u32 = if cfg!(target_os = "android") { 15 } else { 30 };
 struct Shared {
     packets: broadcast::Sender<VideoFrame>,
     keyframe: Arc<AtomicBool>,
-    task: AbortHandle,
+    task: Option<AbortHandle>,
     ready: watch::Receiver<bool>,
     #[cfg(feature = "audio")]
     audio: Arc<super::super::features::SharedCastAudio>,
@@ -34,7 +34,9 @@ struct Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -51,7 +53,7 @@ impl CastVideoSource {
     pub fn video(&self) -> Option<CastVideo> {
         self.0
             .upgrade()
-            .filter(|video| !video.task.is_finished())
+            .filter(|video| video.task.as_ref().is_some_and(|task| !task.is_finished()))
             .map(CastVideo)
     }
 
@@ -86,7 +88,7 @@ impl CastVideoSource {
         let video = Arc::new(Shared {
             packets,
             keyframe,
-            task: task.abort_handle(),
+            task: Some(task.abort_handle()),
             ready,
             #[cfg(feature = "audio")]
             audio: Arc::default(),
@@ -200,7 +202,54 @@ async fn produce(
     Ok(())
 }
 
+/// Input for a cast whose capture and encoder run outside the session.
+pub struct CastVideoInput {
+    packets: broadcast::Sender<VideoFrame>,
+    keyframe: Arc<AtomicBool>,
+    ready: watch::Sender<bool>,
+}
+
+impl CastVideoInput {
+    /// Consumes a keyframe request from the network writer or a new viewer.
+    pub fn take_keyframe_request(&self) -> bool {
+        self.keyframe.swap(false, Ordering::Relaxed)
+    }
+
+    /// Replaces the pending access unit without waiting on network I/O.
+    pub fn send(&self, frame: VideoFrame) {
+        if frame.keyframe {
+            self.ready.send_if_modified(|ready| {
+                let changed = !*ready;
+                *ready = true;
+                changed
+            });
+        }
+        let _ = self.packets.send(frame);
+    }
+}
+
 impl CastVideo {
+    /// Creates a single-slot encoded feed for an application-owned capture.
+    pub fn encoded() -> (Self, CastVideoInput) {
+        let (packets, _) = broadcast::channel(1);
+        let keyframe = Arc::new(AtomicBool::new(true));
+        let (started, ready) = watch::channel(false);
+        let input = CastVideoInput {
+            packets: packets.clone(),
+            keyframe: keyframe.clone(),
+            ready: started,
+        };
+        let video = Self(Arc::new(Shared {
+            packets,
+            keyframe,
+            task: None,
+            ready,
+            #[cfg(feature = "audio")]
+            audio: Arc::default(),
+        }));
+        (video, input)
+    }
+
     /// Waits for an encoded keyframe or fails when the producer cannot start.
     pub async fn wait_ready(&self) -> Result<()> {
         let mut ready = self.0.ready.clone();
@@ -248,7 +297,15 @@ impl CastVideo {
                 Err(broadcast::error::RecvError::Closed) => return Err(Error::Closed),
             };
             let keyframe = packet.keyframe;
-            match sender.try_send(message(Payload::VideoFrame(packet))) {
+            let message = message(Payload::VideoFrame(packet));
+            let sent = if self.0.task.is_none() {
+                // Leave the latest-frame slot available while one access unit
+                // is in flight. Lag recovery requests an independent frame.
+                sender.send_wait(message).await
+            } else {
+                sender.try_send(message)
+            };
+            match sent {
                 Ok(()) => need_keyframe = false,
                 Err(Error::QueueFull) => {
                     if !need_keyframe || keyframe {

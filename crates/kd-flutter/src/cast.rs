@@ -1,5 +1,7 @@
 use super::*;
-use kd_core::cast::{self as core, Incoming, Invite, Options, Route, Sender, Source, Status};
+use kd_core::cast::{self as core, Incoming, Invite, Route, Source, Status};
+#[cfg(not(target_os = "ios"))]
+use kd_core::cast::{Options, Sender};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -27,13 +29,18 @@ pub(crate) struct Screen {
 
 #[derive(Deserialize)]
 pub(crate) struct Start {
+    #[cfg(not(target_os = "ios"))]
     id: String,
     target: Option<Target>,
     qr: Option<String>,
     source: Source,
+    #[cfg(not(target_os = "ios"))]
     with_audio: bool,
+    #[cfg(not(target_os = "ios"))]
     allow_control: bool,
     code: Option<String>,
+    #[cfg(target_os = "ios")]
+    proxy: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -55,6 +62,7 @@ type Outgoing = Rc<RefCell<HashMap<String, watch::Sender<bool>>>>;
 #[derive(Default)]
 pub(super) struct Casting {
     desk: Option<KubeDesk>,
+    #[cfg(not(target_os = "ios"))]
     sender: Option<Sender>,
     incoming: Option<mpsc::UnboundedReceiver<Incoming>>,
     changes: Option<watch::Receiver<()>>,
@@ -83,7 +91,10 @@ impl Casting {
         self.incoming = Some(node.cast_incoming());
         self.changes = Some(node.cast_changes());
         self.desk = Some(desk.clone());
-        self.sender = None;
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.sender = None;
+        }
     }
 
     pub(super) fn active_sends(&self) -> bool {
@@ -105,7 +116,10 @@ impl Casting {
                 let _ = desk.core_node().set_controller_only(true).await;
             }
         }
-        self.sender = None;
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.sender = None;
+        }
         self.changes = None;
         self.incoming = None;
         self.trust_at = None;
@@ -250,6 +264,12 @@ impl Root {
                 .set_cast_trusted_direct(enabled)
                 .map(|_| receiver_json(Some(&desk)).to_string())
                 .map_err(|cause| error(core::status(&cause))),
+            #[cfg(target_os = "ios")]
+            Request::Sources => Ok(json!([{
+                "kind": "display", "id": "screen", "name": "Screen", "width": 0, "height": 0
+            }])
+            .to_string()),
+            #[cfg(not(target_os = "ios"))]
             Request::Sources => {
                 #[cfg(target_os = "android")]
                 if !kd_sdk::unstable_internal::internal::kd_capture::android::is_authorized() {
@@ -272,6 +292,21 @@ impl Root {
                 });
                 return;
             }
+            #[cfg(target_os = "ios")]
+            Request::Start(mut request) => parse_destination(&mut request)
+                .and_then(|(route, code, generation)| {
+                    core::broadcast::prepare(
+                        node,
+                        route,
+                        request.source,
+                        code,
+                        generation,
+                        request.proxy.take().map(zeroize::Zeroizing::new),
+                    )
+                })
+                .map(|configuration| json!({ "broadcast": configuration }).to_string())
+                .map_err(|cause| error(core::status(&cause))),
+            #[cfg(not(target_os = "ios"))]
             Request::Start(request) => {
                 if self.casting.sending.borrow().contains_key(&request.id) {
                     let _ = reply.send(Err(error(Status::Busy)));
@@ -451,20 +486,10 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
     targets.into_values().collect()
 }
 
-async fn start(
-    sender: Sender,
-    mut request: Start,
-    mut stopped: watch::Receiver<bool>,
-    sending: Outgoing,
-    reply: Reply<String>,
-) {
-    let id = request.id;
-    let options = Options {
-        source: request.source,
-        with_audio: request.with_audio,
-        allow_control: request.allow_control,
-    };
-    let parsed = if let Some(qr) = request.qr.take().map(zeroize::Zeroizing::new) {
+type Destination = (Route, Option<zeroize::Zeroizing<String>>, Vec<u8>);
+
+fn parse_destination(request: &mut Start) -> kd_core::Result<Destination> {
+    if let Some(qr) = request.qr.take().map(zeroize::Zeroizing::new) {
         Invite::parse(&qr).map(|invite| {
             let route = if let Some(address) = invite.address {
                 Route::Auto {
@@ -478,7 +503,7 @@ async fn start(
             };
             (route, Some(invite.code), invite.generation)
         })
-    } else if let Some(target) = request.target {
+    } else if let Some(target) = request.target.take() {
         let route = if target.reach == "lan" && target.online == Some(true) {
             Route::Auto {
                 id: target.id,
@@ -502,6 +527,23 @@ async fn start(
         ))
     } else {
         Err(kd_core::Error::Closed)
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn start(
+    sender: Sender,
+    mut request: Start,
+    mut stopped: watch::Receiver<bool>,
+    sending: Outgoing,
+    reply: Reply<String>,
+) {
+    let parsed = parse_destination(&mut request);
+    let id = request.id;
+    let options = Options {
+        source: request.source,
+        with_audio: request.with_audio,
+        allow_control: request.allow_control,
     };
     let result = match parsed {
         Ok((route, code, generation)) => tokio::select! {
@@ -541,6 +583,7 @@ async fn start(
     send_state(&id, "ended", Some(&reason));
 }
 
+#[cfg(not(target_os = "ios"))]
 fn send_state(id: &str, phase: &str, reason: Option<&str>) {
     emit(NativeEvent {
         kind: "cast_sending".into(),
