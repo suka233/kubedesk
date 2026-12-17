@@ -5,6 +5,7 @@ mod driver;
 mod install;
 mod layout;
 mod model;
+mod open_trace;
 
 use std::{
     sync::Mutex,
@@ -185,7 +186,7 @@ impl LocalDisplay {
         let previous = Config::active()?.record();
         let endpoint = driver.add(options.slot.unwrap_or(0), options.mode)?;
         if let Err(error) = attach(endpoint, options, &previous) {
-            // File cleanup also retries removal if this operation fails.
+            // Closing the driver handle also retries removal if this operation fails.
             let _ = driver.remove(endpoint.display);
             drop(driver);
             let _ = Config::active().and_then(|config| config.restore(&previous, endpoint.target));

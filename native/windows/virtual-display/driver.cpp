@@ -2,20 +2,55 @@
 #include <ntstatus.h>
 #define WIN32_NO_STATUS
 #include <windows.h>
-#include <sddl.h>
 #include <wdf.h>
 #include <d3d11.h>
 #include <dxgi1_4.h>
 #include <iddcx.h>
+#include <TraceLoggingProvider.h>
+#include <winmeta.h>
 
 #include "mode.h"
+
+TRACELOGGING_DEFINE_PROVIDER(
+    trace_provider, "KubeDesk.VirtualDisplay",
+    (0x16a871a8, 0x7493, 0x4746, 0xb1, 0x69, 0x8f, 0xf6, 0x61, 0x32, 0xeb, 0x47));
 
 namespace {
 using namespace display;
 
-constexpr GUID interface_id = {0xcb314ef3, 0x3543, 0x4a40,
-                               {0xa6, 0xfc, 0xaf, 0xfa, 0x68, 0x8d, 0x1e, 0x09}};
-constexpr wchar_t control_name[] = L"Control";
+void trace_failure(const char* step, ULONG status, const char* kind) {
+    TraceLoggingWrite(trace_provider, "Failure",
+                      TraceLoggingLevel(WINEVENT_LEVEL_ERROR), TraceLoggingString(step, "Step"),
+                      TraceLoggingHexUInt32(status, "Status"), TraceLoggingString(kind, "StatusKind"));
+}
+
+NTSTATUS trace_nt_failure(const char* step, NTSTATUS status) {
+    if (!NT_SUCCESS(status)) {
+        trace_failure(step, static_cast<ULONG>(status), "NTSTATUS");
+    }
+    return status;
+}
+
+bool trace_hresult_failure(const char* step, HRESULT status) {
+    if (SUCCEEDED(status)) {
+        return false;
+    }
+    trace_failure(step, static_cast<ULONG>(status), "HRESULT");
+    return true;
+}
+
+NTSTATUS trace_initialization(const char* step, NTSTATUS status) {
+    if (!NT_SUCCESS(status)) {
+        return trace_nt_failure(step, status);
+    }
+    TraceLoggingWrite(trace_provider, "InitializationStep",
+                      TraceLoggingLevel(WINEVENT_LEVEL_INFO), TraceLoggingString(step, "Step"),
+                      TraceLoggingHexUInt32(static_cast<ULONG>(status), "Status"));
+    return status;
+}
+
+constexpr GUID interface_id = {0xc70b78b9, 0x89db, 0x4b14,
+                               {0xbd, 0x2c, 0x05, 0xda, 0x42, 0xa3, 0x79, 0x23}};
 constexpr ULONG ioctl(unsigned operation) {
     return CTL_CODE(FILE_DEVICE_UNKNOWN, operation, METHOD_BUFFERED,
                     FILE_READ_ACCESS | FILE_WRITE_ACCESS);
@@ -42,6 +77,7 @@ struct Adapter {
 };
 
 struct Monitor {
+    Mode mode;
     IDDCX_SWAPCHAIN chain;
     HANDLE available;
     HANDLE stop;
@@ -49,8 +85,8 @@ struct Monitor {
     LUID render_adapter;
 };
 
-struct Client {
-    bool allowed;
+struct ControlFile {
+    bool closing;
 };
 
 template <typename T>
@@ -67,7 +103,7 @@ struct ComObject {
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Device, device_context);
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Adapter, adapter_context);
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Monitor, monitor_context);
-WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Client, client_context);
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(ControlFile, control_file_context);
 
 class DeviceLock {
 public:
@@ -107,7 +143,7 @@ NTSTATUS parse_description(const IDARG_IN_PARSEMONITORDESCRIPTION* input,
                            IDARG_OUT_PARSEMONITORDESCRIPTION* output) {
     const auto mode = description_mode(input->MonitorDescription);
     if (!valid(mode)) {
-        return STATUS_INVALID_PARAMETER;
+        return trace_nt_failure("EvtIddCxParseMonitorDescription", STATUS_INVALID_PARAMETER);
     }
     output->MonitorModeBufferOutputCount = 1;
     output->PreferredMonitorModeIdx = 0;
@@ -118,12 +154,29 @@ NTSTATUS parse_description(const IDARG_IN_PARSEMONITORDESCRIPTION* input,
     return STATUS_SUCCESS;
 }
 
+EVT_IDD_CX_MONITOR_GET_DEFAULT_DESCRIPTION_MODES default_description_modes;
+NTSTATUS default_description_modes(IDDCX_MONITOR object,
+                                   const IDARG_IN_GETDEFAULTDESCRIPTIONMODES* input,
+                                   IDARG_OUT_GETDEFAULTDESCRIPTIONMODES* output) {
+    output->DefaultMonitorModeBufferOutputCount = 1;
+    output->PreferredMonitorModeIdx = 0;
+    if (input->DefaultMonitorModeBufferInputCount != 0) {
+        const auto mode = monitor_context(object)->mode;
+        input->pDefaultMonitorModes[0] = {sizeof(IDDCX_MONITOR_MODE),
+                                         IDDCX_MONITOR_MODE_ORIGIN_DRIVER, signal(mode, 0)};
+    }
+    return STATUS_SUCCESS;
+}
+
 EVT_IDD_CX_MONITOR_QUERY_TARGET_MODES query_modes;
-NTSTATUS query_modes(IDDCX_MONITOR, const IDARG_IN_QUERYTARGETMODES* input,
+NTSTATUS query_modes(IDDCX_MONITOR object, const IDARG_IN_QUERYTARGETMODES* input,
                      IDARG_OUT_QUERYTARGETMODES* output) {
-    const auto mode = description_mode(input->MonitorDescription);
+    const auto& description = input->MonitorDescription;
+    const auto mode = description.DataSize == 0 && !description.pData
+                          ? monitor_context(object)->mode
+                          : description_mode(description);
     if (!valid(mode)) {
-        return STATUS_INVALID_PARAMETER;
+        return trace_nt_failure("EvtIddCxMonitorQueryTargetModes", STATUS_INVALID_PARAMETER);
     }
     output->TargetModeBufferOutputCount = 1;
     if (input->TargetModeBufferInputCount) {
@@ -141,35 +194,49 @@ void consume_frames(const Monitor& monitor) {
     ComObject<IDXGIAdapter> adapter;
     ComObject<ID3D11Device> d3d;
     ComObject<IDXGIDevice> dxgi;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory.value))) ||
-        FAILED(factory->EnumAdapterByLuid(monitor.render_adapter, IID_PPV_ARGS(&adapter.value))) ||
-        FAILED(D3D11CreateDevice(adapter.value, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-                                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                                 &d3d.value, nullptr, nullptr)) ||
-        FAILED(d3d->QueryInterface(IID_PPV_ARGS(&dxgi.value)))) {
+    if (trace_hresult_failure("CreateDXGIFactory1", CreateDXGIFactory1(IID_PPV_ARGS(&factory.value))) ||
+        trace_hresult_failure("EnumAdapterByLuid",
+                              factory->EnumAdapterByLuid(monitor.render_adapter,
+                                                         IID_PPV_ARGS(&adapter.value))) ||
+        trace_hresult_failure("D3D11CreateDevice",
+                              D3D11CreateDevice(adapter.value, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                                D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                                D3D11_SDK_VERSION, &d3d.value, nullptr, nullptr)) ||
+        trace_hresult_failure("QueryInterface(IDXGIDevice)",
+                              d3d->QueryInterface(IID_PPV_ARGS(&dxgi.value)))) {
         return;
     }
     IDARG_IN_SWAPCHAINSETDEVICE args = {dxgi.value};
-    if (FAILED(IddCxSwapChainSetDevice(monitor.chain, &args))) {
+    if (trace_hresult_failure("IddCxSwapChainSetDevice",
+                              IddCxSwapChainSetDevice(monitor.chain, &args))) {
         return;
     }
     const HANDLE events[] = {monitor.stop, monitor.available};
-    while (WaitForSingleObject(monitor.stop, 0) == WAIT_TIMEOUT) {
+    DWORD stop_wait;
+    while ((stop_wait = WaitForSingleObject(monitor.stop, 0)) == WAIT_TIMEOUT) {
         IDARG_OUT_RELEASEANDACQUIREBUFFER frame = {};
         const auto status = IddCxSwapChainReleaseAndAcquireBuffer(monitor.chain, &frame);
         if (status == E_PENDING) {
-            if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
+            const auto surface_wait = WaitForMultipleObjects(ARRAYSIZE(events), events, FALSE, INFINITE);
+            if (surface_wait == WAIT_FAILED) {
+                trace_failure("SwapChain/WaitForMultipleObjects", GetLastError(), "Win32");
+            }
+            if (surface_wait != WAIT_OBJECT_0 + 1) {
                 break;
             }
             continue;
         }
-        if (FAILED(status)) {
+        if (trace_hresult_failure("IddCxSwapChainReleaseAndAcquireBuffer", status)) {
             break;
         }
         frame.MetaData.pSurface->Release();
-        if (FAILED(IddCxSwapChainFinishedProcessingFrame(monitor.chain))) {
+        if (trace_hresult_failure("IddCxSwapChainFinishedProcessingFrame",
+                                  IddCxSwapChainFinishedProcessingFrame(monitor.chain))) {
             break;
         }
+    }
+    if (stop_wait == WAIT_FAILED) {
+        trace_failure("SwapChain/WaitForSingleObject", GetLastError(), "Win32");
     }
 }
 
@@ -182,8 +249,12 @@ DWORD WINAPI run_consumer(void* context) {
 
 void stop_consumer(Monitor& monitor) {
     if (monitor.thread) {
-        SetEvent(monitor.stop);
-        WaitForSingleObject(monitor.thread, INFINITE);
+        if (!SetEvent(monitor.stop)) {
+            trace_failure("StopSwapChain/SetEvent", GetLastError(), "Win32");
+        }
+        if (WaitForSingleObject(monitor.thread, INFINITE) == WAIT_FAILED) {
+            trace_failure("StopSwapChain/WaitForSingleObject", GetLastError(), "Win32");
+        }
         CloseHandle(monitor.thread);
         CloseHandle(monitor.stop);
         monitor.thread = nullptr;
@@ -199,10 +270,12 @@ NTSTATUS assign_swapchain(IDDCX_MONITOR object, const IDARG_IN_SETSWAPCHAIN* arg
     monitor.render_adapter = args->RenderAdapterLuid;
     monitor.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!monitor.stop) {
+        trace_failure("EvtIddCxMonitorAssignSwapChain/CreateEventW", GetLastError(), "Win32");
         return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
     }
     monitor.thread = CreateThread(nullptr, 0, run_consumer, &monitor, 0, nullptr);
     if (!monitor.thread) {
+        trace_failure("EvtIddCxMonitorAssignSwapChain/CreateThread", GetLastError(), "Win32");
         CloseHandle(monitor.stop);
         return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
     }
@@ -237,11 +310,13 @@ NTSTATUS arrive(Device& device, Slot& slot, WDFFILEOBJECT owner, Record record) 
     IDARG_OUT_MONITORCREATE created = {};
     auto status = IddCxMonitorCreate(device.adapter, &input, &created);
     if (!NT_SUCCESS(status)) {
-        return status;
+        return trace_nt_failure("IddCxMonitorCreate", status);
     }
+    monitor_context(created.MonitorObject)->mode = record.mode;
     IDARG_OUT_MONITORARRIVAL arrived = {};
     status = IddCxMonitorArrival(created.MonitorObject, &arrived);
     if (!NT_SUCCESS(status)) {
+        trace_nt_failure("IddCxMonitorArrival", status);
         WdfObjectDelete(created.MonitorObject);
         return status;
     }
@@ -255,7 +330,7 @@ NTSTATUS depart(Slot& slot) {
     if (NT_SUCCESS(status)) {
         slot = {};
     }
-    return status;
+    return trace_nt_failure("IddCxMonitorDeparture", status);
 }
 
 template <typename T>
@@ -266,21 +341,30 @@ NTSTATUS output_buffer(WDFREQUEST request, void** buffer) {
 NTSTATUS control(Device& device, WDFREQUEST request, size_t input_size, ULONG code,
                  ULONG_PTR& written) {
     const auto owner = WdfRequestGetFileObject(request);
-    if (!owner || !client_context(owner)->allowed) {
-        return STATUS_ACCESS_DENIED;
-    }
+    const auto file = owner ? control_file_context(owner) : nullptr;
     const DeviceLock lock(&device);
+    // Windows checks the device ACL at open and checks the IOCTL's read/write access bits.
+    const auto access = file && !file->closing ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+    TraceLoggingWrite(trace_provider, "ControlAccessCheck", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                      TraceLoggingHexUInt32(code, "Code"), TraceLoggingBool(file != nullptr, "HasFile"),
+                      TraceLoggingHexUInt32(static_cast<ULONG>(access), "Status"));
+    if (!NT_SUCCESS(access)) {
+        return access;
+    }
     if (!device.adapter ||
         InterlockedCompareExchange(&adapter_context(device.adapter)->ready, 0, 0) == 0) {
         return STATUS_DEVICE_NOT_READY;
     }
-    // Retry a departure that failed during file cleanup. Live handles always retain ownership.
+    // Retry a departure that failed when the file object was deleted.
     for (auto& slot : device.slots) {
         if (slot.monitor && !slot.owner) {
             depart(slot);
         }
     }
-    if (code == list_monitors && input_size == 0) {
+    if (code == list_monitors) {
+        if (input_size != 0) {
+            return STATUS_INVALID_PARAMETER;
+        }
         void* buffer = nullptr;
         const auto status = output_buffer<Inventory>(request, &buffer);
         if (!NT_SUCCESS(status)) {
@@ -293,9 +377,6 @@ NTSTATUS control(Device& device, WDFREQUEST request, size_t input_size, ULONG co
         }
         written = sizeof(list);
         return STATUS_SUCCESS;
-    }
-    if (code != add_monitor && code != remove_monitor && code != resize_monitor) {
-        return STATUS_INVALID_DEVICE_REQUEST;
     }
     if (input_size != sizeof(Packet)) {
         return STATUS_INVALID_PARAMETER;
@@ -363,61 +444,36 @@ NTSTATUS control(Device& device, WDFREQUEST request, size_t input_size, ULONG co
 }
 
 EVT_IDD_CX_DEVICE_IO_CONTROL device_control;
-void device_control(WDFDEVICE object, WDFREQUEST request, size_t, size_t input_size, ULONG code) {
+void device_control(WDFDEVICE object, WDFREQUEST request, size_t output_size, size_t input_size,
+                    ULONG code) {
+    if (code != list_monitors && code != add_monitor && code != remove_monitor &&
+        code != resize_monitor) {
+        WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
+        return;
+    }
+    TraceLoggingWrite(trace_provider, "ControlIoctl", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                      TraceLoggingHexUInt32(code, "Code"), TraceLoggingUInt64(input_size, "InputSize"),
+                      TraceLoggingUInt64(output_size, "OutputSize"));
     ULONG_PTR written = 0;
     const auto status = control(*device_context(object), request, input_size, code, written);
-    WdfRequestCompleteWithInformation(request, status, written);
+    TraceLoggingWrite(trace_provider, "ControlIoctlComplete", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                      TraceLoggingHexUInt32(code, "Code"),
+                      TraceLoggingHexUInt32(static_cast<ULONG>(status), "Status"),
+                      TraceLoggingUInt64(written, "BytesWritten"));
+    WdfRequestCompleteWithInformation(
+        request, trace_nt_failure("EvtIddCxDeviceIoControl", status), written);
 }
 
-EVT_WDF_REQUEST_IMPERSONATE check_client;
-void check_client(WDFREQUEST, void* context) {
-    HANDLE token;
-    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
-        return;
-    }
-    PSECURITY_DESCRIPTOR descriptor;
-    // The graphics stack keeps its normal access. This descriptor gates the control interface.
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr)) {
-        GENERIC_MAPPING mapping = {FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-                                   FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
-        PRIVILEGE_SET privileges = {};
-        DWORD size = sizeof(privileges), granted = 0;
-        BOOL allowed = FALSE;
-        if (AccessCheck(descriptor, token, FILE_READ_DATA | FILE_WRITE_DATA, &mapping,
-                        &privileges, &size, &granted, &allowed)) {
-            static_cast<Client*>(context)->allowed = allowed != FALSE;
-        }
-        LocalFree(descriptor);
-    }
-    CloseHandle(token);
-}
-
-EVT_WDF_DEVICE_FILE_CREATE open_file;
-void open_file(WDFDEVICE, WDFREQUEST request, WDFFILEOBJECT file) {
-    const auto name = file ? WdfFileObjectGetFileName(file) : nullptr;
-    constexpr wchar_t reference[] = L"\\Control";
-    constexpr int length = ARRAYSIZE(reference) - 1;
-    if (!name || name->Length != length * sizeof(wchar_t) ||
-        CompareStringOrdinal(name->Buffer, length, reference, length, TRUE) != CSTR_EQUAL) {
-        WdfRequestComplete(request, STATUS_SUCCESS);
-        return;
-    }
-    const auto client = client_context(file);
-    const auto status = WdfRequestImpersonate(request, SecurityIdentification, check_client, client);
-    WdfRequestComplete(request, NT_SUCCESS(status) && client->allowed ? STATUS_SUCCESS
-                                                                      : STATUS_ACCESS_DENIED);
-}
-
-EVT_WDF_FILE_CLEANUP cleanup_file;
-void cleanup_file(WDFFILEOBJECT file) {
-    if (!client_context(file)->allowed) {
-        return;
-    }
-    auto& device = *device_context(WdfFileObjectGetDevice(file));
+EVT_WDF_OBJECT_CONTEXT_CLEANUP cleanup_file;
+void cleanup_file(WDFOBJECT object) {
+    const auto owner = static_cast<WDFFILEOBJECT>(object);
+    auto& device = *device_context(WdfFileObjectGetDevice(owner));
     const DeviceLock lock(&device);
+    control_file_context(owner)->closing = true;
     for (auto& slot : device.slots) {
-        if (slot.owner == file) {
+        if (slot.owner == owner) {
+            TraceLoggingWrite(trace_provider, "ControlLeaseCleanup", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                              TraceLoggingUInt32(slot.endpoint.packet.display.slot, "Slot"));
             slot.owner = nullptr;
             depart(slot);
         }
@@ -429,6 +485,7 @@ NTSTATUS adapter_ready(IDDCX_ADAPTER adapter, const IDARG_IN_ADAPTER_INIT_FINISH
     if (NT_SUCCESS(args->AdapterInitStatus)) {
         InterlockedExchange(&adapter_context(adapter)->ready, 1);
     }
+    trace_initialization("EvtIddCxAdapterInitFinished", args->AdapterInitStatus);
     return STATUS_SUCCESS;
 }
 
@@ -452,6 +509,7 @@ NTSTATUS start_device(WDFDEVICE object, WDF_POWER_DEVICE_STATE) {
     caps.MaxDisplayPipelineRate = slot_count * clock({2400, 3840, 144});
     caps.EndPointDiagnostics.Size = sizeof(caps.EndPointDiagnostics);
     caps.EndPointDiagnostics.TransmissionType = IDDCX_TRANSMISSION_TYPE_WIRED_OTHER;
+    caps.EndPointDiagnostics.pEndPointFriendlyName = L"KubeDesk Virtual Display";
     caps.EndPointDiagnostics.pEndPointModelName = L"Virtual Display Adapter";
     caps.EndPointDiagnostics.pEndPointManufacturerName = L"KubeDesk";
     caps.EndPointDiagnostics.pHardwareVersion = &endpoint_version;
@@ -461,7 +519,8 @@ NTSTATUS start_device(WDFDEVICE object, WDF_POWER_DEVICE_STATE) {
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, Adapter);
     const IDARG_IN_ADAPTER_INIT args = {object, &caps, &attributes};
     IDARG_OUT_ADAPTER_INIT result = {};
-    const auto status = IddCxAdapterInitAsync(&args, &result);
+    const auto status = trace_initialization("IddCxAdapterInitAsync",
+                                            IddCxAdapterInitAsync(&args, &result));
     if (NT_SUCCESS(status)) {
         device.adapter = result.AdapterObject;
     }
@@ -481,15 +540,22 @@ NTSTATUS release_device(WDFDEVICE object, WDFCMRESLIST) {
 
 EVT_WDF_DRIVER_DEVICE_ADD add_device;
 NTSTATUS add_device(WDFDRIVER, PWDFDEVICE_INIT init) {
+    trace_initialization("EvtDriverDeviceAdd", STATUS_SUCCESS);
     WDF_PNPPOWER_EVENT_CALLBACKS power;
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&power);
     power.EvtDeviceD0Entry = start_device;
     power.EvtDeviceReleaseHardware = release_device;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &power);
     WDF_FILEOBJECT_CONFIG file;
-    WDF_FILEOBJECT_CONFIG_INIT(&file, open_file, nullptr, cleanup_file);
+    WDF_FILEOBJECT_CONFIG_INIT(&file, nullptr, nullptr, nullptr);
+    file.FileObjectClass = static_cast<WDF_FILEOBJECT_CLASS>(WdfFileObjectWdfCannotUseFsContexts |
+                                                           WdfFileObjectCanBeOptional);
     WDF_OBJECT_ATTRIBUTES file_attributes;
-    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&file_attributes, Client);
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&file_attributes, ControlFile);
+    // IddCx can handle the create request. Release leases when WDF deletes the file object.
+    file_attributes.EvtCleanupCallback = cleanup_file;
+    file_attributes.SynchronizationScope = WdfSynchronizationScopeNone;
+    file_attributes.ExecutionLevel = WdfExecutionLevelPassive;
     WdfDeviceInitSetFileObjectConfig(init, &file, &file_attributes);
 
     IDD_CX_CLIENT_CONFIG config;
@@ -498,33 +564,51 @@ NTSTATUS add_device(WDFDRIVER, PWDFDEVICE_INIT init) {
     config.EvtIddCxAdapterInitFinished = adapter_ready;
     config.EvtIddCxAdapterCommitModes = commit_modes;
     config.EvtIddCxParseMonitorDescription = parse_description;
+    config.EvtIddCxMonitorGetDefaultDescriptionModes = default_description_modes;
     config.EvtIddCxMonitorQueryTargetModes = query_modes;
     config.EvtIddCxMonitorAssignSwapChain = assign_swapchain;
     config.EvtIddCxMonitorUnassignSwapChain = unassign_swapchain;
-    auto status = IddCxDeviceInitConfig(init, &config);
+    TraceLoggingWrite(trace_provider, "IddCxClientConfig", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                      TraceLoggingUInt32(config.Size, "ConfigSize"),
+                      TraceLoggingUInt32(IDDCX_VERSION_MINOR, "IddCxTargetMinor"),
+                      TraceLoggingUInt32(IDDCX_MINIMUM_VERSION_REQUIRED, "IddCxMinimumMinor"),
+                      TraceLoggingUInt32(UMDF_VERSION_MINOR, "UmdfTargetMinor"));
+    auto status = trace_initialization("IddCxDeviceInitConfig", IddCxDeviceInitConfig(init, &config));
     if (!NT_SUCCESS(status)) {
         return status;
     }
     WDF_OBJECT_ATTRIBUTES attributes;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, Device);
     WDFDEVICE device;
-    status = WdfDeviceCreate(&init, &attributes, &device);
-    if (NT_SUCCESS(status)) {
-        InitializeSRWLock(&device_context(device)->lock);
-        status = IddCxDeviceInitialize(device);
+    status = trace_initialization("WdfDeviceCreate", WdfDeviceCreate(&init, &attributes, &device));
+    if (!NT_SUCCESS(status)) {
+        return status;
     }
-    if (NT_SUCCESS(status)) {
-        UNICODE_STRING reference;
-        RtlInitUnicodeString(&reference, control_name);
-        status = WdfDeviceCreateDeviceInterface(device, &interface_id, &reference);
+    InitializeSRWLock(&device_context(device)->lock);
+    status = trace_initialization("IddCxDeviceInitialize", IddCxDeviceInitialize(device));
+    if (!NT_SUCCESS(status)) {
+        return status;
     }
-    return status;
+    return trace_initialization("WdfDeviceCreateDeviceInterface",
+                                WdfDeviceCreateDeviceInterface(device, &interface_id, nullptr));
 }
+
+EVT_WDF_DRIVER_UNLOAD unload_driver;
+void unload_driver(WDFDRIVER) { TraceLoggingUnregister(trace_provider); }
 }  // namespace
 
 extern "C" DRIVER_INITIALIZE DriverEntry;
 NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry) {
+    TraceLoggingRegister(trace_provider);
+    trace_initialization("DriverEntry", STATUS_SUCCESS);
     WDF_DRIVER_CONFIG config;
     WDF_DRIVER_CONFIG_INIT(&config, add_device);
-    return WdfDriverCreate(driver, registry, WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);
+    config.EvtDriverUnload = unload_driver;
+    const auto status = trace_initialization(
+        "WdfDriverCreate", WdfDriverCreate(driver, registry, WDF_NO_OBJECT_ATTRIBUTES, &config,
+                                          WDF_NO_HANDLE));
+    if (!NT_SUCCESS(status)) {
+        TraceLoggingUnregister(trace_provider);
+    }
+    return status;
 }

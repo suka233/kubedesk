@@ -6,7 +6,7 @@ ClassGuid = {4d36e968-e325-11ce-bfc1-08002be10318}
 ClassVer = 2.0
 Provider = %ProviderName%
 CatalogFile = KubeDeskVirtualDisplay.cat
-DriverVer = 12/01/2026,1.0.0.0
+DriverVer = 12/01/2026,1.0.0.2
 PnpLockdown = 1
 
 [Manufacturer]
@@ -72,12 +72,14 @@ UmdfKernelModeClientPolicy = AllowKernelModeClients
 [AdapterSettings]
 HKR,,UpperFilters,0x00010008,"IndirectKmd"
 HKR,WUDF,DeviceGroupId,0,"KubeDeskVirtualDisplay"
+; Apply the device ACL to all paths in this adapter's namespace (FILE_DEVICE_SECURE_OPEN).
+HKR,,DeviceCharacteristics,0x00010001,0x00000100
+HKR,,Security,0x00000000,"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
 
 [VirtualDisplayDriver]
 UmdfLibraryVersion = 2.31.0
 ServiceBinary = %13%\KubeDeskVirtualDisplay.dll
 UmdfExtensions = IddCx0102
-UmdfImpersonationLevel = Identification
 
 [Strings]
 ProviderName = "KubeDesk"

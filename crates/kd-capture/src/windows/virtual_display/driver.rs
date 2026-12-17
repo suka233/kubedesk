@@ -3,20 +3,22 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
     Win32::{
         Devices::DeviceAndDriverInstallation::*,
-        Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NOT_ENOUGH_QUOTA, HANDLE},
+        Foundation::{ERROR_NOT_ENOUGH_QUOTA, GENERIC_READ, GENERIC_WRITE, HANDLE},
         Storage::FileSystem::{
-            CreateFileW, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, SECURITY_IDENTIFICATION,
+            SECURITY_SQOS_PRESENT,
         },
         System::IO::DeviceIoControl,
     },
-    core::{GUID, HRESULT, PCWSTR},
+    core::{Error as WindowsError, GUID, HRESULT, PCWSTR},
 };
 
 use super::model::{Endpoint, Mode, Record, inventory, ioctl};
+use super::open_trace;
 use crate::{CaptureError, Result};
 
-const INTERFACE: GUID = GUID::from_u128(0xcb314ef3_3543_4a40_a6fc_affa688d1e09);
+const INTERFACE: GUID = GUID::from_u128(0xc70b78b9_89db_4b14_bd2c_05da42a37923);
+const OPEN_OPERATION: &str = "could not open the virtual display driver control interface";
 const ADD: u32 = ioctl(0x800);
 const REMOVE: u32 = ioctl(0x801);
 const RESIZE: u32 = ioctl(0x802);
@@ -69,15 +71,16 @@ impl Driver {
             let handle = unsafe {
                 CreateFileW(
                     PCWSTR(first.as_ptr()),
-                    (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                    (GENERIC_READ | GENERIC_WRITE).0,
                     FILE_SHARE_READ | FILE_SHARE_WRITE,
                     None,
                     OPEN_EXISTING,
                     SECURITY_IDENTIFICATION | SECURITY_SQOS_PRESENT,
                     None,
                 )
-            }
-            .map_err(map_error)?;
+            };
+            open_trace::write(handle.as_ref().err().map_or(HRESULT(0), WindowsError::code));
+            let handle = handle.map_err(|error| platform_error(OPEN_OPERATION, error))?;
             // SAFETY: A successful CreateFileW transfers ownership of the device handle.
             return Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle.0) }));
         }
@@ -102,7 +105,13 @@ impl Driver {
                 None,
             )
         }
-        .map_err(map_error)?;
+        .map_err(|error| {
+            if error.code() == HRESULT::from_win32(ERROR_NOT_ENOUGH_QUOTA.0) {
+                CaptureError::VirtualDisplayLimit
+            } else {
+                platform_error(&format!("virtual display driver IOCTL 0x{code:08X}"), error)
+            }
+        })?;
         if written as usize != N {
             return Err(CaptureError::Platform(
                 "truncated virtual display driver response".into(),
@@ -128,15 +137,29 @@ impl Driver {
     }
 }
 
-fn map_error(error: windows::core::Error) -> CaptureError {
-    match error.code() {
-        code if code == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => CaptureError::Unsupported,
-        code if code == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) => {
-            CaptureError::PermissionDenied
-        }
-        code if code == HRESULT::from_win32(ERROR_NOT_ENOUGH_QUOTA.0) => {
-            CaptureError::VirtualDisplayLimit
-        }
-        _ => CaptureError::Platform(error.to_string()),
+fn platform_error(operation: &str, error: WindowsError) -> CaptureError {
+    let status = error.code().0 as u32;
+    let detail = if status >> 16 == 0x8007 {
+        // HRESULT_FROM_WIN32 puts the Win32 error number in the low word.
+        std::io::Error::from_raw_os_error((status & 0xffff) as i32).to_string()
+    } else {
+        error.to_string()
+    };
+    CaptureError::Platform(format!("{operation}: {detail}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[test]
+    fn open_denial_reports_the_operation_and_win32_error() {
+        let error = WindowsError::from_hresult(HRESULT::from_win32(ERROR_ACCESS_DENIED.0));
+        let CaptureError::Platform(detail) = platform_error(OPEN_OPERATION, error) else {
+            panic!("expected a driver platform error");
+        };
+        assert!(detail.starts_with(OPEN_OPERATION));
+        assert!(detail.contains("os error 5"));
     }
 }
