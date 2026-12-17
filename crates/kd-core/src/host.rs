@@ -2674,10 +2674,13 @@ async fn run_host(
         return Err(kd_session::Error::PermissionDenied.into());
     }
     if candidate.kvm {
+        #[cfg(feature = "assist")]
         return node
             .kvm
             .accept(candidate.session, invitation.is_some())
             .await;
+        #[cfg(not(feature = "assist"))]
+        return Err(kd_session::Error::PermissionDenied.into());
     }
     let traffic = candidate.session.traffic();
     let path = if candidate.path.direct_route().is_some() {

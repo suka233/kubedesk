@@ -132,6 +132,7 @@ pub(crate) async fn race(node: &Node, attempt: Attempt<'_>) -> Result<Candidate>
     race_inner(node, attempt, false).await
 }
 
+#[cfg(feature = "assist")]
 pub(crate) async fn race_kvm(node: &Node, attempt: Attempt<'_>) -> Result<Candidate> {
     race_inner(node, attempt, true).await
 }
@@ -545,6 +546,7 @@ pub(crate) async fn select_single(session: &SecureSession, path: SessionPath) ->
     Ok(())
 }
 
+#[cfg(feature = "assist")]
 pub(crate) async fn select_kvm(session: &SecureSession, path: SessionPath) -> Result<()> {
     select(session, path, true).await
 }

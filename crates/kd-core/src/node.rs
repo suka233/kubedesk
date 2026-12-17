@@ -96,6 +96,7 @@ pub struct Node {
     pub(crate) cast_policy: Mutex<crate::policy::EffectivePolicy>,
     #[cfg(feature = "assist")]
     pub(crate) lan: Mutex<crate::host::LanAdvertisement>,
+    #[cfg(feature = "assist")]
     pub(crate) kvm: crate::kvm::Slot,
     update_gate: Mutex<Option<Arc<crate::UpdateGate>>>,
     pub(crate) settings_lock: Mutex<crate::host_security::SettingsLock>,
@@ -235,6 +236,7 @@ impl Node {
                 )),
                 #[cfg(feature = "assist")]
                 lan: Mutex::new(crate::host::LanAdvertisement::default()),
+                #[cfg(feature = "assist")]
                 kvm: crate::kvm::Slot::new(node.clone()),
                 update_gate: Mutex::new(None),
                 settings_lock: Mutex::new(Default::default()),
