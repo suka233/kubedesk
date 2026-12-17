@@ -263,8 +263,6 @@ async fn upgrades_populated_database_and_preserves_default_tenant_api() {
             "/items/0/note",
             json!("Note"),
         ),
-        ("/policies/global", "/recording", json!("ask")),
-        ("/policies/groups/group", "/recording", json!("always")),
         (
             "/sessions",
             "/items/0/controller/user/id",
@@ -277,6 +275,17 @@ async fn upgrades_populated_database_and_preserves_default_tenant_api() {
         let (status, value, _) = call(&router, "GET", path, token, None).await;
         assert_eq!(status, StatusCode::OK, "{path}: {value}");
         assert_eq!(value.pointer(field), Some(&expected), "{path}: {value}");
+    }
+    for (path, recording) in [
+        ("/policies/global", "ask"),
+        ("/policies/groups/group", "always"),
+    ] {
+        let (status, value, _) = call(&router, "GET", path, token, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {value}");
+        assert_eq!(value["recording"], recording);
+        for key in NEARBY_PERMISSIONS {
+            assert_eq!(value["permissions"][key], true, "{path}: {key}");
+        }
     }
     assert_eq!(
         call(&router, "GET", "/settings", token, None).await.1,
@@ -826,27 +835,71 @@ async fn report_ended(device: &ControlConnection, id: &str) {
 }
 
 #[tokio::test]
+async fn policy_changes_roll_back_when_audit_cannot_be_written() {
+    let (fixture, db, [admin, _]) = two_tenants().await;
+    let router = &fixture.router;
+    let group_path = format!("/policies/groups/{}", admin.id("group"));
+    let (status, global) = admin.call(router, "GET", "/policies/global", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut restricted = global.clone();
+    restricted["permissions"]["kvm"] = json!(false);
+    assert_eq!(
+        admin
+            .call(router, "PUT", &group_path, Some(restricted.clone()))
+            .await,
+        (StatusCode::OK, restricted.clone())
+    );
+    sqlx::query(
+        "CREATE TRIGGER reject_policy_audit BEFORE INSERT ON audit_events
+         WHEN NEW.type = 'policy_changed' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    for (method, path, body, saved) in [
+        ("PUT", "/policies/global", Some(restricted.clone()), global),
+        ("DELETE", group_path.as_str(), None, restricted),
+    ] {
+        assert_eq!(
+            admin.call(router, method, path, body).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            admin.call(router, "GET", path, None).await,
+            (StatusCode::OK, saved)
+        );
+    }
+    fixture.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn live_policy_and_webhooks_follow_the_controlled_device_tenant() {
     let (fixture, db, admins) = two_tenants().await;
     let [default, second] = &admins;
     let router = &fixture.router;
-    let with_fraud_warnings = |recording, enabled| {
+    let complete_policy = |recording, fraud_warnings| {
         let mut policy = policy(recording);
-        policy["fraud_warnings"] = json!(enabled);
+        policy["fraud_warnings"] = json!(fraud_warnings);
+        for key in NEARBY_PERMISSIONS {
+            policy["permissions"][key] = json!(true);
+        }
         policy
     };
     let (first_device, mut first_events) = register_device(&fixture.server, default).await;
     let (second_device, mut second_events) = register_device(&fixture.server, second).await;
     assert_eq!(
         policy_event(&mut first_events).await,
-        with_fraud_warnings("off", true)
+        complete_policy("off", true)
     );
     assert_eq!(
         policy_event(&mut second_events).await,
-        with_fraud_warnings("ask", true)
+        complete_policy("ask", true)
     );
 
-    let global = with_fraud_warnings("always", false);
+    let mut global = complete_policy("always", false);
+    global["permissions"]["cast_send"] = json!(false);
+    global["permissions"]["second_screen"] = json!(false);
     assert_eq!(
         default
             .call(router, "PUT", "/policies/global", Some(global.clone()))
@@ -856,7 +909,9 @@ async fn live_policy_and_webhooks_follow_the_controlled_device_tenant() {
     );
     assert_eq!(policy_event(&mut first_events).await, global);
     let path = format!("/policies/groups/{}", second.id("group"));
-    let group = with_fraud_warnings("off", false);
+    let mut group = complete_policy("off", false);
+    group["permissions"]["cast_receive"] = json!(false);
+    group["permissions"]["kvm"] = json!(false);
     assert_eq!(
         second
             .call(router, "PUT", &path, Some(group.clone()))
@@ -871,7 +926,7 @@ async fn live_policy_and_webhooks_follow_the_controlled_device_tenant() {
     );
     assert_eq!(
         policy_event(&mut second_events).await,
-        with_fraud_warnings("ask", true)
+        complete_policy("ask", true)
     );
     assert!(matches!(
         first_events.try_recv(),
