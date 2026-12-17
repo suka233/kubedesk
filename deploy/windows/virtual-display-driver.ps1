@@ -3,12 +3,15 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Install', 'Uninstall', 'AssertAbsent')]
     [string]$Action,
-    [string]$PackageDir = (Join-Path $PSScriptRoot 'virtual-display'),
-    [string]$Cli = (Join-Path $PSScriptRoot 'kubedesk.exe'),
+    [string]$PackageDir,
+    [string]$Cli,
     [string]$LogPath
 )
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File.
+if (-not $PackageDir) { $PackageDir = Join-Path $PSScriptRoot 'virtual-display' }
+if (-not $Cli) { $Cli = Join-Path $PSScriptRoot 'kubedesk.exe' }
 $instance = 'ROOT\KubeDeskVirtualDisplay\0000'
 $name = 'KubeDeskVirtualDisplay'
 $pnputil = Join-Path $env:WINDIR 'System32/pnputil.exe'
