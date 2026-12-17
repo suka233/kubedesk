@@ -22,6 +22,35 @@ and as an asset on the matching GitHub Release. A new Release starts as a draft.
 The target Windows machine needs the Microsoft Visual C++ x64 runtime
 (`VCRUNTIME140.dll`). The installation checks for it before copying files.
 
+## Virtual display driver
+
+Use Windows 10 version 2004 or newer on x64. Build the package with
+`powershell -File native/windows/virtual-display/build.ps1` from the repository
+root. It requires Visual Studio 2022 C++ Build Tools and a Windows SDK. The
+script restores the WDK NuGet package and creates the unsigned catalog. Pass
+`-WdkContentRoot` to use a local copy of the package's `c` directory.
+
+Set `KD_VIRTUAL_DISPLAY_DIR` to the signed package directory before building
+the installer. Setup attempts to install the driver only during installation.
+The main installation can still succeed if the driver is unavailable. Look in
+`virtual-display-install.log` under the installation directory for details.
+
+Run the end-to-end check on an elevated physical-console PowerShell with a
+trusted driver package and a Windows CLI build:
+
+```powershell
+deploy/windows/verify-virtual-display.ps1 -PackageDir target/windows-virtual-display/package -Cli target/x86_64-pc-windows-msvc/release/kubedesk.exe
+```
+
+Add `-TestPrimary` to verify primary-display selection and restoration. This
+temporarily changes the primary screen on the local desktop.
+
+For service hosts, administrators can opt in through `agent.toml` under
+`[host_security]` with `allow_remote_virtual_displays = true`. Restart the
+service to apply this setting.
+
+## Install and run
+
 The build emits `<product>-<version>-windows.exe` and its SHA-256 manifest in
 `target/windows-installer/`. Double-click the executable to run the desktop app
 with your normal privileges. It verifies and reuses the extracted files under

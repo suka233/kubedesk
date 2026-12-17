@@ -94,8 +94,20 @@ def main() -> None:
                 raise SystemExit(f"Embedded build configuration is missing {field} in {name}")
         shutil.copy2(binary, stage / name)
     (stage / "brand.json").write_text(json.dumps(brand, ensure_ascii=False, indent=2) + "\n")
-    for name in ("firewall.ps1", "verify-uninstall.ps1", "verify-user-channels.ps1", "agent.example.toml"):
+    for name in ("firewall.ps1", "verify-uninstall.ps1", "verify-user-channels.ps1",
+                 "agent.example.toml", "virtual-display-driver.ps1"):
         shutil.copy2(ROOT / "deploy/windows" / name, stage / name)
+    driver_package = env.get("KD_VIRTUAL_DISPLAY_DIR")
+    if driver_package:
+        driver_source = Path(driver_package).resolve()
+        driver_stage = stage / "virtual-display"
+        driver_stage.mkdir()
+        for extension in ("inf", "dll", "cat"):
+            name = f"KubeDeskVirtualDisplay.{extension}"
+            file = driver_source / name
+            if not file.is_file():
+                raise SystemExit(f"KD_VIRTUAL_DISPLAY_DIR is missing {name}")
+            shutil.copy2(file, driver_stage / name)
     # A separate directory prevents case-insensitive collisions with the CLI.
     shutil.copytree(source, stage / "desktop")
     files = payload_manifest(stage)
@@ -113,6 +125,8 @@ def main() -> None:
         "KD_AGENT_HASH": str(agent["sha256"]),
         "KD_AGENT_BYTES": str(agent["bytes"]),
     }
+    if driver_package:
+        definitions["KD_VIRTUAL_DISPLAY_DRIVER"] = "1"
     include = build / "brand.nsh"
     include.write_text("".join(f'!define {key} "{nsis_string(value)}"\n' for key, value in definitions.items()))
     subprocess.run([env.get("MAKENSIS", "makensis"), "-WX", "-V2", f"-DKD_DEFINES={include}", str(ROOT / "deploy/windows/installer.nsi")], cwd=ROOT, check=True)

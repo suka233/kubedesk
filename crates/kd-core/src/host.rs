@@ -47,6 +47,9 @@ use crate::{
 #[cfg(all(target_os = "macos", feature = "screen", feature = "input"))]
 mod virtual_display;
 
+#[cfg(all(windows, feature = "screen", feature = "input"))]
+mod windows_virtual_display;
+
 #[cfg(all(feature = "input", any(windows, target_os = "macos")))]
 mod local_input;
 
@@ -1074,6 +1077,10 @@ impl Node {
         })
         .await
         .map_err(|_| kd_session::Error::Closed)?;
+        #[cfg(all(windows, feature = "screen", feature = "input"))]
+        if !config.pattern && (config.resources.is_none() || config.windows_sessions.is_some()) {
+            let _ = tokio::task::spawn_blocking(kd_capture::windows::virtual_display::probe).await;
+        }
         tracing::info!(
             stage = "host_local",
             camera_ms,
@@ -1470,6 +1477,8 @@ struct WindowsConnection {
     password: Cell<(Option<PasswordKind>, Option<SystemTime>)>,
     approved: Cell<Option<u64>>,
     selected_console: watch::Sender<Option<u64>>,
+    #[cfg(all(windows, feature = "screen", feature = "input"))]
+    virtual_console: watch::Sender<Option<u32>>,
     switch_login: Cell<Option<u64>>,
     #[cfg(feature = "assist")]
     system: std::cell::RefCell<Option<Arc<dyn kd_session::runtime::SystemBackend>>>,
@@ -1553,6 +1562,15 @@ impl WindowsSessionHost for WindowsConnection {
     }
 
     fn current_desktop(&self, candidate: Option<&WindowsSessionCandidate>) {
+        #[cfg(all(windows, feature = "screen", feature = "input"))]
+        self.virtual_console.send_if_modified(|current| {
+            let console = candidate
+                .filter(|candidate| windows_console_user(candidate))
+                .map(|candidate| candidate.id);
+            let changed = *current != console;
+            *current = console;
+            changed
+        });
         let login = candidate
             .filter(|candidate| windows_console_user(candidate))
             .map(|candidate| candidate.key);
@@ -2497,6 +2515,8 @@ async fn run_host(
             shared: callbacks.clone(), provider, peer: peer.clone(), session_id: session_id.clone(),
             force_confirmation: scope_permissions.is_some(), password: Cell::new((None, None)), approved: Cell::new(None),
             selected_console: watch::channel(None).0,
+            #[cfg(all(windows, feature = "screen", feature = "input"))]
+            virtual_console: watch::channel(None).0,
             switch_login: Cell::new(None),
             #[cfg(feature = "assist")]
             system: Default::default(),
@@ -2658,6 +2678,20 @@ async fn run_host(
     if remote_virtual_displays {
         kd_session::runtime::advertise_virtual_display(&mut hello);
     }
+    #[cfg(all(windows, feature = "screen", feature = "input"))]
+    let windows_virtual_display = if !callbacks.pattern && !agent_verified
+        && (callbacks.default_resources || windows.is_some())
+    {
+        let supported = tokio::task::spawn_blocking(kd_capture::windows::virtual_display::probe)
+            .await.is_ok_and(|result| result.is_ok());
+        kd_session::runtime::advertise_virtual_display(&mut hello);
+        kd_session::runtime::advertise_match_window(&mut hello);
+        Some(windows_virtual_display::Backend::new(
+            session_id.clone(), callbacks.events.clone(), security.clone(),
+            windows.as_ref().map(|connection| connection.virtual_console.subscribe()),
+            supported,
+        ))
+    } else { None };
     #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
     let match_window = callbacks.workspace.as_ref().filter(|_| remote_virtual_displays && kd_capture::macos_virtual_display_supported());
     #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
@@ -2853,6 +2887,10 @@ async fn run_host(
         driver = driver.with_virtual_displays(Box::new(virtual_display::Backend::new(
             session_id.clone(), callbacks.events.clone(), security.clone(), node.data_dir(),
         )));
+    }
+    #[cfg(all(windows, feature = "screen", feature = "input"))]
+    if let Some(backend) = windows_virtual_display {
+        driver = driver.with_virtual_displays(Box::new(backend.clone())).with_match_window(Box::new(backend));
     }
     #[cfg(all(target_os = "macos", feature = "workspace", feature = "input"))]
     if let Some(registry) = match_window {

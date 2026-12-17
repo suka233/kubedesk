@@ -13,3 +13,7 @@ unattended = false
 # Disallow two-way voice calls on this host.
 # allow_voice = false
 # allow_camera = false
+
+# Permit an authorized controller to create virtual displays on the console.
+# [host_security]
+# allow_remote_virtual_displays = true

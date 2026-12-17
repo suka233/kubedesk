@@ -3,6 +3,7 @@
 mod cursor;
 mod desktop;
 mod texture;
+pub mod virtual_display;
 mod window;
 
 pub(crate) use cursor::{WindowsCursorSource, shared_cursor};
@@ -280,6 +281,7 @@ impl Capturer for WindowsCapturer {
     }
 
     fn displays(&self) -> Result<Vec<DisplayInfo>> {
+        virtual_display::start_console_worker();
         let displays = enumerate()?;
         let names = friendly_monitor_names();
         Ok(displays
