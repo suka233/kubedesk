@@ -1,0 +1,226 @@
+{
+  "secondUseTitle": {"en": "Use another device as a second screen", "zh": "把其他设备当副屏"},
+  "secondUseBody": {
+    "en": "Pick a device. It shows an extra screen of this computer, and you can work on it with that device's touch, mouse and keyboard.",
+    "zh": "选一台设备，它会显示这台电脑多出来的一块屏，你可以用那台设备的触摸、鼠标和键盘在上面操作。"
+  },
+  "secondUseAction": {"en": "Use as screen", "zh": "当副屏"},
+  "secondDisplayTitle": {"en": "Be the second screen of a computer", "zh": "当别人的副屏"},
+  "secondDisplayBody": {
+    "en": "Connect to a computer and show an extra screen of it on this device.",
+    "zh": "连到另一台电脑，在这台设备上显示它多出来的一块屏。"
+  },
+  "secondDisplayAction": {"en": "Connect to a computer…", "zh": "连接一台电脑…"},
+  "secondNeedsHostTitle": {
+    "en": "This device can only be a second screen",
+    "zh": "这台设备只能当副屏"
+  },
+  "secondUseEmptyTitle": {"en": "No devices to use as a screen yet", "zh": "还没有可以当副屏的设备"},
+  "secondUseEmptyBody": {
+    "en": "On the other device, turn on “Receive casts” and it will show up here.",
+    "zh": "在对方设备上打开「接收投屏」，它就会出现在这里。"
+  },
+  "secondSessionsTitle": {"en": "Second screens now", "zh": "正在使用的副屏"},
+  "secondSessionHost": {
+    "en": "{name} is a second screen of this computer",
+    "zh": "{name} 是这台电脑的副屏",
+    "placeholders": {"name": "String"}
+  },
+  "secondSessionDisplay": {
+    "en": "This device is a second screen of {name}",
+    "zh": "这台设备是 {name} 的副屏",
+    "placeholders": {"name": "String"}
+  },
+  "secondSessionSide": {
+    "en": "{side} of the main screen · {width} × {height}",
+    "zh": "主屏{side} · {width} × {height}",
+    "placeholders": {"side": "String", "width": "int", "height": "int"}
+  },
+  "secondPhaseConnecting": {"en": "Connecting…", "zh": "正在连接…"},
+  "secondPhaseWaiting": {"en": "Waiting for the other side to accept", "zh": "等待对方确认"},
+  "secondPhaseLive": {"en": "In use", "zh": "使用中"},
+  "secondPhaseReconnecting": {"en": "Reconnecting…", "zh": "正在重连…"},
+  "secondPhaseEnded": {"en": "Ended", "zh": "已结束"},
+  "secondStop": {"en": "Stop", "zh": "停止"},
+  "secondChangeSide": {"en": "Move it", "zh": "换个位置"},
+  "secondEndedLocal": {"en": "You stopped the second screen.", "zh": "你已结束副屏。"},
+  "secondEndedRemote": {"en": "The other device ended the second screen.", "zh": "对方结束了副屏。"},
+  "secondEndedOther": {
+    "en": "The connection to the other device ended.",
+    "zh": "和对方设备的连接已断开。"
+  },
+
+  "secondSideLeft": {"en": "Left", "zh": "左侧"},
+  "secondSideRight": {"en": "Right", "zh": "右侧"},
+  "secondSideTop": {"en": "Above", "zh": "上方"},
+  "secondSideBottom": {"en": "Below", "zh": "下方"},
+  "secondSideMain": {"en": "Main screen", "zh": "主屏"},
+  "secondSideHostPrompt": {
+    "en": "Where it sits next to the main screen of this computer",
+    "zh": "副屏放在这台电脑主屏的哪一侧"
+  },
+  "secondSideDisplayPrompt": {
+    "en": "Where this device sits next to the main screen of that computer",
+    "zh": "这台设备放在对方主屏的哪一侧"
+  },
+  "secondSideHint": {
+    "en": "Moving the pointer across that edge takes it to the second screen.",
+    "zh": "鼠标从这条边移出去，就会到副屏上。"
+  },
+
+  "secondSupportNoDriverTitle": {
+    "en": "The virtual display driver is not installed",
+    "zh": "还没有安装虚拟显示驱动"
+  },
+  "secondSupportNoDriverBody": {
+    "en": "To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.",
+    "zh": "要把其他设备当副屏，这台电脑需要先装好虚拟显示驱动。它随 KubeDesk 一起安装，可以在设置里安装或修复。"
+  },
+  "secondSupportOsTooOldTitle": {"en": "This system is too old", "zh": "系统版本太旧"},
+  "secondSupportOsTooOldBody": {
+    "en": "This version of the system can't add a virtual display. Update the system, then come back.",
+    "zh": "这个版本的系统不能添加虚拟显示器。请升级系统后再来。"
+  },
+  "secondSupportDisabledTitle": {
+    "en": "Virtual displays are turned off in Settings",
+    "zh": "设置里关闭了虚拟显示器"
+  },
+  "secondSupportDisabledBody": {
+    "en": "Turn on “Allow controllers and second screens to use virtual displays” in Settings. The same switch covers matching the screen to a window.",
+    "zh": "请在设置里打开「允许控制端和副屏使用虚拟显示器」。「画面匹配窗口」也用这个开关。"
+  },
+  "secondSupportPlatformTitle": {
+    "en": "This system can't host second screens yet",
+    "zh": "这个系统暂时不能当主机"
+  },
+  "secondSupportPlatformBody": {
+    "en": "Only Windows and Mac computers can use another device as a second screen. This device can still be the second screen of one of them.",
+    "zh": "目前只有 Windows 和 Mac 电脑可以把其他设备当副屏。这台设备仍然可以当它们的副屏。"
+  },
+  "secondSupportPolicyTitle": {"en": "Second screens are turned off by policy", "zh": "副屏被策略禁止"},
+  "secondSupportPolicyBody": {
+    "en": "An administrator has turned off second screens. Contact your administrator.",
+    "zh": "管理员关闭了副屏功能。请联系管理员。"
+  },
+  "secondSupportOpenSettings": {"en": "Open Settings", "zh": "前往设置"},
+
+  "secondUseDialogTitle": {
+    "en": "Use {name} as a second screen",
+    "zh": "把 {name} 当副屏",
+    "placeholders": {"name": "String"}
+  },
+  "secondUseCodeHint": {
+    "en": "Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.",
+    "zh": "在对方设备的「接收投屏」里查看 6 位数字。不填的话，要等对方点击允许。"
+  },
+  "secondUseStart": {"en": "Use as second screen", "zh": "当副屏"},
+  "secondUseConnecting": {
+    "en": "Connecting to {name}…",
+    "zh": "正在连接 {name}…",
+    "placeholders": {"name": "String"}
+  },
+  "secondUseWaiting": {
+    "en": "Waiting for {name} to accept…",
+    "zh": "等待 {name} 确认…",
+    "placeholders": {"name": "String"}
+  },
+  "secondUseLive": {
+    "en": "{name} is now a second screen",
+    "zh": "{name} 已成为副屏",
+    "placeholders": {"name": "String"}
+  },
+  "secondUseLiveBody": {
+    "en": "Drag a window across the edge to move it there.",
+    "zh": "把窗口拖过那条边，就能移到副屏上。"
+  },
+
+  "secondBecomeDialogTitle": {"en": "Be the second screen of a computer", "zh": "当一台电脑的副屏"},
+  "secondBecomeComputer": {"en": "Computer", "zh": "电脑"},
+  "secondBecomeIdLabel": {"en": "Device ID or address", "zh": "设备 ID 或地址"},
+  "secondBecomeNearby": {"en": "Found on this network", "zh": "局域网里找到的"},
+  "secondBecomeBook": {"en": "Your devices", "zh": "我的设备"},
+  "secondBecomePassword": {"en": "Password", "zh": "密码"},
+  "secondBecomePasswordHint": {
+    "en": "The password of that computer. Without one, the person there has to tap Allow.",
+    "zh": "对方电脑的密码。不填的话，要等对方点击允许。"
+  },
+  "secondBecomeStart": {"en": "Connect", "zh": "连接"},
+  "secondBecomeConnecting": {
+    "en": "Connecting to {name}…",
+    "zh": "正在连接 {name}…",
+    "placeholders": {"name": "String"}
+  },
+  "secondBecomeWaiting": {
+    "en": "Waiting for {name} to accept…",
+    "zh": "等待 {name} 确认…",
+    "placeholders": {"name": "String"}
+  },
+  "secondBecomeNoHost": {
+    "en": "Pick a computer or type its ID.",
+    "zh": "请选择一台电脑，或输入它的 ID。"
+  },
+
+  "secondErrorNoDriverTitle": {"en": "No virtual display driver", "zh": "没有虚拟显示驱动"},
+  "secondErrorNoDriverBody": {
+    "en": "The computer that would host the screen has no virtual display driver installed.",
+    "zh": "要当主机的那台电脑没有安装虚拟显示驱动。"
+  },
+  "secondErrorDisabledTitle": {"en": "Virtual displays are turned off", "zh": "虚拟显示器已关闭"},
+  "secondErrorDisabledBody": {
+    "en": "Turn on “Allow controllers and second screens to use virtual displays” in Settings on the computer that hosts the screen.",
+    "zh": "请在做主机的那台电脑的设置里打开「允许控制端和副屏使用虚拟显示器」。"
+  },
+  "secondErrorPolicyTitle": {"en": "Second screens are turned off by policy", "zh": "副屏被策略禁止"},
+  "secondErrorPolicyBody": {
+    "en": "An administrator has turned off second screens. Contact your administrator.",
+    "zh": "管理员关闭了副屏功能。请联系管理员。"
+  },
+  "secondErrorBusyTitle": {"en": "Already in use", "zh": "已经在使用"},
+  "secondErrorBusyBody": {
+    "en": "That computer or device is busy with another second screen. Try again in a moment.",
+    "zh": "那台电脑或设备正在用于另一块副屏。稍后再试。"
+  },
+  "secondErrorRejectedTitle": {"en": "The other side declined", "zh": "对方拒绝了"},
+  "secondErrorRejectedBody": {
+    "en": "They tapped Decline, or didn't answer in time. Talk to them first, then try again.",
+    "zh": "对方点了「拒绝」，或没有及时确认。先和对方说一声，再试一次。"
+  },
+  "secondErrorUnsupportedTitle": {"en": "Second screens are not supported here", "zh": "这里暂不支持副屏"},
+  "secondErrorUnsupportedBody": {
+    "en": "The other device is on a version that can't do this, or this system can't host a second screen. Update both devices to the latest version.",
+    "zh": "对方的版本还不能这样用，或这个系统不能当主机。请把两台设备都更新到最新版本。"
+  },
+  "secondErrorUnknownTitle": {"en": "Couldn't set up the second screen", "zh": "无法设置副屏"},
+  "secondErrorUnknownBody": {
+    "en": "Something went wrong while connecting. Try again.",
+    "zh": "连接时出了问题。请重试。"
+  },
+
+  "secondSessionToggleTitle": {
+    "en": "Also use {name} as a second screen",
+    "zh": "把 {name} 也当副屏",
+    "placeholders": {"name": "String"}
+  },
+  "secondSessionToggleBody": {
+    "en": "The screen of {name} shows an extra screen of this computer.",
+    "zh": "{name} 的屏幕会显示这台电脑多出来的一块屏。",
+    "placeholders": {"name": "String"}
+  },
+  "secondSessionSideMenu": {"en": "Where it sits", "zh": "放在哪一侧"},
+  "secondSessionToggleFailed": {
+    "en": "Couldn't change the second screen. Try again.",
+    "zh": "无法更改副屏设置，请重试。"
+  },
+
+  "secondViewerExit": {"en": "Leave second screen", "zh": "退出副屏"},
+  "secondViewerReconnecting": {
+    "en": "Reconnecting to {name}…",
+    "zh": "正在重新连接 {name}…",
+    "placeholders": {"name": "String"}
+  },
+  "secondViewerReconnectingBody": {
+    "en": "The extra screen stays open for a short while. It is closed if the connection does not come back.",
+    "zh": "副屏会保留一小会儿，连接一直没有恢复就会关闭。"
+  },
+  "secondViewerEnded": {"en": "The second screen has ended", "zh": "副屏已结束"}
+}

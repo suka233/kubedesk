@@ -65,6 +65,20 @@ class TabState extends ChangeNotifier {
   GlobalKey? get loadingKey => _loadingKey;
   bool get approvalSeen => _approvalSeen;
 
+  /// The cast this computer receives that the tab shows, when it is one: a cast has a look of
+  /// its own, a picture with no toolbar.
+  IncomingCast? get cast {
+    final session = _session;
+    return session == null ? null : Workspace._receivedCasts[session];
+  }
+
+  /// The second screen this computer is that the tab shows, when it is one: it has a look of its
+  /// own, a picture with a small way out.
+  SecondScreenSession? get secondScreen {
+    final session = _session;
+    return session == null ? null : Workspace._secondScreens[session];
+  }
+
   /// The display a [TabKind.display] tab shows.
   final int? displayId;
 
@@ -167,7 +181,8 @@ class WindowState extends ChangeNotifier {
   /// feel like the window of a local app: it has no tab strip, and takes no tab
   /// dragged to it. (Should another tab get in all the same, the strip is there
   /// again, so that tab can be reached.)
-  bool get immersive => !isMain && tabs.length == 1 && tabs.first.appView;
+  bool get immersive =>
+      !isMain && tabs.length == 1 && (tabs.first.appView || tabs.first.cast != null || tabs.first.secondScreen != null);
 
   void _setVisible(bool visible) {
     if (_visible == visible) return;
@@ -439,6 +454,20 @@ class Workspace extends ChangeNotifier {
     return asked == null || asked.immersive ? mainWindow : asked;
   }
 
+  /// The casts this computer receives, by the session that carries them.
+  static final Expando<IncomingCast> _receivedCasts = Expando('receivedCasts');
+
+  /// The second screens this computer is, by the session that carries them.
+  static final Expando<SecondScreenSession> _secondScreens = Expando('secondScreens');
+
+  /// Opens [cast] in a new tab of the main window and activates it. The tab shows the cast
+  /// the way a cast is shown, and comes back that way where it was closed and is asked for
+  /// again.
+  TabState openCast(IncomingCast cast) {
+    _receivedCasts[cast.session] = cast;
+    return _openSession(cast.session, title: cast.sourceName, initial: true);
+  }
+
   /// Opens [session] in a new tab of the main window (or of [viewId]) and
   /// activates it.
   TabState openSession(RemoteSession session, {int? viewId, String? title}) {
@@ -449,6 +478,7 @@ class Workspace extends ChangeNotifier {
   Future<({TabState tab, WindowState window})?> openSecondScreen(SecondScreenSession screen) async {
     final session = screen.session;
     if (session == null || session.currentState.isClosed) return null;
+    _secondScreens[session] = screen;
     if (!canCreateWindows) {
       if (screen.physicalDisplayId != null) return null;
       final tab = _openSession(session, initial: false);

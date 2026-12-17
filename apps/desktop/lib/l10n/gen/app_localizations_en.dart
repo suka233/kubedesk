@@ -3892,11 +3892,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsHostSecRemoteVirtualTitle =>
-      'Allow controllers to use virtual displays (experimental)';
+      'Allow controllers and second screens to use virtual displays (experimental)';
+
+  @override
+  String get settingsHostSecRemoteVirtualTitleWindows =>
+      'Allow controllers and second screens to use virtual displays';
+
+  @override
+  String get settingsHostSecRemoteVirtualHintWindows =>
+      'When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver, which is installed with KubeDesk. Off by default.';
 
   @override
   String get settingsHostSecRemoteVirtualHint =>
-      'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app\'s windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer\'s screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.';
+      'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app\'s windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer\'s screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nThe same switch lets another device be a second screen of this computer: a virtual screen is added next to the main one and shown on that device.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.';
 
   @override
   String get settingsHostSecMatchRestoreTitle => 'Quick restore during window matching';
@@ -4414,6 +4422,367 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get kvmSwitchTitle => 'Share keyboard and mouse';
+
+  @override
+  String get kvmSwitchBody =>
+      'When on, several computers share one keyboard and mouse: move the pointer over the edge of the screen and it carries on at the computer next to it.';
+
+  @override
+  String get kvmOffNote =>
+      'While it is off, this computer does not capture its keyboard and mouse and does not receive anybody\'s input.';
+
+  @override
+  String get kvmStatusIdle => 'Idle';
+
+  @override
+  String kvmStatusSending(String name) {
+    return 'Input handed to $name';
+  }
+
+  @override
+  String kvmStatusReceiving(String name) {
+    return 'Receiving input from $name';
+  }
+
+  @override
+  String get kvmPeerUnknown => 'another device';
+
+  @override
+  String get kvmCaptureOnlyTitle => 'This system can only receive';
+
+  @override
+  String get kvmCaptureOnlyBody =>
+      'This computer can receive the keyboard and mouse of other computers, but it can\'t hand its own keyboard and mouse to them yet.';
+
+  @override
+  String get kvmMembersTitle => 'Devices in the group';
+
+  @override
+  String get kvmMemberThis => 'This computer';
+
+  @override
+  String get kvmMemberOffline => 'Offline';
+
+  @override
+  String get kvmMemberDirect => 'Direct';
+
+  @override
+  String get kvmMemberRelay => 'Relay only';
+
+  @override
+  String get kvmMemberRelayTip => 'Only a relayed route exists. Sharing needs a direct connection.';
+
+  @override
+  String get kvmHandTo => 'Hand over';
+
+  @override
+  String kvmHandToTip(String name) {
+    return 'Hand the keyboard and mouse to $name';
+  }
+
+  @override
+  String get kvmTakeBack => 'Take back';
+
+  @override
+  String kvmRemove(String name) {
+    return 'Remove $name';
+  }
+
+  @override
+  String get kvmMembersEmptyTitle => 'No other device has joined';
+
+  @override
+  String get kvmMembersEmptyBody =>
+      'Invite a device below. It shows up here once the other side accepts. Turn on keyboard and mouse sharing on that computer too.';
+
+  @override
+  String get kvmCandidatesTitle => 'Devices you can invite';
+
+  @override
+  String get kvmCandidatesNone =>
+      'No computer to invite right now. Turn on keyboard and mouse sharing on the other computer, and check that both are on the same network.';
+
+  @override
+  String get kvmInvite => 'Invite';
+
+  @override
+  String get kvmInvited => 'Waiting for them to accept…';
+
+  @override
+  String get kvmInviteAgain => 'Invite again';
+
+  @override
+  String get kvmSameAccount => 'Same account';
+
+  @override
+  String get kvmGroupFullNote =>
+      'A group has at most 4 devices. Remove one before inviting another.';
+
+  @override
+  String get kvmLayoutTitle => 'Arrangement';
+
+  @override
+  String get kvmLayoutBody =>
+      'Drag the screens to where they really stand, like the display arrangement of the system. A screen snaps to the edge of another when you let go. Move the pointer over a shared edge to carry on at that device.';
+
+  @override
+  String get kvmLayoutKeyboard =>
+      'With the keyboard: select a screen, press Space to pick it up, move it with the arrow keys and press Space again to put it down. Esc cancels.';
+
+  @override
+  String get kvmLayoutThis => 'This computer';
+
+  @override
+  String kvmLayoutScreen(int n) {
+    return 'Screen $n';
+  }
+
+  @override
+  String kvmLayoutScreenLabel(String name, String screen, int width, int height) {
+    return '$name, $screen, $width × $height';
+  }
+
+  @override
+  String get kvmLayoutAuto => 'Line them up';
+
+  @override
+  String get kvmLayoutFloating =>
+      'A screen can\'t stand on its own. It has to touch another screen.';
+
+  @override
+  String get kvmLayoutDisconnected =>
+      'That would cut some screens off from the others. Every screen has to be connected to the rest.';
+
+  @override
+  String get kvmLayoutNoRoom => 'There is no room for it there. It went back.';
+
+  @override
+  String get kvmLayoutSplit =>
+      'Some screens are not connected to the others yet. Drag them next to the rest.';
+
+  @override
+  String get kvmLayoutPickedUp => 'Picked up. Move it with the arrow keys, Space puts it down.';
+
+  @override
+  String get kvmSettingsTitle => 'Settings';
+
+  @override
+  String get kvmHotkeyTitle => 'Emergency release shortcut';
+
+  @override
+  String get kvmHotkeyBody =>
+      'While the keyboard and mouse are on another device, this brings them back at once.';
+
+  @override
+  String get kvmHotkeyRecord => 'Record new';
+
+  @override
+  String get kvmHotkeyRecording => 'Press the new keys…';
+
+  @override
+  String get kvmHotkeyNeedsModifier =>
+      'Include at least one of Ctrl, Alt, Shift or Cmd, plus one other key.';
+
+  @override
+  String get kvmHotkeyKeyUnsupported => 'That key can\'t be used. Try another one.';
+
+  @override
+  String get kvmHotkeyRejected => 'That shortcut can\'t be used. Try another one.';
+
+  @override
+  String get kvmModifierTitle => 'Hold Shift to switch';
+
+  @override
+  String get kvmModifierBody =>
+      'The pointer only carries on at the next device when Shift is held as it reaches the edge. Keeps you from slipping off by accident.';
+
+  @override
+  String get kvmTranslateTitle => 'Match typed characters';
+
+  @override
+  String get kvmTranslateBody =>
+      'Off: keys are matched by their position (best for shortcuts and games). On: printable keys type the same character the keyboard shows, which helps when the layouts differ. Dead keys and input methods work better with it off.';
+
+  @override
+  String kvmSwapTitle(String name) {
+    return 'Swap Ctrl and Command with $name';
+  }
+
+  @override
+  String get kvmSwapBody =>
+      'The Ctrl key of Windows works as Command on the Mac, so copy and paste feel the same on both.';
+
+  @override
+  String get kvmLeave => 'Leave group';
+
+  @override
+  String get kvmLeaveBody => 'This computer stops sharing its keyboard and mouse with the group.';
+
+  @override
+  String get kvmLeaveConfirmTitle => 'Leave the group?';
+
+  @override
+  String get kvmLeaveConfirmBody => 'You will have to be invited again to join.';
+
+  @override
+  String kvmRemoveConfirmTitle(String name) {
+    return 'Remove $name?';
+  }
+
+  @override
+  String kvmRemoveConfirmBody(String name) {
+    return '$name stops sharing the keyboard and mouse with this computer. Invite it again to bring it back.';
+  }
+
+  @override
+  String get kvmRemoveConfirm => 'Remove';
+
+  @override
+  String get kvmPermAccessTitle => 'Accessibility permission needed';
+
+  @override
+  String get kvmPermAccessBody =>
+      'Sharing has to control the keyboard and mouse. In System Settings > Privacy & Security > Accessibility, switch KubeDesk on.';
+
+  @override
+  String get kvmPermInputTitle => 'Input Monitoring permission needed';
+
+  @override
+  String get kvmPermInputBody =>
+      'Sharing has to see what you type and click. In System Settings > Privacy & Security > Input Monitoring, switch KubeDesk on.';
+
+  @override
+  String get kvmPermBothTitle => 'Two system permissions needed';
+
+  @override
+  String get kvmPermBothBody =>
+      'In System Settings > Privacy & Security, switch KubeDesk on under both Accessibility and Input Monitoring.';
+
+  @override
+  String get kvmPermOpenAccess => 'Open Accessibility settings';
+
+  @override
+  String get kvmPermOpenInput => 'Open Input Monitoring settings';
+
+  @override
+  String get kvmPermRestartHint =>
+      'If nothing changes here after you allow it, quit KubeDesk and open it again.';
+
+  @override
+  String get kvmPermOpenFailed => 'Couldn\'t open System Settings. Open it by hand.';
+
+  @override
+  String get kvmSecureTitle => 'An app is taking a password';
+
+  @override
+  String get kvmSecureBody =>
+      'The keyboard can\'t be handed to other devices for now. It works again once the password field is closed.';
+
+  @override
+  String get kvmErrorNeedsDirectTitle => 'A direct connection is needed';
+
+  @override
+  String get kvmErrorNeedsDirectBody =>
+      'Sharing only works over a direct connection on the local network or in your private network. A relay or a proxy adds too much delay, so it is not used. Put both computers on the same network, turn off the proxy, or wait until the private network has a direct route, then try again.';
+
+  @override
+  String get kvmErrorPermissionTitle => 'A system permission is missing';
+
+  @override
+  String get kvmErrorPermissionBody =>
+      'Allow Accessibility and Input Monitoring for KubeDesk in System Settings first, as described above.';
+
+  @override
+  String get kvmErrorRejectedTitle => 'It did not work out';
+
+  @override
+  String get kvmErrorRejectedBody =>
+      'The other side did not agree, or it is not a good moment to hand over the keyboard (for example a password is being typed). Try again in a moment.';
+
+  @override
+  String get kvmErrorUnsupportedTitle => 'Sharing is not available here';
+
+  @override
+  String get kvmErrorUnsupportedBody =>
+      'This system or version does not support it yet, or keyboard and mouse sharing is switched off.';
+
+  @override
+  String get kvmErrorPolicyTitle => 'Turned off by policy';
+
+  @override
+  String get kvmErrorPolicyBody =>
+      'An administrator has turned off keyboard and mouse sharing. Contact your administrator.';
+
+  @override
+  String get kvmErrorGroupFullTitle => 'The group is full';
+
+  @override
+  String get kvmErrorGroupFullBody =>
+      'A group has at most 4 devices. Remove one, then invite the new one.';
+
+  @override
+  String get kvmErrorUnknownTitle => 'That did not work';
+
+  @override
+  String get kvmErrorUnknownBody => 'Something went wrong. Try again.';
+
+  @override
+  String get kvmErrorDismiss => 'Dismiss';
+
+  @override
+  String get kvmInviteWindowTitle => 'Sharing invitation';
+
+  @override
+  String kvmInviteHeadline(String name) {
+    return '$name invites you to share keyboard and mouse';
+  }
+
+  @override
+  String get kvmInviteExplain =>
+      'If you agree, the other computer can take over your keyboard and mouse when its pointer reaches the edge of its screen, and your keyboard and mouse can control it the same way.';
+
+  @override
+  String get kvmInviteClipboard =>
+      'Each time the keyboard and mouse change hands, the clipboard is copied across once.';
+
+  @override
+  String get kvmInviteSystem => 'System';
+
+  @override
+  String get kvmInviteCareful => 'Agree only if you know this device.';
+
+  @override
+  String get kvmInviteAllow => 'Agree';
+
+  @override
+  String get kvmIndicatorWindowTitle => 'Keyboard and mouse sharing';
+
+  @override
+  String kvmHandoverTitle(String name) {
+    return 'The keyboard and mouse are on $name';
+  }
+
+  @override
+  String get kvmHandoverBack => 'Move the pointer back over the edge, or press';
+
+  @override
+  String kvmReceivingTitle(String name) {
+    return '$name is using this computer\'s keyboard and mouse';
+  }
+
+  @override
+  String get kvmReceivingBody => 'This is the keyboard and mouse sharing you agreed to.';
+
+  @override
+  String get kvmReceivingOff => 'Turn off sharing';
+
+  @override
+  String kvmBarReceiving(String name) {
+    return '$name is controlling this computer with its keyboard and mouse (sharing)';
+  }
+
+  @override
   String get hostServiceTitle => 'Background running: status and permissions';
 
   @override
@@ -4662,6 +5031,431 @@ class AppLocalizationsEn extends AppLocalizations {
   String permissionGuideDesktopHint(String product) {
     return 'Turn on both for $product so others can see and control this Mac. The background agent is authorised separately.';
   }
+
+  @override
+  String get nearbyEntryTooltip => 'Nearby devices';
+
+  @override
+  String get nearbyTitle => 'Nearby devices';
+
+  @override
+  String get nearbySubtitle =>
+      'Cast, extend your screen and share a keyboard and mouse between devices close to you.';
+
+  @override
+  String get nearbyBack => 'Back';
+
+  @override
+  String get nearbySecondScreenTitle => 'Second screen';
+
+  @override
+  String get nearbySecondScreenBody =>
+      'Use a tablet, a phone or another computer as an extra display for this one.';
+
+  @override
+  String get nearbyKeyboardTitle => 'Keyboard and mouse across screens';
+
+  @override
+  String get nearbyKeyboardBody =>
+      'Move one keyboard and mouse between several computers as if they were one.';
+
+  @override
+  String get nearbyLanHint => 'Want to show this screen on a device nearby? Open Nearby devices.';
+
+  @override
+  String get nearbyLanAction => 'Nearby devices';
+
+  @override
+  String get castTitle => 'Cast';
+
+  @override
+  String get castBody =>
+      'Show a screen or a window of this device on another one nearby, or receive what others cast to this one.';
+
+  @override
+  String get castSendTitle => 'Cast to other devices';
+
+  @override
+  String get castReceiveHeading => 'Receive from other devices';
+
+  @override
+  String get castSearching => 'Looking for devices…';
+
+  @override
+  String get castGroupLan => 'On this network';
+
+  @override
+  String get castGroupBook => 'Your devices';
+
+  @override
+  String get castReachServer => 'Via the server';
+
+  @override
+  String get castTargetReady => 'Ready to receive';
+
+  @override
+  String get castTargetNotReady => 'Receiving is off';
+
+  @override
+  String get castTargetNotReadyTip =>
+      'This device doesn\'t say it is receiving casts. It may need “Receive casts” turned on first.';
+
+  @override
+  String get castTargetOffline => 'Offline';
+
+  @override
+  String get castTargetTrusted => 'Trusted';
+
+  @override
+  String get castTargetAction => 'Cast';
+
+  @override
+  String castTargetActionTo(String name) {
+    return 'Cast to $name';
+  }
+
+  @override
+  String get castEmptyTitle => 'No devices to cast to yet';
+
+  @override
+  String get castEmptyBody =>
+      'On the other device, turn on “Receive casts” and it will show up here. Both devices need to be on the same network, or signed in to the same account.';
+
+  @override
+  String castDialogTitle(String name) {
+    return 'Cast to $name';
+  }
+
+  @override
+  String get castContentTitle => 'What to cast';
+
+  @override
+  String get castContentScreens => 'Screens';
+
+  @override
+  String get castContentWindows => 'Windows';
+
+  @override
+  String get castContentSingle => 'The whole screen';
+
+  @override
+  String get castContentLoading => 'Reading what can be cast…';
+
+  @override
+  String get castContentNone =>
+      'Nothing can be cast from this device right now. Check that KubeDesk may record the screen.';
+
+  @override
+  String castContentSize(int width, int height) {
+    return '$width × $height';
+  }
+
+  @override
+  String get castOptionsTitle => 'Options';
+
+  @override
+  String get castOptionAudio => 'Include sound';
+
+  @override
+  String get castOptionAudioBody => 'Play the sound of this device on the other one.';
+
+  @override
+  String get castOptionControl => 'Let them control this device';
+
+  @override
+  String get castOptionControlBody =>
+      'They can use their keyboard and mouse on this device. Only turn this on for someone you fully trust. Off by default.';
+
+  @override
+  String get castCodeTitle => 'Cast code';
+
+  @override
+  String get castCodeHint =>
+      'Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.';
+
+  @override
+  String get castCodeTrusted =>
+      'This is one of your trusted devices, so you can start without a code. If it has not turned on “Trusted devices cast directly”, the other side has to tap Allow.';
+
+  @override
+  String get castCodeUse => 'Use a code instead';
+
+  @override
+  String get castCodeInvalid => 'A cast code has 6 digits.';
+
+  @override
+  String get castCodeSemantics => 'Cast code, 6 digits';
+
+  @override
+  String get castStart => 'Start casting';
+
+  @override
+  String castPhaseConnecting(String name) {
+    return 'Connecting to $name…';
+  }
+
+  @override
+  String castPhaseWaiting(String name) {
+    return 'Waiting for $name to accept…';
+  }
+
+  @override
+  String get castPhaseWaitingBody => 'Ask them to tap Allow on their screen.';
+
+  @override
+  String get castPhaseBroadcast => 'Waiting for the broadcast to start…';
+
+  @override
+  String get castPhaseBroadcastBody =>
+      'Tap Start Broadcast to begin. You can stop it any time from Control Center.';
+
+  @override
+  String castPhaseLive(String name) {
+    return 'Casting to $name';
+  }
+
+  @override
+  String get castPhaseEnded => 'Cast ended';
+
+  @override
+  String get castEndedLocal => 'You stopped casting.';
+
+  @override
+  String get castEndedRemote => 'The other device stopped the cast.';
+
+  @override
+  String get castEndedOther => 'The connection to the other device ended.';
+
+  @override
+  String get castSendingTitle => 'Casting now';
+
+  @override
+  String castSendingScreen(int width, int height, int rate) {
+    return 'Their screen: $width × $height, $rate Hz';
+  }
+
+  @override
+  String get castStop => 'Stop casting';
+
+  @override
+  String get castStopShort => 'Stop';
+
+  @override
+  String get castStopAll => 'Stop all';
+
+  @override
+  String get castDismiss => 'Dismiss';
+
+  @override
+  String get castRetry => 'Try again';
+
+  @override
+  String get castChangeCode => 'Enter the code again';
+
+  @override
+  String get castErrorCodeWrongTitle => 'That cast code is wrong';
+
+  @override
+  String get castErrorCodeWrongBody =>
+      'Check the 6 digits on the other screen and try again. After 5 wrong tries the other device switches to a new code.';
+
+  @override
+  String get castErrorCodeExpiredTitle => 'The cast code has expired';
+
+  @override
+  String get castErrorCodeExpiredBody =>
+      'The code was used or has been replaced. Look at the code on the other screen now and try again.';
+
+  @override
+  String get castErrorRejectedTitle => 'The other side declined the cast';
+
+  @override
+  String get castErrorRejectedBody =>
+      'They tapped Decline, or didn\'t answer in time. Talk to them first, then try again.';
+
+  @override
+  String get castErrorBusyTitle => 'The other device is busy';
+
+  @override
+  String get castErrorBusyBody =>
+      'It is answering another request or receiving another cast. Try again in a moment.';
+
+  @override
+  String get castErrorUnsupportedTitle => 'Casting isn\'t supported here';
+
+  @override
+  String get castErrorUnsupportedBody =>
+      'The other device is on a version that can\'t receive casts, or this device has no screen encoder it can use. Update both devices to the latest version.';
+
+  @override
+  String get castErrorPolicyTitle => 'Casting is turned off by policy';
+
+  @override
+  String get castErrorPolicyBody =>
+      'An administrator has turned off sending or receiving casts. Contact your administrator.';
+
+  @override
+  String get castErrorUnreachableTitle => 'Can\'t reach the other device';
+
+  @override
+  String get castErrorUnreachableBody =>
+      'Make sure it is online, on the same network or able to reach the server, and that no firewall blocks it.';
+
+  @override
+  String get nearAppClosedTitle => 'KubeDesk isn\'t open on the other computer';
+
+  @override
+  String get nearAppClosedBody =>
+      'The computer is on, but the KubeDesk app on it is closed. Open KubeDesk there and try again.';
+
+  @override
+  String get castErrorUnknownTitle => 'Couldn\'t start the cast';
+
+  @override
+  String get castErrorUnknownBody => 'Something went wrong while connecting. Try again.';
+
+  @override
+  String get castReceiveTitle => 'Receive casts';
+
+  @override
+  String get castReceiveBody => 'While on, devices nearby can show their screen on this one.';
+
+  @override
+  String get castReceiveOffNote =>
+      'While it is off, this device doesn\'t appear in other devices\' cast lists.';
+
+  @override
+  String get castCodeLabel => 'Cast code';
+
+  @override
+  String get castCodeHow =>
+      'Ask the sender to type this code under Cast, or to scan the QR code with a phone. A code works once and changes after it is used.';
+
+  @override
+  String get castCodeFresh => 'New code';
+
+  @override
+  String get castCodeCopy => 'Copy code';
+
+  @override
+  String get castCodeCopied => 'Code copied';
+
+  @override
+  String get castQrLabel => 'QR code with the cast code';
+
+  @override
+  String get castTrustedTitle => 'Trusted devices cast directly';
+
+  @override
+  String get castTrustedBody =>
+      'Devices on your account and devices you allowed before can cast here without a code or a confirmation. Off by default.';
+
+  @override
+  String castReceivingNow(String name) {
+    return 'Receiving $name';
+  }
+
+  @override
+  String get castReceivingControl => 'You can operate it';
+
+  @override
+  String get castReceivingShow => 'Show';
+
+  @override
+  String get castStopReceiving => 'Stop receiving';
+
+  @override
+  String get castOfferWindowTitle => 'Incoming cast';
+
+  @override
+  String castOfferHeadline(String name) {
+    return '$name wants to cast to this device';
+  }
+
+  @override
+  String get castOfferSource => 'Showing';
+
+  @override
+  String get castOfferSound => 'Sound';
+
+  @override
+  String get castOfferSoundOn => 'Plays on this device';
+
+  @override
+  String get castOfferSoundOff => 'No sound';
+
+  @override
+  String get castOfferControl => 'Control';
+
+  @override
+  String get castOfferControlOn =>
+      'The sender lets you operate the picture with your keyboard and mouse.';
+
+  @override
+  String get castOfferControlOff => 'View only';
+
+  @override
+  String get castOfferReplaces => 'Allowing ends the cast you are receiving now.';
+
+  @override
+  String get castOfferFirstContact =>
+      'This device has never cast to you before. Allow it only if you know who it is.';
+
+  @override
+  String get castOfferAllow => 'Allow cast';
+
+  @override
+  String castViewerTitle(String name, String source) {
+    return '$name · $source';
+  }
+
+  @override
+  String get castViewerCanControl => 'You can operate this screen';
+
+  @override
+  String get castViewerViewOnly => 'View only';
+
+  @override
+  String get castViewerControlHint => 'The sender lets you operate this screen.';
+
+  @override
+  String get castViewerExitFullscreen => 'Exit full screen';
+
+  @override
+  String get castViewerEnterFullscreen => 'Full screen';
+
+  @override
+  String get castViewerWaiting => 'Waiting for the picture…';
+
+  @override
+  String get castViewerEnded => 'The cast has ended';
+
+  @override
+  String castBarOne(String name) {
+    return 'Casting to $name';
+  }
+
+  @override
+  String castBarMany(String name, int total, int others) {
+    String _temp0 = intl.Intl.pluralLogic(
+      others,
+      locale: localeName,
+      other: '$others other devices',
+      one: '1 other device',
+    );
+    return 'Casting to $name and $_temp0';
+  }
+
+  @override
+  String castBarSource(String source) {
+    return 'Showing $source';
+  }
+
+  @override
+  String get castBarOpen => 'Open';
+
+  @override
+  String get castWindowTitle => 'Casting';
 
   @override
   String get serverSetupAddressLabel => 'Server address';
@@ -5138,6 +5932,294 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsAppHasShortcut => 'Shortcut';
+
+  @override
+  String get secondUseTitle => 'Use another device as a second screen';
+
+  @override
+  String get secondUseBody =>
+      'Pick a device. It shows an extra screen of this computer, and you can work on it with that device\'s touch, mouse and keyboard.';
+
+  @override
+  String get secondUseAction => 'Use as screen';
+
+  @override
+  String get secondDisplayTitle => 'Be the second screen of a computer';
+
+  @override
+  String get secondDisplayBody =>
+      'Connect to a computer and show an extra screen of it on this device.';
+
+  @override
+  String get secondDisplayAction => 'Connect to a computer…';
+
+  @override
+  String get secondNeedsHostTitle => 'This device can only be a second screen';
+
+  @override
+  String get secondUseEmptyTitle => 'No devices to use as a screen yet';
+
+  @override
+  String get secondUseEmptyBody =>
+      'On the other device, turn on “Receive casts” and it will show up here.';
+
+  @override
+  String get secondSessionsTitle => 'Second screens now';
+
+  @override
+  String secondSessionHost(String name) {
+    return '$name is a second screen of this computer';
+  }
+
+  @override
+  String secondSessionDisplay(String name) {
+    return 'This device is a second screen of $name';
+  }
+
+  @override
+  String secondSessionSide(String side, int width, int height) {
+    return '$side of the main screen · $width × $height';
+  }
+
+  @override
+  String get secondPhaseConnecting => 'Connecting…';
+
+  @override
+  String get secondPhaseWaiting => 'Waiting for the other side to accept';
+
+  @override
+  String get secondPhaseLive => 'In use';
+
+  @override
+  String get secondPhaseReconnecting => 'Reconnecting…';
+
+  @override
+  String get secondPhaseEnded => 'Ended';
+
+  @override
+  String get secondStop => 'Stop';
+
+  @override
+  String get secondChangeSide => 'Move it';
+
+  @override
+  String get secondEndedLocal => 'You stopped the second screen.';
+
+  @override
+  String get secondEndedRemote => 'The other device ended the second screen.';
+
+  @override
+  String get secondEndedOther => 'The connection to the other device ended.';
+
+  @override
+  String get secondSideLeft => 'Left';
+
+  @override
+  String get secondSideRight => 'Right';
+
+  @override
+  String get secondSideTop => 'Above';
+
+  @override
+  String get secondSideBottom => 'Below';
+
+  @override
+  String get secondSideMain => 'Main screen';
+
+  @override
+  String get secondSideHostPrompt => 'Where it sits next to the main screen of this computer';
+
+  @override
+  String get secondSideDisplayPrompt =>
+      'Where this device sits next to the main screen of that computer';
+
+  @override
+  String get secondSideHint => 'Moving the pointer across that edge takes it to the second screen.';
+
+  @override
+  String get secondSupportNoDriverTitle => 'The virtual display driver is not installed';
+
+  @override
+  String get secondSupportNoDriverBody =>
+      'To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.';
+
+  @override
+  String get secondSupportOsTooOldTitle => 'This system is too old';
+
+  @override
+  String get secondSupportOsTooOldBody =>
+      'This version of the system can\'t add a virtual display. Update the system, then come back.';
+
+  @override
+  String get secondSupportDisabledTitle => 'Virtual displays are turned off in Settings';
+
+  @override
+  String get secondSupportDisabledBody =>
+      'Turn on “Allow controllers and second screens to use virtual displays” in Settings. The same switch covers matching the screen to a window.';
+
+  @override
+  String get secondSupportPlatformTitle => 'This system can\'t host second screens yet';
+
+  @override
+  String get secondSupportPlatformBody =>
+      'Only Windows and Mac computers can use another device as a second screen. This device can still be the second screen of one of them.';
+
+  @override
+  String get secondSupportPolicyTitle => 'Second screens are turned off by policy';
+
+  @override
+  String get secondSupportPolicyBody =>
+      'An administrator has turned off second screens. Contact your administrator.';
+
+  @override
+  String get secondSupportOpenSettings => 'Open Settings';
+
+  @override
+  String secondUseDialogTitle(String name) {
+    return 'Use $name as a second screen';
+  }
+
+  @override
+  String get secondUseCodeHint =>
+      'Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.';
+
+  @override
+  String get secondUseStart => 'Use as second screen';
+
+  @override
+  String secondUseConnecting(String name) {
+    return 'Connecting to $name…';
+  }
+
+  @override
+  String secondUseWaiting(String name) {
+    return 'Waiting for $name to accept…';
+  }
+
+  @override
+  String secondUseLive(String name) {
+    return '$name is now a second screen';
+  }
+
+  @override
+  String get secondUseLiveBody => 'Drag a window across the edge to move it there.';
+
+  @override
+  String get secondBecomeDialogTitle => 'Be the second screen of a computer';
+
+  @override
+  String get secondBecomeComputer => 'Computer';
+
+  @override
+  String get secondBecomeIdLabel => 'Device ID or address';
+
+  @override
+  String get secondBecomeNearby => 'Found on this network';
+
+  @override
+  String get secondBecomeBook => 'Your devices';
+
+  @override
+  String get secondBecomePassword => 'Password';
+
+  @override
+  String get secondBecomePasswordHint =>
+      'The password of that computer. Without one, the person there has to tap Allow.';
+
+  @override
+  String get secondBecomeStart => 'Connect';
+
+  @override
+  String secondBecomeConnecting(String name) {
+    return 'Connecting to $name…';
+  }
+
+  @override
+  String secondBecomeWaiting(String name) {
+    return 'Waiting for $name to accept…';
+  }
+
+  @override
+  String get secondBecomeNoHost => 'Pick a computer or type its ID.';
+
+  @override
+  String get secondErrorNoDriverTitle => 'No virtual display driver';
+
+  @override
+  String get secondErrorNoDriverBody =>
+      'The computer that would host the screen has no virtual display driver installed.';
+
+  @override
+  String get secondErrorDisabledTitle => 'Virtual displays are turned off';
+
+  @override
+  String get secondErrorDisabledBody =>
+      'Turn on “Allow controllers and second screens to use virtual displays” in Settings on the computer that hosts the screen.';
+
+  @override
+  String get secondErrorPolicyTitle => 'Second screens are turned off by policy';
+
+  @override
+  String get secondErrorPolicyBody =>
+      'An administrator has turned off second screens. Contact your administrator.';
+
+  @override
+  String get secondErrorBusyTitle => 'Already in use';
+
+  @override
+  String get secondErrorBusyBody =>
+      'That computer or device is busy with another second screen. Try again in a moment.';
+
+  @override
+  String get secondErrorRejectedTitle => 'The other side declined';
+
+  @override
+  String get secondErrorRejectedBody =>
+      'They tapped Decline, or didn\'t answer in time. Talk to them first, then try again.';
+
+  @override
+  String get secondErrorUnsupportedTitle => 'Second screens are not supported here';
+
+  @override
+  String get secondErrorUnsupportedBody =>
+      'The other device is on a version that can\'t do this, or this system can\'t host a second screen. Update both devices to the latest version.';
+
+  @override
+  String get secondErrorUnknownTitle => 'Couldn\'t set up the second screen';
+
+  @override
+  String get secondErrorUnknownBody => 'Something went wrong while connecting. Try again.';
+
+  @override
+  String secondSessionToggleTitle(String name) {
+    return 'Also use $name as a second screen';
+  }
+
+  @override
+  String secondSessionToggleBody(String name) {
+    return 'The screen of $name shows an extra screen of this computer.';
+  }
+
+  @override
+  String get secondSessionSideMenu => 'Where it sits';
+
+  @override
+  String get secondSessionToggleFailed => 'Couldn\'t change the second screen. Try again.';
+
+  @override
+  String get secondViewerExit => 'Leave second screen';
+
+  @override
+  String secondViewerReconnecting(String name) {
+    return 'Reconnecting to $name…';
+  }
+
+  @override
+  String get secondViewerReconnectingBody =>
+      'The extra screen stays open for a short while. It is closed if the connection does not come back.';
+
+  @override
+  String get secondViewerEnded => 'The second screen has ended';
 
   @override
   String get homeServerRetryNow => 'Retry now';

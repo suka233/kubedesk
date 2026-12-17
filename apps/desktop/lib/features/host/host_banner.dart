@@ -7,6 +7,8 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../util/second_clock.dart';
 import '../home/home_styles.dart';
+import '../nearby/cast_sender_bar.dart';
+import '../nearby/kvm/kvm_indicator.dart';
 import 'host_disconnect_button.dart';
 import 'host_end_bar.dart';
 import 'host_format.dart';
@@ -42,6 +44,8 @@ class HostBanner extends StatelessWidget {
             );
           },
         ),
+        const CastSenderBar(),
+        const KvmReceivingBar(),
         const HostEndBar(),
         const HostRejectionBar(),
         if (client is HostAgentAccess) _AgentPausedBar(agent: client as HostAgentAccess),

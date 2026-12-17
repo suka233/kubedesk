@@ -61,7 +61,7 @@ Future<MockKubeDeskClient> pumpMobileApp(
   await SettingsController.instance.load();
   MobilePrefs.instance = prefs ?? MobilePrefs();
 
-  await tester.pumpWidget(KdApp(home: home, navigatorKey: navigatorKey));
+  await tester.pumpWidget(KdApp(home: home, navigatorKey: navigatorKey, casts: client.cast));
   if (settle) await tester.pumpAndSettle();
   return client;
 }

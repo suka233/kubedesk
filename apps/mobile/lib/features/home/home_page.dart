@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
@@ -10,9 +9,9 @@ import '../../l10n/l10n.dart';
 import '../../shell/routes.dart';
 import '../account/account_header.dart';
 import '../account/my_devices.dart';
-import '../cast/ios_broadcast.dart';
 import '../connect/connect_flow.dart';
 import '../debug/mock_debug_menu.dart';
+import '../nearby/nearby_entry.dart';
 import '../onboarding/brand_mark.dart';
 import '../scan/scan_page.dart';
 import 'connect_card.dart';
@@ -106,6 +105,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _Header(
               onQuickConnect: (id) => _connect(peerId: id),
               onScan: () => unawaited(AppRoutes.openScan(context)),
+              onNearby: () => unawaited(AppRoutes.openNearby(context)),
               onSettings: () => unawaited(AppRoutes.openSettings(context)),
             ),
             Expanded(
@@ -147,7 +147,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   status,
                                   const SizedBox(height: gutter),
                                   connect,
-                                  if (Platform.isIOS) const IosCastButton(),
+                                  const SizedBox(height: gutter),
+                                  const NearbyEntryCard(),
                                   if (_isAndroid) ...[const SizedBox(height: gutter), device],
                                 ],
                               ),
@@ -167,7 +168,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             status,
                             const SizedBox(height: gutter),
                             connect,
-                            if (Platform.isIOS) const IosCastButton(),
+                            const SizedBox(height: gutter),
+                            const NearbyEntryCard(),
                             const SizedBox(height: KdTokens.s24),
                             myDevices,
                             recent,
@@ -208,10 +210,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.onQuickConnect, required this.onScan, required this.onSettings});
+  const _Header({
+    required this.onQuickConnect,
+    required this.onScan,
+    required this.onNearby,
+    required this.onSettings,
+  });
 
   final ValueChanged<String> onQuickConnect;
   final VoidCallback onScan;
+  final VoidCallback onNearby;
   final VoidCallback onSettings;
 
   @override
@@ -240,6 +248,14 @@ class _Header extends StatelessWidget {
             size: kdMinTouchTarget,
             iconSize: 22,
             onPressed: onScan,
+          ),
+          KdIconButton(
+            key: const ValueKey('home-nearby-button'),
+            icon: Icons.devices_rounded,
+            tooltip: l.nearbyEntryTooltip,
+            size: kdMinTouchTarget,
+            iconSize: 22,
+            onPressed: onNearby,
           ),
           KdIconButton(
             icon: Icons.settings_outlined,

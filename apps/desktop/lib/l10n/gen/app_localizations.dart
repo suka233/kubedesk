@@ -6555,16 +6555,28 @@ abstract class AppLocalizations {
   /// **'Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.'**
   String get hostSupportSettingsNote;
 
-  /// macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window
+  /// macOS only. Switch that lets a desktop controller or a second screen use virtual displays on this computer: add one, make the screen match its window, or extend this computer's desktop to another device
   ///
   /// In en, this message translates to:
-  /// **'Allow controllers to use virtual displays (experimental)'**
+  /// **'Allow controllers and second screens to use virtual displays (experimental)'**
   String get settingsHostSecRemoteVirtualTitle;
+
+  /// Windows only. Same switch as the macOS one, without the experimental note: the virtual display driver is a supported component
+  ///
+  /// In en, this message translates to:
+  /// **'Allow controllers and second screens to use virtual displays'**
+  String get settingsHostSecRemoteVirtualTitleWindows;
+
+  /// No description provided for @settingsHostSecRemoteVirtualHintWindows.
+  ///
+  /// In en, this message translates to:
+  /// **'When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver, which is installed with KubeDesk. Off by default.'**
+  String get settingsHostSecRemoteVirtualHintWindows;
 
   /// No description provided for @settingsHostSecRemoteVirtualHint.
   ///
   /// In en, this message translates to:
-  /// **'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app\'s windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer\'s screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.'**
+  /// **'When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller\'s window, the windows on this computer\'s screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app\'s windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer\'s screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer\'s screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nThe same switch lets another device be a second screen of this computer: a virtual screen is added next to the main one and shown on that device.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.'**
   String get settingsHostSecRemoteVirtualHint;
 
   /// macOS only. Read-only row below the virtual displays switch: the shortcut shown next to it, and the button on the Mac's real screen, put everything back while a controller has the screen matching its window
@@ -7395,6 +7407,618 @@ abstract class AppLocalizations {
   /// **'{version} wasn’t installed: {error}'**
   String installerOutcomeFailedWith(String version, String error);
 
+  /// No description provided for @kvmSwitchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Share keyboard and mouse'**
+  String get kvmSwitchTitle;
+
+  /// No description provided for @kvmSwitchBody.
+  ///
+  /// In en, this message translates to:
+  /// **'When on, several computers share one keyboard and mouse: move the pointer over the edge of the screen and it carries on at the computer next to it.'**
+  String get kvmSwitchBody;
+
+  /// No description provided for @kvmOffNote.
+  ///
+  /// In en, this message translates to:
+  /// **'While it is off, this computer does not capture its keyboard and mouse and does not receive anybody\'s input.'**
+  String get kvmOffNote;
+
+  /// No description provided for @kvmStatusIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Idle'**
+  String get kvmStatusIdle;
+
+  /// No description provided for @kvmStatusSending.
+  ///
+  /// In en, this message translates to:
+  /// **'Input handed to {name}'**
+  String kvmStatusSending(String name);
+
+  /// No description provided for @kvmStatusReceiving.
+  ///
+  /// In en, this message translates to:
+  /// **'Receiving input from {name}'**
+  String kvmStatusReceiving(String name);
+
+  /// No description provided for @kvmPeerUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'another device'**
+  String get kvmPeerUnknown;
+
+  /// No description provided for @kvmCaptureOnlyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This system can only receive'**
+  String get kvmCaptureOnlyTitle;
+
+  /// No description provided for @kvmCaptureOnlyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer can receive the keyboard and mouse of other computers, but it can\'t hand its own keyboard and mouse to them yet.'**
+  String get kvmCaptureOnlyBody;
+
+  /// No description provided for @kvmMembersTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Devices in the group'**
+  String get kvmMembersTitle;
+
+  /// No description provided for @kvmMemberThis.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer'**
+  String get kvmMemberThis;
+
+  /// No description provided for @kvmMemberOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline'**
+  String get kvmMemberOffline;
+
+  /// No description provided for @kvmMemberDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct'**
+  String get kvmMemberDirect;
+
+  /// No description provided for @kvmMemberRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay only'**
+  String get kvmMemberRelay;
+
+  /// No description provided for @kvmMemberRelayTip.
+  ///
+  /// In en, this message translates to:
+  /// **'Only a relayed route exists. Sharing needs a direct connection.'**
+  String get kvmMemberRelayTip;
+
+  /// No description provided for @kvmHandTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Hand over'**
+  String get kvmHandTo;
+
+  /// No description provided for @kvmHandToTip.
+  ///
+  /// In en, this message translates to:
+  /// **'Hand the keyboard and mouse to {name}'**
+  String kvmHandToTip(String name);
+
+  /// No description provided for @kvmTakeBack.
+  ///
+  /// In en, this message translates to:
+  /// **'Take back'**
+  String get kvmTakeBack;
+
+  /// No description provided for @kvmRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name}'**
+  String kvmRemove(String name);
+
+  /// No description provided for @kvmMembersEmptyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No other device has joined'**
+  String get kvmMembersEmptyTitle;
+
+  /// No description provided for @kvmMembersEmptyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Invite a device below. It shows up here once the other side accepts. Turn on keyboard and mouse sharing on that computer too.'**
+  String get kvmMembersEmptyBody;
+
+  /// No description provided for @kvmCandidatesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Devices you can invite'**
+  String get kvmCandidatesTitle;
+
+  /// No description provided for @kvmCandidatesNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No computer to invite right now. Turn on keyboard and mouse sharing on the other computer, and check that both are on the same network.'**
+  String get kvmCandidatesNone;
+
+  /// No description provided for @kvmInvite.
+  ///
+  /// In en, this message translates to:
+  /// **'Invite'**
+  String get kvmInvite;
+
+  /// No description provided for @kvmInvited.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for them to accept…'**
+  String get kvmInvited;
+
+  /// No description provided for @kvmInviteAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Invite again'**
+  String get kvmInviteAgain;
+
+  /// No description provided for @kvmSameAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Same account'**
+  String get kvmSameAccount;
+
+  /// No description provided for @kvmGroupFullNote.
+  ///
+  /// In en, this message translates to:
+  /// **'A group has at most 4 devices. Remove one before inviting another.'**
+  String get kvmGroupFullNote;
+
+  /// No description provided for @kvmLayoutTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Arrangement'**
+  String get kvmLayoutTitle;
+
+  /// No description provided for @kvmLayoutBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag the screens to where they really stand, like the display arrangement of the system. A screen snaps to the edge of another when you let go. Move the pointer over a shared edge to carry on at that device.'**
+  String get kvmLayoutBody;
+
+  /// No description provided for @kvmLayoutKeyboard.
+  ///
+  /// In en, this message translates to:
+  /// **'With the keyboard: select a screen, press Space to pick it up, move it with the arrow keys and press Space again to put it down. Esc cancels.'**
+  String get kvmLayoutKeyboard;
+
+  /// No description provided for @kvmLayoutThis.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer'**
+  String get kvmLayoutThis;
+
+  /// No description provided for @kvmLayoutScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen {n}'**
+  String kvmLayoutScreen(int n);
+
+  /// No description provided for @kvmLayoutScreenLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'{name}, {screen}, {width} × {height}'**
+  String kvmLayoutScreenLabel(String name, String screen, int width, int height);
+
+  /// No description provided for @kvmLayoutAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Line them up'**
+  String get kvmLayoutAuto;
+
+  /// No description provided for @kvmLayoutFloating.
+  ///
+  /// In en, this message translates to:
+  /// **'A screen can\'t stand on its own. It has to touch another screen.'**
+  String get kvmLayoutFloating;
+
+  /// No description provided for @kvmLayoutDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'That would cut some screens off from the others. Every screen has to be connected to the rest.'**
+  String get kvmLayoutDisconnected;
+
+  /// No description provided for @kvmLayoutNoRoom.
+  ///
+  /// In en, this message translates to:
+  /// **'There is no room for it there. It went back.'**
+  String get kvmLayoutNoRoom;
+
+  /// No description provided for @kvmLayoutSplit.
+  ///
+  /// In en, this message translates to:
+  /// **'Some screens are not connected to the others yet. Drag them next to the rest.'**
+  String get kvmLayoutSplit;
+
+  /// No description provided for @kvmLayoutPickedUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Picked up. Move it with the arrow keys, Space puts it down.'**
+  String get kvmLayoutPickedUp;
+
+  /// No description provided for @kvmSettingsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings'**
+  String get kvmSettingsTitle;
+
+  /// No description provided for @kvmHotkeyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Emergency release shortcut'**
+  String get kvmHotkeyTitle;
+
+  /// No description provided for @kvmHotkeyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'While the keyboard and mouse are on another device, this brings them back at once.'**
+  String get kvmHotkeyBody;
+
+  /// No description provided for @kvmHotkeyRecord.
+  ///
+  /// In en, this message translates to:
+  /// **'Record new'**
+  String get kvmHotkeyRecord;
+
+  /// No description provided for @kvmHotkeyRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Press the new keys…'**
+  String get kvmHotkeyRecording;
+
+  /// No description provided for @kvmHotkeyNeedsModifier.
+  ///
+  /// In en, this message translates to:
+  /// **'Include at least one of Ctrl, Alt, Shift or Cmd, plus one other key.'**
+  String get kvmHotkeyNeedsModifier;
+
+  /// No description provided for @kvmHotkeyKeyUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'That key can\'t be used. Try another one.'**
+  String get kvmHotkeyKeyUnsupported;
+
+  /// No description provided for @kvmHotkeyRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'That shortcut can\'t be used. Try another one.'**
+  String get kvmHotkeyRejected;
+
+  /// No description provided for @kvmModifierTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold Shift to switch'**
+  String get kvmModifierTitle;
+
+  /// No description provided for @kvmModifierBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The pointer only carries on at the next device when Shift is held as it reaches the edge. Keeps you from slipping off by accident.'**
+  String get kvmModifierBody;
+
+  /// No description provided for @kvmTranslateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Match typed characters'**
+  String get kvmTranslateTitle;
+
+  /// No description provided for @kvmTranslateBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Off: keys are matched by their position (best for shortcuts and games). On: printable keys type the same character the keyboard shows, which helps when the layouts differ. Dead keys and input methods work better with it off.'**
+  String get kvmTranslateBody;
+
+  /// No description provided for @kvmSwapTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Swap Ctrl and Command with {name}'**
+  String kvmSwapTitle(String name);
+
+  /// No description provided for @kvmSwapBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The Ctrl key of Windows works as Command on the Mac, so copy and paste feel the same on both.'**
+  String get kvmSwapBody;
+
+  /// No description provided for @kvmLeave.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave group'**
+  String get kvmLeave;
+
+  /// No description provided for @kvmLeaveBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer stops sharing its keyboard and mouse with the group.'**
+  String get kvmLeaveBody;
+
+  /// No description provided for @kvmLeaveConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave the group?'**
+  String get kvmLeaveConfirmTitle;
+
+  /// No description provided for @kvmLeaveConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'You will have to be invited again to join.'**
+  String get kvmLeaveConfirmBody;
+
+  /// No description provided for @kvmRemoveConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name}?'**
+  String kvmRemoveConfirmTitle(String name);
+
+  /// No description provided for @kvmRemoveConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} stops sharing the keyboard and mouse with this computer. Invite it again to bring it back.'**
+  String kvmRemoveConfirmBody(String name);
+
+  /// No description provided for @kvmRemoveConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get kvmRemoveConfirm;
+
+  /// No description provided for @kvmPermAccessTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility permission needed'**
+  String get kvmPermAccessTitle;
+
+  /// No description provided for @kvmPermAccessBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing has to control the keyboard and mouse. In System Settings > Privacy & Security > Accessibility, switch KubeDesk on.'**
+  String get kvmPermAccessBody;
+
+  /// No description provided for @kvmPermInputTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Input Monitoring permission needed'**
+  String get kvmPermInputTitle;
+
+  /// No description provided for @kvmPermInputBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing has to see what you type and click. In System Settings > Privacy & Security > Input Monitoring, switch KubeDesk on.'**
+  String get kvmPermInputBody;
+
+  /// No description provided for @kvmPermBothTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Two system permissions needed'**
+  String get kvmPermBothTitle;
+
+  /// No description provided for @kvmPermBothBody.
+  ///
+  /// In en, this message translates to:
+  /// **'In System Settings > Privacy & Security, switch KubeDesk on under both Accessibility and Input Monitoring.'**
+  String get kvmPermBothBody;
+
+  /// No description provided for @kvmPermOpenAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Accessibility settings'**
+  String get kvmPermOpenAccess;
+
+  /// No description provided for @kvmPermOpenInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Input Monitoring settings'**
+  String get kvmPermOpenInput;
+
+  /// No description provided for @kvmPermRestartHint.
+  ///
+  /// In en, this message translates to:
+  /// **'If nothing changes here after you allow it, quit KubeDesk and open it again.'**
+  String get kvmPermRestartHint;
+
+  /// No description provided for @kvmPermOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t open System Settings. Open it by hand.'**
+  String get kvmPermOpenFailed;
+
+  /// No description provided for @kvmSecureTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'An app is taking a password'**
+  String get kvmSecureTitle;
+
+  /// No description provided for @kvmSecureBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The keyboard can\'t be handed to other devices for now. It works again once the password field is closed.'**
+  String get kvmSecureBody;
+
+  /// No description provided for @kvmErrorNeedsDirectTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'A direct connection is needed'**
+  String get kvmErrorNeedsDirectTitle;
+
+  /// No description provided for @kvmErrorNeedsDirectBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing only works over a direct connection on the local network or in your private network. A relay or a proxy adds too much delay, so it is not used. Put both computers on the same network, turn off the proxy, or wait until the private network has a direct route, then try again.'**
+  String get kvmErrorNeedsDirectBody;
+
+  /// No description provided for @kvmErrorPermissionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'A system permission is missing'**
+  String get kvmErrorPermissionTitle;
+
+  /// No description provided for @kvmErrorPermissionBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Accessibility and Input Monitoring for KubeDesk in System Settings first, as described above.'**
+  String get kvmErrorPermissionBody;
+
+  /// No description provided for @kvmErrorRejectedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'It did not work out'**
+  String get kvmErrorRejectedTitle;
+
+  /// No description provided for @kvmErrorRejectedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other side did not agree, or it is not a good moment to hand over the keyboard (for example a password is being typed). Try again in a moment.'**
+  String get kvmErrorRejectedBody;
+
+  /// No description provided for @kvmErrorUnsupportedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing is not available here'**
+  String get kvmErrorUnsupportedTitle;
+
+  /// No description provided for @kvmErrorUnsupportedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This system or version does not support it yet, or keyboard and mouse sharing is switched off.'**
+  String get kvmErrorUnsupportedBody;
+
+  /// No description provided for @kvmErrorPolicyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Turned off by policy'**
+  String get kvmErrorPolicyTitle;
+
+  /// No description provided for @kvmErrorPolicyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'An administrator has turned off keyboard and mouse sharing. Contact your administrator.'**
+  String get kvmErrorPolicyBody;
+
+  /// No description provided for @kvmErrorGroupFullTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The group is full'**
+  String get kvmErrorGroupFullTitle;
+
+  /// No description provided for @kvmErrorGroupFullBody.
+  ///
+  /// In en, this message translates to:
+  /// **'A group has at most 4 devices. Remove one, then invite the new one.'**
+  String get kvmErrorGroupFullBody;
+
+  /// No description provided for @kvmErrorUnknownTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'That did not work'**
+  String get kvmErrorUnknownTitle;
+
+  /// No description provided for @kvmErrorUnknownBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong. Try again.'**
+  String get kvmErrorUnknownBody;
+
+  /// No description provided for @kvmErrorDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get kvmErrorDismiss;
+
+  /// No description provided for @kvmInviteWindowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing invitation'**
+  String get kvmInviteWindowTitle;
+
+  /// No description provided for @kvmInviteHeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} invites you to share keyboard and mouse'**
+  String kvmInviteHeadline(String name);
+
+  /// No description provided for @kvmInviteExplain.
+  ///
+  /// In en, this message translates to:
+  /// **'If you agree, the other computer can take over your keyboard and mouse when its pointer reaches the edge of its screen, and your keyboard and mouse can control it the same way.'**
+  String get kvmInviteExplain;
+
+  /// No description provided for @kvmInviteClipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Each time the keyboard and mouse change hands, the clipboard is copied across once.'**
+  String get kvmInviteClipboard;
+
+  /// No description provided for @kvmInviteSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'System'**
+  String get kvmInviteSystem;
+
+  /// No description provided for @kvmInviteCareful.
+  ///
+  /// In en, this message translates to:
+  /// **'Agree only if you know this device.'**
+  String get kvmInviteCareful;
+
+  /// No description provided for @kvmInviteAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Agree'**
+  String get kvmInviteAllow;
+
+  /// No description provided for @kvmIndicatorWindowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Keyboard and mouse sharing'**
+  String get kvmIndicatorWindowTitle;
+
+  /// No description provided for @kvmHandoverTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The keyboard and mouse are on {name}'**
+  String kvmHandoverTitle(String name);
+
+  /// No description provided for @kvmHandoverBack.
+  ///
+  /// In en, this message translates to:
+  /// **'Move the pointer back over the edge, or press'**
+  String get kvmHandoverBack;
+
+  /// No description provided for @kvmReceivingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is using this computer\'s keyboard and mouse'**
+  String kvmReceivingTitle(String name);
+
+  /// No description provided for @kvmReceivingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This is the keyboard and mouse sharing you agreed to.'**
+  String get kvmReceivingBody;
+
+  /// No description provided for @kvmReceivingOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off sharing'**
+  String get kvmReceivingOff;
+
+  /// No description provided for @kvmBarReceiving.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is controlling this computer with its keyboard and mouse (sharing)'**
+  String kvmBarReceiving(String name);
+
   /// No description provided for @hostServiceTitle.
   ///
   /// In en, this message translates to:
@@ -7778,6 +8402,744 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Turn on both for {product} so others can see and control this Mac. The background agent is authorised separately.'**
   String permissionGuideDesktopHint(String product);
+
+  /// No description provided for @nearbyEntryTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Nearby devices'**
+  String get nearbyEntryTooltip;
+
+  /// No description provided for @nearbyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Nearby devices'**
+  String get nearbyTitle;
+
+  /// No description provided for @nearbySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast, extend your screen and share a keyboard and mouse between devices close to you.'**
+  String get nearbySubtitle;
+
+  /// No description provided for @nearbyBack.
+  ///
+  /// In en, this message translates to:
+  /// **'Back'**
+  String get nearbyBack;
+
+  /// No description provided for @nearbySecondScreenTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Second screen'**
+  String get nearbySecondScreenTitle;
+
+  /// No description provided for @nearbySecondScreenBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a tablet, a phone or another computer as an extra display for this one.'**
+  String get nearbySecondScreenBody;
+
+  /// No description provided for @nearbyKeyboardTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Keyboard and mouse across screens'**
+  String get nearbyKeyboardTitle;
+
+  /// No description provided for @nearbyKeyboardBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Move one keyboard and mouse between several computers as if they were one.'**
+  String get nearbyKeyboardBody;
+
+  /// No description provided for @nearbyLanHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Want to show this screen on a device nearby? Open Nearby devices.'**
+  String get nearbyLanHint;
+
+  /// No description provided for @nearbyLanAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Nearby devices'**
+  String get nearbyLanAction;
+
+  /// No description provided for @castTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast'**
+  String get castTitle;
+
+  /// No description provided for @castBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Show a screen or a window of this device on another one nearby, or receive what others cast to this one.'**
+  String get castBody;
+
+  /// No description provided for @castSendTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast to other devices'**
+  String get castSendTitle;
+
+  /// No description provided for @castReceiveHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Receive from other devices'**
+  String get castReceiveHeading;
+
+  /// No description provided for @castSearching.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking for devices…'**
+  String get castSearching;
+
+  /// No description provided for @castGroupLan.
+  ///
+  /// In en, this message translates to:
+  /// **'On this network'**
+  String get castGroupLan;
+
+  /// No description provided for @castGroupBook.
+  ///
+  /// In en, this message translates to:
+  /// **'Your devices'**
+  String get castGroupBook;
+
+  /// No description provided for @castReachServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Via the server'**
+  String get castReachServer;
+
+  /// No description provided for @castTargetReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready to receive'**
+  String get castTargetReady;
+
+  /// No description provided for @castTargetNotReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Receiving is off'**
+  String get castTargetNotReady;
+
+  /// No description provided for @castTargetNotReadyTip.
+  ///
+  /// In en, this message translates to:
+  /// **'This device doesn\'t say it is receiving casts. It may need “Receive casts” turned on first.'**
+  String get castTargetNotReadyTip;
+
+  /// No description provided for @castTargetOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline'**
+  String get castTargetOffline;
+
+  /// No description provided for @castTargetTrusted.
+  ///
+  /// In en, this message translates to:
+  /// **'Trusted'**
+  String get castTargetTrusted;
+
+  /// No description provided for @castTargetAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast'**
+  String get castTargetAction;
+
+  /// No description provided for @castTargetActionTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast to {name}'**
+  String castTargetActionTo(String name);
+
+  /// No description provided for @castEmptyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No devices to cast to yet'**
+  String get castEmptyTitle;
+
+  /// No description provided for @castEmptyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'On the other device, turn on “Receive casts” and it will show up here. Both devices need to be on the same network, or signed in to the same account.'**
+  String get castEmptyBody;
+
+  /// No description provided for @castDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast to {name}'**
+  String castDialogTitle(String name);
+
+  /// No description provided for @castContentTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'What to cast'**
+  String get castContentTitle;
+
+  /// No description provided for @castContentScreens.
+  ///
+  /// In en, this message translates to:
+  /// **'Screens'**
+  String get castContentScreens;
+
+  /// No description provided for @castContentWindows.
+  ///
+  /// In en, this message translates to:
+  /// **'Windows'**
+  String get castContentWindows;
+
+  /// No description provided for @castContentSingle.
+  ///
+  /// In en, this message translates to:
+  /// **'The whole screen'**
+  String get castContentSingle;
+
+  /// No description provided for @castContentLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading what can be cast…'**
+  String get castContentLoading;
+
+  /// No description provided for @castContentNone.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing can be cast from this device right now. Check that KubeDesk may record the screen.'**
+  String get castContentNone;
+
+  /// No description provided for @castContentSize.
+  ///
+  /// In en, this message translates to:
+  /// **'{width} × {height}'**
+  String castContentSize(int width, int height);
+
+  /// No description provided for @castOptionsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Options'**
+  String get castOptionsTitle;
+
+  /// No description provided for @castOptionAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Include sound'**
+  String get castOptionAudio;
+
+  /// No description provided for @castOptionAudioBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Play the sound of this device on the other one.'**
+  String get castOptionAudioBody;
+
+  /// No description provided for @castOptionControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Let them control this device'**
+  String get castOptionControl;
+
+  /// No description provided for @castOptionControlBody.
+  ///
+  /// In en, this message translates to:
+  /// **'They can use their keyboard and mouse on this device. Only turn this on for someone you fully trust. Off by default.'**
+  String get castOptionControlBody;
+
+  /// No description provided for @castCodeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast code'**
+  String get castCodeTitle;
+
+  /// No description provided for @castCodeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.'**
+  String get castCodeHint;
+
+  /// No description provided for @castCodeTrusted.
+  ///
+  /// In en, this message translates to:
+  /// **'This is one of your trusted devices, so you can start without a code. If it has not turned on “Trusted devices cast directly”, the other side has to tap Allow.'**
+  String get castCodeTrusted;
+
+  /// No description provided for @castCodeUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a code instead'**
+  String get castCodeUse;
+
+  /// No description provided for @castCodeInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'A cast code has 6 digits.'**
+  String get castCodeInvalid;
+
+  /// No description provided for @castCodeSemantics.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast code, 6 digits'**
+  String get castCodeSemantics;
+
+  /// No description provided for @castStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start casting'**
+  String get castStart;
+
+  /// No description provided for @castPhaseConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting to {name}…'**
+  String castPhaseConnecting(String name);
+
+  /// No description provided for @castPhaseWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {name} to accept…'**
+  String castPhaseWaiting(String name);
+
+  /// No description provided for @castPhaseWaitingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask them to tap Allow on their screen.'**
+  String get castPhaseWaitingBody;
+
+  /// No description provided for @castPhaseBroadcast.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for the broadcast to start…'**
+  String get castPhaseBroadcast;
+
+  /// No description provided for @castPhaseBroadcastBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap Start Broadcast to begin. You can stop it any time from Control Center.'**
+  String get castPhaseBroadcastBody;
+
+  /// No description provided for @castPhaseLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Casting to {name}'**
+  String castPhaseLive(String name);
+
+  /// No description provided for @castPhaseEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast ended'**
+  String get castPhaseEnded;
+
+  /// No description provided for @castEndedLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'You stopped casting.'**
+  String get castEndedLocal;
+
+  /// No description provided for @castEndedRemote.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device stopped the cast.'**
+  String get castEndedRemote;
+
+  /// No description provided for @castEndedOther.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection to the other device ended.'**
+  String get castEndedOther;
+
+  /// No description provided for @castSendingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Casting now'**
+  String get castSendingTitle;
+
+  /// No description provided for @castSendingScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Their screen: {width} × {height}, {rate} Hz'**
+  String castSendingScreen(int width, int height, int rate);
+
+  /// No description provided for @castStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop casting'**
+  String get castStop;
+
+  /// No description provided for @castStopShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get castStopShort;
+
+  /// No description provided for @castStopAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop all'**
+  String get castStopAll;
+
+  /// No description provided for @castDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get castDismiss;
+
+  /// No description provided for @castRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get castRetry;
+
+  /// No description provided for @castChangeCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the code again'**
+  String get castChangeCode;
+
+  /// No description provided for @castErrorCodeWrongTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'That cast code is wrong'**
+  String get castErrorCodeWrongTitle;
+
+  /// No description provided for @castErrorCodeWrongBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the 6 digits on the other screen and try again. After 5 wrong tries the other device switches to a new code.'**
+  String get castErrorCodeWrongBody;
+
+  /// No description provided for @castErrorCodeExpiredTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The cast code has expired'**
+  String get castErrorCodeExpiredTitle;
+
+  /// No description provided for @castErrorCodeExpiredBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The code was used or has been replaced. Look at the code on the other screen now and try again.'**
+  String get castErrorCodeExpiredBody;
+
+  /// No description provided for @castErrorRejectedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The other side declined the cast'**
+  String get castErrorRejectedTitle;
+
+  /// No description provided for @castErrorRejectedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'They tapped Decline, or didn\'t answer in time. Talk to them first, then try again.'**
+  String get castErrorRejectedBody;
+
+  /// No description provided for @castErrorBusyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device is busy'**
+  String get castErrorBusyTitle;
+
+  /// No description provided for @castErrorBusyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'It is answering another request or receiving another cast. Try again in a moment.'**
+  String get castErrorBusyBody;
+
+  /// No description provided for @castErrorUnsupportedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Casting isn\'t supported here'**
+  String get castErrorUnsupportedTitle;
+
+  /// No description provided for @castErrorUnsupportedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device is on a version that can\'t receive casts, or this device has no screen encoder it can use. Update both devices to the latest version.'**
+  String get castErrorUnsupportedBody;
+
+  /// No description provided for @castErrorPolicyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Casting is turned off by policy'**
+  String get castErrorPolicyTitle;
+
+  /// No description provided for @castErrorPolicyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'An administrator has turned off sending or receiving casts. Contact your administrator.'**
+  String get castErrorPolicyBody;
+
+  /// No description provided for @castErrorUnreachableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t reach the other device'**
+  String get castErrorUnreachableTitle;
+
+  /// No description provided for @castErrorUnreachableBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Make sure it is online, on the same network or able to reach the server, and that no firewall blocks it.'**
+  String get castErrorUnreachableBody;
+
+  /// No description provided for @nearAppClosedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'KubeDesk isn\'t open on the other computer'**
+  String get nearAppClosedTitle;
+
+  /// No description provided for @nearAppClosedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The computer is on, but the KubeDesk app on it is closed. Open KubeDesk there and try again.'**
+  String get nearAppClosedBody;
+
+  /// No description provided for @castErrorUnknownTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t start the cast'**
+  String get castErrorUnknownTitle;
+
+  /// No description provided for @castErrorUnknownBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong while connecting. Try again.'**
+  String get castErrorUnknownBody;
+
+  /// No description provided for @castReceiveTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Receive casts'**
+  String get castReceiveTitle;
+
+  /// No description provided for @castReceiveBody.
+  ///
+  /// In en, this message translates to:
+  /// **'While on, devices nearby can show their screen on this one.'**
+  String get castReceiveBody;
+
+  /// No description provided for @castReceiveOffNote.
+  ///
+  /// In en, this message translates to:
+  /// **'While it is off, this device doesn\'t appear in other devices\' cast lists.'**
+  String get castReceiveOffNote;
+
+  /// No description provided for @castCodeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cast code'**
+  String get castCodeLabel;
+
+  /// No description provided for @castCodeHow.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask the sender to type this code under Cast, or to scan the QR code with a phone. A code works once and changes after it is used.'**
+  String get castCodeHow;
+
+  /// No description provided for @castCodeFresh.
+  ///
+  /// In en, this message translates to:
+  /// **'New code'**
+  String get castCodeFresh;
+
+  /// No description provided for @castCodeCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy code'**
+  String get castCodeCopy;
+
+  /// No description provided for @castCodeCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Code copied'**
+  String get castCodeCopied;
+
+  /// No description provided for @castQrLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'QR code with the cast code'**
+  String get castQrLabel;
+
+  /// No description provided for @castTrustedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Trusted devices cast directly'**
+  String get castTrustedTitle;
+
+  /// No description provided for @castTrustedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Devices on your account and devices you allowed before can cast here without a code or a confirmation. Off by default.'**
+  String get castTrustedBody;
+
+  /// No description provided for @castReceivingNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Receiving {name}'**
+  String castReceivingNow(String name);
+
+  /// No description provided for @castReceivingControl.
+  ///
+  /// In en, this message translates to:
+  /// **'You can operate it'**
+  String get castReceivingControl;
+
+  /// No description provided for @castReceivingShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show'**
+  String get castReceivingShow;
+
+  /// No description provided for @castStopReceiving.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop receiving'**
+  String get castStopReceiving;
+
+  /// No description provided for @castOfferWindowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming cast'**
+  String get castOfferWindowTitle;
+
+  /// No description provided for @castOfferHeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} wants to cast to this device'**
+  String castOfferHeadline(String name);
+
+  /// No description provided for @castOfferSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing'**
+  String get castOfferSource;
+
+  /// No description provided for @castOfferSound.
+  ///
+  /// In en, this message translates to:
+  /// **'Sound'**
+  String get castOfferSound;
+
+  /// No description provided for @castOfferSoundOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Plays on this device'**
+  String get castOfferSoundOn;
+
+  /// No description provided for @castOfferSoundOff.
+  ///
+  /// In en, this message translates to:
+  /// **'No sound'**
+  String get castOfferSoundOff;
+
+  /// No description provided for @castOfferControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Control'**
+  String get castOfferControl;
+
+  /// No description provided for @castOfferControlOn.
+  ///
+  /// In en, this message translates to:
+  /// **'The sender lets you operate the picture with your keyboard and mouse.'**
+  String get castOfferControlOn;
+
+  /// No description provided for @castOfferControlOff.
+  ///
+  /// In en, this message translates to:
+  /// **'View only'**
+  String get castOfferControlOff;
+
+  /// No description provided for @castOfferReplaces.
+  ///
+  /// In en, this message translates to:
+  /// **'Allowing ends the cast you are receiving now.'**
+  String get castOfferReplaces;
+
+  /// No description provided for @castOfferFirstContact.
+  ///
+  /// In en, this message translates to:
+  /// **'This device has never cast to you before. Allow it only if you know who it is.'**
+  String get castOfferFirstContact;
+
+  /// No description provided for @castOfferAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow cast'**
+  String get castOfferAllow;
+
+  /// No description provided for @castViewerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} · {source}'**
+  String castViewerTitle(String name, String source);
+
+  /// No description provided for @castViewerCanControl.
+  ///
+  /// In en, this message translates to:
+  /// **'You can operate this screen'**
+  String get castViewerCanControl;
+
+  /// No description provided for @castViewerViewOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'View only'**
+  String get castViewerViewOnly;
+
+  /// No description provided for @castViewerControlHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The sender lets you operate this screen.'**
+  String get castViewerControlHint;
+
+  /// No description provided for @castViewerExitFullscreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit full screen'**
+  String get castViewerExitFullscreen;
+
+  /// No description provided for @castViewerEnterFullscreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Full screen'**
+  String get castViewerEnterFullscreen;
+
+  /// No description provided for @castViewerWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for the picture…'**
+  String get castViewerWaiting;
+
+  /// No description provided for @castViewerEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'The cast has ended'**
+  String get castViewerEnded;
+
+  /// No description provided for @castBarOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Casting to {name}'**
+  String castBarOne(String name);
+
+  /// No description provided for @castBarMany.
+  ///
+  /// In en, this message translates to:
+  /// **'Casting to {name} and {others, plural, =1{1 other device} other{{others} other devices}}'**
+  String castBarMany(String name, int total, int others);
+
+  /// No description provided for @castBarSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing {source}'**
+  String castBarSource(String source);
+
+  /// No description provided for @castBarOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get castBarOpen;
+
+  /// No description provided for @castWindowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Casting'**
+  String get castWindowTitle;
 
   /// No description provided for @serverSetupAddressLabel.
   ///
@@ -8576,6 +9938,498 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Shortcut'**
   String get settingsAppHasShortcut;
+
+  /// No description provided for @secondUseTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use another device as a second screen'**
+  String get secondUseTitle;
+
+  /// No description provided for @secondUseBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick a device. It shows an extra screen of this computer, and you can work on it with that device\'s touch, mouse and keyboard.'**
+  String get secondUseBody;
+
+  /// No description provided for @secondUseAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Use as screen'**
+  String get secondUseAction;
+
+  /// No description provided for @secondDisplayTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Be the second screen of a computer'**
+  String get secondDisplayTitle;
+
+  /// No description provided for @secondDisplayBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to a computer and show an extra screen of it on this device.'**
+  String get secondDisplayBody;
+
+  /// No description provided for @secondDisplayAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to a computer…'**
+  String get secondDisplayAction;
+
+  /// No description provided for @secondNeedsHostTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This device can only be a second screen'**
+  String get secondNeedsHostTitle;
+
+  /// No description provided for @secondUseEmptyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No devices to use as a screen yet'**
+  String get secondUseEmptyTitle;
+
+  /// No description provided for @secondUseEmptyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'On the other device, turn on “Receive casts” and it will show up here.'**
+  String get secondUseEmptyBody;
+
+  /// No description provided for @secondSessionsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Second screens now'**
+  String get secondSessionsTitle;
+
+  /// No description provided for @secondSessionHost.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is a second screen of this computer'**
+  String secondSessionHost(String name);
+
+  /// No description provided for @secondSessionDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'This device is a second screen of {name}'**
+  String secondSessionDisplay(String name);
+
+  /// No description provided for @secondSessionSide.
+  ///
+  /// In en, this message translates to:
+  /// **'{side} of the main screen · {width} × {height}'**
+  String secondSessionSide(String side, int width, int height);
+
+  /// No description provided for @secondPhaseConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting…'**
+  String get secondPhaseConnecting;
+
+  /// No description provided for @secondPhaseWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for the other side to accept'**
+  String get secondPhaseWaiting;
+
+  /// No description provided for @secondPhaseLive.
+  ///
+  /// In en, this message translates to:
+  /// **'In use'**
+  String get secondPhaseLive;
+
+  /// No description provided for @secondPhaseReconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting…'**
+  String get secondPhaseReconnecting;
+
+  /// No description provided for @secondPhaseEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'Ended'**
+  String get secondPhaseEnded;
+
+  /// No description provided for @secondStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get secondStop;
+
+  /// No description provided for @secondChangeSide.
+  ///
+  /// In en, this message translates to:
+  /// **'Move it'**
+  String get secondChangeSide;
+
+  /// No description provided for @secondEndedLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'You stopped the second screen.'**
+  String get secondEndedLocal;
+
+  /// No description provided for @secondEndedRemote.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device ended the second screen.'**
+  String get secondEndedRemote;
+
+  /// No description provided for @secondEndedOther.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection to the other device ended.'**
+  String get secondEndedOther;
+
+  /// No description provided for @secondSideLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Left'**
+  String get secondSideLeft;
+
+  /// No description provided for @secondSideRight.
+  ///
+  /// In en, this message translates to:
+  /// **'Right'**
+  String get secondSideRight;
+
+  /// No description provided for @secondSideTop.
+  ///
+  /// In en, this message translates to:
+  /// **'Above'**
+  String get secondSideTop;
+
+  /// No description provided for @secondSideBottom.
+  ///
+  /// In en, this message translates to:
+  /// **'Below'**
+  String get secondSideBottom;
+
+  /// No description provided for @secondSideMain.
+  ///
+  /// In en, this message translates to:
+  /// **'Main screen'**
+  String get secondSideMain;
+
+  /// No description provided for @secondSideHostPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Where it sits next to the main screen of this computer'**
+  String get secondSideHostPrompt;
+
+  /// No description provided for @secondSideDisplayPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Where this device sits next to the main screen of that computer'**
+  String get secondSideDisplayPrompt;
+
+  /// No description provided for @secondSideHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Moving the pointer across that edge takes it to the second screen.'**
+  String get secondSideHint;
+
+  /// No description provided for @secondSupportNoDriverTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The virtual display driver is not installed'**
+  String get secondSupportNoDriverTitle;
+
+  /// No description provided for @secondSupportNoDriverBody.
+  ///
+  /// In en, this message translates to:
+  /// **'To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.'**
+  String get secondSupportNoDriverBody;
+
+  /// No description provided for @secondSupportOsTooOldTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This system is too old'**
+  String get secondSupportOsTooOldTitle;
+
+  /// No description provided for @secondSupportOsTooOldBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This version of the system can\'t add a virtual display. Update the system, then come back.'**
+  String get secondSupportOsTooOldBody;
+
+  /// No description provided for @secondSupportDisabledTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual displays are turned off in Settings'**
+  String get secondSupportDisabledTitle;
+
+  /// No description provided for @secondSupportDisabledBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on “Allow controllers and second screens to use virtual displays” in Settings. The same switch covers matching the screen to a window.'**
+  String get secondSupportDisabledBody;
+
+  /// No description provided for @secondSupportPlatformTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This system can\'t host second screens yet'**
+  String get secondSupportPlatformTitle;
+
+  /// No description provided for @secondSupportPlatformBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Only Windows and Mac computers can use another device as a second screen. This device can still be the second screen of one of them.'**
+  String get secondSupportPlatformBody;
+
+  /// No description provided for @secondSupportPolicyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Second screens are turned off by policy'**
+  String get secondSupportPolicyTitle;
+
+  /// No description provided for @secondSupportPolicyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'An administrator has turned off second screens. Contact your administrator.'**
+  String get secondSupportPolicyBody;
+
+  /// No description provided for @secondSupportOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Settings'**
+  String get secondSupportOpenSettings;
+
+  /// No description provided for @secondUseDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use {name} as a second screen'**
+  String secondUseDialogTitle(String name);
+
+  /// No description provided for @secondUseCodeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.'**
+  String get secondUseCodeHint;
+
+  /// No description provided for @secondUseStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Use as second screen'**
+  String get secondUseStart;
+
+  /// No description provided for @secondUseConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting to {name}…'**
+  String secondUseConnecting(String name);
+
+  /// No description provided for @secondUseWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {name} to accept…'**
+  String secondUseWaiting(String name);
+
+  /// No description provided for @secondUseLive.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is now a second screen'**
+  String secondUseLive(String name);
+
+  /// No description provided for @secondUseLiveBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag a window across the edge to move it there.'**
+  String get secondUseLiveBody;
+
+  /// No description provided for @secondBecomeDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Be the second screen of a computer'**
+  String get secondBecomeDialogTitle;
+
+  /// No description provided for @secondBecomeComputer.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer'**
+  String get secondBecomeComputer;
+
+  /// No description provided for @secondBecomeIdLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Device ID or address'**
+  String get secondBecomeIdLabel;
+
+  /// No description provided for @secondBecomeNearby.
+  ///
+  /// In en, this message translates to:
+  /// **'Found on this network'**
+  String get secondBecomeNearby;
+
+  /// No description provided for @secondBecomeBook.
+  ///
+  /// In en, this message translates to:
+  /// **'Your devices'**
+  String get secondBecomeBook;
+
+  /// No description provided for @secondBecomePassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Password'**
+  String get secondBecomePassword;
+
+  /// No description provided for @secondBecomePasswordHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The password of that computer. Without one, the person there has to tap Allow.'**
+  String get secondBecomePasswordHint;
+
+  /// No description provided for @secondBecomeStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get secondBecomeStart;
+
+  /// No description provided for @secondBecomeConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting to {name}…'**
+  String secondBecomeConnecting(String name);
+
+  /// No description provided for @secondBecomeWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {name} to accept…'**
+  String secondBecomeWaiting(String name);
+
+  /// No description provided for @secondBecomeNoHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick a computer or type its ID.'**
+  String get secondBecomeNoHost;
+
+  /// No description provided for @secondErrorNoDriverTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No virtual display driver'**
+  String get secondErrorNoDriverTitle;
+
+  /// No description provided for @secondErrorNoDriverBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The computer that would host the screen has no virtual display driver installed.'**
+  String get secondErrorNoDriverBody;
+
+  /// No description provided for @secondErrorDisabledTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual displays are turned off'**
+  String get secondErrorDisabledTitle;
+
+  /// No description provided for @secondErrorDisabledBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on “Allow controllers and second screens to use virtual displays” in Settings on the computer that hosts the screen.'**
+  String get secondErrorDisabledBody;
+
+  /// No description provided for @secondErrorPolicyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Second screens are turned off by policy'**
+  String get secondErrorPolicyTitle;
+
+  /// No description provided for @secondErrorPolicyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'An administrator has turned off second screens. Contact your administrator.'**
+  String get secondErrorPolicyBody;
+
+  /// No description provided for @secondErrorBusyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Already in use'**
+  String get secondErrorBusyTitle;
+
+  /// No description provided for @secondErrorBusyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'That computer or device is busy with another second screen. Try again in a moment.'**
+  String get secondErrorBusyBody;
+
+  /// No description provided for @secondErrorRejectedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The other side declined'**
+  String get secondErrorRejectedTitle;
+
+  /// No description provided for @secondErrorRejectedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'They tapped Decline, or didn\'t answer in time. Talk to them first, then try again.'**
+  String get secondErrorRejectedBody;
+
+  /// No description provided for @secondErrorUnsupportedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Second screens are not supported here'**
+  String get secondErrorUnsupportedTitle;
+
+  /// No description provided for @secondErrorUnsupportedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device is on a version that can\'t do this, or this system can\'t host a second screen. Update both devices to the latest version.'**
+  String get secondErrorUnsupportedBody;
+
+  /// No description provided for @secondErrorUnknownTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t set up the second screen'**
+  String get secondErrorUnknownTitle;
+
+  /// No description provided for @secondErrorUnknownBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong while connecting. Try again.'**
+  String get secondErrorUnknownBody;
+
+  /// No description provided for @secondSessionToggleTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Also use {name} as a second screen'**
+  String secondSessionToggleTitle(String name);
+
+  /// No description provided for @secondSessionToggleBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The screen of {name} shows an extra screen of this computer.'**
+  String secondSessionToggleBody(String name);
+
+  /// No description provided for @secondSessionSideMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'Where it sits'**
+  String get secondSessionSideMenu;
+
+  /// No description provided for @secondSessionToggleFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t change the second screen. Try again.'**
+  String get secondSessionToggleFailed;
+
+  /// No description provided for @secondViewerExit.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave second screen'**
+  String get secondViewerExit;
+
+  /// No description provided for @secondViewerReconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting to {name}…'**
+  String secondViewerReconnecting(String name);
+
+  /// No description provided for @secondViewerReconnectingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The extra screen stays open for a short while. It is closed if the connection does not come back.'**
+  String get secondViewerReconnectingBody;
+
+  /// No description provided for @secondViewerEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'The second screen has ended'**
+  String get secondViewerEnded;
 
   /// No description provided for @homeServerRetryNow.
   ///

@@ -95,6 +95,7 @@ Future<void> main(List<String> arguments) async {
         final client = attempted;
         return KdApp(
           navigatorKey: guestLinks?.navigatorKey,
+          casts: client?.cast,
           home: HomeGate(
             casts: client?.cast,
             secondScreens: client?.secondScreen,

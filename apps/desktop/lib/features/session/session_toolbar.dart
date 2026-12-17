@@ -36,6 +36,7 @@ import 'session_game_mode.dart';
 import 'session_game_mode_menu.dart';
 import 'session_input_method.dart';
 import 'session_match_window.dart';
+import 'session_second_screen_menu.dart';
 import 'session_status.dart';
 import 'session_streams.dart';
 import 'session_view_state.dart';
@@ -453,6 +454,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
       (displays.length > 1 ||
           widget.live.canAddVirtualDisplay.value ||
           (_match?.state.supported ?? false) ||
+          offersPeerSecondScreen(widget.session) ||
           (_app?.supported ?? false) ||
           _hasWindowSessions);
 
@@ -492,6 +494,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
     final canAdd = views != null && widget.live.canAddVirtualDisplay.value;
     final match = _match;
     final offersMatch = match != null && match.state.supported;
+    final offersPeerSecond = offersPeerSecondScreen(widget.session);
     final app = _app;
     final offersApp = app != null && app.supported;
     // A host that cannot send several displays at once, or whose app is too old
@@ -510,7 +513,8 @@ class _SessionToolbarState extends State<SessionToolbar> {
     // lone display of the only choice is not worth a row.
     final sessions = widget.windows;
     final withSessions = _hasWindowSessions;
-    final withDisplays = displays.length > 1 || canAdd || offersMatch || offersApp;
+    final withDisplays =
+        displays.length > 1 || canAdd || offersMatch || offersPeerSecond || offersApp;
     return ToolbarMenuButton(
       controller: _displaysController,
       icon: Icons.desktop_windows_outlined,
@@ -549,9 +553,17 @@ class _SessionToolbarState extends State<SessionToolbar> {
             waitsWhy: busyWhy ?? (onlyMatch ? l.sessionMatchOldHost : null),
           ),
         ],
-        if (canAdd || offersMatch) const Divider(height: 8),
+        if (canAdd || offersMatch || offersPeerSecond) const Divider(height: 8),
         if (canAdd) _addVirtualEntry(l, sharedWhy: _sharedWhy(l) ?? busyWhy),
         if (offersMatch) ..._matchEntries(l, match, sharedWhy: _sharedWhy(l)),
+        if (offersPeerSecond) ...[
+          if (offersMatch) const Divider(height: 8),
+          PeerSecondScreenMenu(
+            key: const ValueKey('peer-second-screen'),
+            session: widget.session,
+            onDone: widget.onActionDone,
+          ),
+        ],
         if (offersApp) ...[
           const Divider(height: 8),
           ...appViewMenuEntries(

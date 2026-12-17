@@ -1741,6 +1741,248 @@
       }
     }
   },
+  "nearbyEntryTooltip": "Nearby devices",
+  "nearbyTitle": "Nearby devices",
+  "nearbySubtitle": "Cast, extend your screen and share a keyboard and mouse between devices close to you.",
+  "nearbySecondScreenTitle": "Second screen",
+  "nearbySecondScreenBody": "Use this device as an extra screen of a computer.",
+  "nearbyKeyboardTitle": "Keyboard and mouse across screens",
+  "nearbyKeyboardBody": "Move one keyboard and mouse between several computers as if they were one.",
+  "castTitle": "Cast",
+  "castBody": "Show a screen or a window of this device on another one nearby, or receive what others cast to this one.",
+  "castSendTitle": "Cast to another device",
+  "castSearching": "Looking for devices…",
+  "castGroupLan": "On this network",
+  "castGroupBook": "Your devices",
+  "castReachLan": "On this network",
+  "castReachServer": "Over the internet",
+  "castTargetReady": "Ready to receive",
+  "castTargetNotReady": "Receiving is off",
+  "castTargetNotReadyTip": "This device doesn't say it is receiving casts. It may need “Receive casts” turned on first.",
+  "castTargetOffline": "Offline",
+  "castTargetTrusted": "Trusted",
+  "castTargetAction": "Cast",
+  "castEmptyTitle": "No devices to cast to yet",
+  "castEmptyBody": "On the other device, turn on “Receive casts” and it will show up here. Both devices need to be on the same network, or signed in to the same account.",
+  "castDialogTitle": "Cast to {name}",
+  "@castDialogTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castContentTitle": "What to cast",
+  "castContentScreens": "Screens",
+  "castContentWindows": "Windows",
+  "castContentSingle": "The whole screen",
+  "castContentLoading": "Reading what can be cast…",
+  "castContentNone": "Nothing can be cast from this device right now. Check that KubeDesk may record the screen.",
+  "castContentSize": "{width} × {height}",
+  "@castContentSize": {
+    "placeholders": {
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "castOptionsTitle": "Options",
+  "castOptionAudio": "Include sound",
+  "castOptionAudioBody": "Play the sound of this device on the other one.",
+  "castOptionControl": "Let them control this device",
+  "castOptionControlBody": "They can use their keyboard and mouse on this device. Only turn this on for someone you fully trust. Off by default.",
+  "castCodeTitle": "Cast code",
+  "castCodeHint": "Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.",
+  "castCodeTrusted": "This is one of your trusted devices, so you can start without a code. If it has not turned on “Trusted devices cast directly”, the other side has to tap Allow.",
+  "castCodeUse": "Use a code instead",
+  "castCodeInvalid": "A cast code has 6 digits.",
+  "castCodeSemantics": "Cast code, 6 digits",
+  "castStart": "Start casting",
+  "castPhaseConnecting": "Connecting to {name}…",
+  "@castPhaseConnecting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castPhaseWaiting": "Waiting for {name} to accept…",
+  "@castPhaseWaiting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castPhaseWaitingBody": "Ask them to tap Allow on their screen.",
+  "castPhaseLive": "Casting to {name}",
+  "@castPhaseLive": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castPhaseEnded": "Cast ended",
+  "castEndedLocal": "You stopped casting.",
+  "castEndedRemote": "The other device stopped the cast.",
+  "castEndedOther": "The connection to the other device ended.",
+  "castSendingTitle": "Casting now",
+  "castSendingScreen": "Their screen: {width} × {height}, {rate} Hz",
+  "@castSendingScreen": {
+    "placeholders": {
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      },
+      "rate": {
+        "type": "int"
+      }
+    }
+  },
+  "castStopShort": "Stop",
+  "castStopAll": "Stop all",
+  "castDismiss": "Dismiss",
+  "castRetry": "Try again",
+  "castChangeCode": "Enter the code again",
+  "castErrorCodeWrongTitle": "That cast code is wrong",
+  "castErrorCodeWrongBody": "Check the 6 digits on the other screen and try again. After 5 wrong tries the other device switches to a new code.",
+  "castErrorCodeExpiredTitle": "The cast code has expired",
+  "castErrorCodeExpiredBody": "The code was used or has been replaced. Look at the code on the other screen now and try again.",
+  "castErrorRejectedTitle": "The other side declined the cast",
+  "castErrorRejectedBody": "They tapped Decline, or didn't answer in time. Talk to them first, then try again.",
+  "castErrorBusyTitle": "The other device is busy",
+  "castErrorBusyBody": "It is answering another request or receiving another cast. Try again in a moment.",
+  "castErrorUnsupportedTitle": "Casting isn't supported here",
+  "castErrorUnsupportedBody": "The other device is on a version that can't receive casts, or this device has no screen encoder it can use. Update both devices to the latest version.",
+  "castErrorPolicyTitle": "Casting is turned off by policy",
+  "castErrorPolicyBody": "An administrator has turned off sending or receiving casts. Contact your administrator.",
+  "castErrorUnreachableTitle": "Can't reach the other device",
+  "castErrorUnreachableBody": "Make sure it is online, on the same network or able to reach the server, and that no firewall blocks it.",
+  "nearAppClosedTitle": "KubeDesk isn't open on the other computer",
+  "nearAppClosedBody": "The computer is on, but the KubeDesk app on it is closed. Open KubeDesk there and try again.",
+  "castErrorUnknownTitle": "Couldn't start the cast",
+  "castErrorUnknownBody": "Something went wrong while connecting. Try again.",
+  "castReceiveTitle": "Receive casts",
+  "castReceiveBody": "While on, devices nearby can show their screen on this one.",
+  "castReceiveOffNote": "While it is off, this device doesn't appear in other devices' cast lists.",
+  "castCodeLabel": "Cast code",
+  "castCodeHow": "Ask the sender to type this code under Cast, or to scan the QR code with a phone. A code works once and changes after it is used.",
+  "castCodeFresh": "New code",
+  "castCodeCopy": "Copy code",
+  "castCodeCopied": "Code copied",
+  "castQrLabel": "QR code with the cast code",
+  "castTrustedTitle": "Trusted devices cast directly",
+  "castTrustedBody": "Devices on your account and devices you allowed before can cast here without a code or a confirmation. Off by default.",
+  "castReceivingNow": "Receiving {name}",
+  "@castReceivingNow": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castReceivingShow": "Show",
+  "castStopReceiving": "Stop receiving",
+  "castOfferHeadline": "{name} wants to cast to this device",
+  "@castOfferHeadline": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castOfferSource": "Showing",
+  "castOfferSound": "Sound",
+  "castOfferSoundOn": "Plays on this device",
+  "castOfferSoundOff": "No sound",
+  "castOfferControl": "Control",
+  "castOfferControlOn": "The sender lets you operate the picture with your keyboard and mouse.",
+  "castOfferControlOff": "View only",
+  "castOfferReplaces": "Allowing ends the cast you are receiving now.",
+  "castOfferFirstContact": "This device has never cast to you before. Allow it only if you know who it is.",
+  "castOfferAllow": "Allow cast",
+  "castViewerCanControl": "You can operate this screen",
+  "castViewerViewOnly": "View only",
+  "castViewerWaiting": "Waiting for the picture…",
+  "castViewerEnded": "The cast has ended",
+  "castBarOne": "Casting to {name}",
+  "@castBarOne": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castBarMany": "Casting to {name} and {others, plural, =1{1 other device} other{{others} other devices}}",
+  "@castBarMany": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "total": {
+        "type": "int"
+      },
+      "others": {
+        "type": "int"
+      }
+    }
+  },
+  "nearbyEntrySubtitle": "Cast, second screen, keyboard and mouse",
+  "nearbyStatusCasting": "Casting",
+  "nearbyStatusReceiving": "Receiving on",
+  "castScan": "Scan to cast",
+  "scanTitleCast": "Scan to cast",
+  "scanHintCast": "Scan the code under “Receive casts” on the other device",
+  "castDone": "Done",
+  "castCancel": "Cancel",
+  "castBarStopSemantics": "Stop casting to {name}",
+  "@castBarStopSemantics": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castBarOpenSemantics": "Open Nearby devices",
+  "castTargetsError": "Couldn't look for devices",
+  "castScanConnecting": "Connecting…",
+  "castScanAgain": "Scan again",
+  "scanNoticeNeedCast": "This isn't a cast code. Scan the code under “Receive casts” on the other device.",
+  "castScanBody": "Scan the QR code shown under “Receive casts” on the other device.",
+  "castReceiveSectionTitle": "Receive from another device",
+  "castViewerCanControlShort": "Can operate",
+  "castPhaseBroadcast": "Waiting for the broadcast to start…",
+  "castPhaseBroadcastBody": "Tap Start Broadcast to begin. You can stop it any time from Control Center.",
+  "castBarBroadcast": "Waiting to start the broadcast · {name}",
+  "@castBarBroadcast": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castBarBroadcastSemantics": "Start the broadcast to {name}",
+  "@castBarBroadcastSemantics": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castViewerStopTitle": "Stop receiving this cast?",
+  "castViewerStopBody": "The cast ends and the sender's screen is no longer shown here.",
+  "castViewerStopConfirm": "Stop",
+  "castViewerKeepWatching": "Keep watching",
+  "nearbyKvmOnlyDesktop": "Keyboard and mouse sharing is only available on Windows and Mac computers. Open Nearby devices on a computer to set it up.",
+  "nearbyKvmOnlyDesktopTitle": "Desktop only",
+  "castBroadcastPickerSemantics": "System broadcast button",
+  "nearbyStatusBroadcast": "Waiting",
   "serverSetupAddressLabel": "Server address",
   "serverSetupAddressHint": "example.com",
   "serverSetupAddressHelp": "A domain name or an http(s) address. Nothing else needs to be filled in.",
@@ -1931,6 +2173,114 @@
   "scanAdminNeedCodeAction": "Sign out and sign in again",
   "scanAdminNotAdminTitle": "This account is not an administrator",
   "scanAdminNotAdminBody": "Sign in to an administrator account on your home or office network first, then scan again to approve.",
+  "secondDisplayTitle": "Be the second screen of a computer",
+  "secondDisplayBody": "Connect to a computer and show an extra screen of it on this device.",
+  "secondDisplayAction": "Connect to a computer…",
+  "secondNeedsHostTitle": "This device can only be a second screen",
+  "secondSessionsTitle": "Second screens now",
+  "secondSessionDisplay": "This device is a second screen of {name}",
+  "@secondSessionDisplay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondSessionSide": "{side} of the main screen · {width} × {height}",
+  "@secondSessionSide": {
+    "placeholders": {
+      "side": {
+        "type": "String"
+      },
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "secondPhaseConnecting": "Connecting…",
+  "secondPhaseWaiting": "Waiting for the other side to accept",
+  "secondPhaseLive": "In use",
+  "secondPhaseReconnecting": "Reconnecting…",
+  "secondPhaseEnded": "Ended",
+  "secondStop": "Stop",
+  "secondEndedLocal": "You stopped the second screen.",
+  "secondEndedRemote": "The other device ended the second screen.",
+  "secondEndedOther": "The connection to the other device ended.",
+  "secondSideLeft": "Left",
+  "secondSideRight": "Right",
+  "secondSideTop": "Above",
+  "secondSideBottom": "Below",
+  "secondSideMain": "Main screen",
+  "secondSideDisplayPrompt": "Where this device sits next to the main screen of that computer",
+  "secondSideHint": "Moving the pointer across that edge takes it to the second screen.",
+  "secondBecomeDialogTitle": "Be the second screen of a computer",
+  "secondBecomeComputer": "Computer",
+  "secondBecomeIdLabel": "Device ID or address",
+  "secondBecomeNearby": "Found on this network",
+  "secondBecomeBook": "Your devices",
+  "secondBecomePassword": "Password",
+  "secondBecomePasswordHint": "The password of that computer. Without one, the person there has to tap Allow.",
+  "secondBecomeStart": "Connect",
+  "secondBecomeConnecting": "Connecting to {name}…",
+  "@secondBecomeConnecting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondBecomeWaiting": "Waiting for {name} to accept…",
+  "@secondBecomeWaiting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondBecomeNoHost": "Pick a computer or type its ID.",
+  "secondErrorNoDriverTitle": "No virtual display driver",
+  "secondErrorNoDriverBody": "The computer that would host the screen has no virtual display driver installed.",
+  "secondErrorDisabledTitle": "Virtual displays are turned off",
+  "secondErrorDisabledBody": "Turn on “Allow controllers to add virtual displays” in Settings on the computer that hosts the screen.",
+  "secondErrorPolicyTitle": "Second screens are turned off by policy",
+  "secondErrorPolicyBody": "An administrator has turned off second screens. Contact your administrator.",
+  "secondErrorBusyTitle": "Already in use",
+  "secondErrorBusyBody": "That computer or device is busy with another second screen. Try again in a moment.",
+  "secondErrorRejectedTitle": "The other side declined",
+  "secondErrorRejectedBody": "They tapped Decline, or didn't answer in time. Talk to them first, then try again.",
+  "secondErrorUnsupportedTitle": "Second screens are not supported here",
+  "secondErrorUnsupportedBody": "The other device is on a version that can't do this, or this system can't host a second screen. Update both devices to the latest version.",
+  "secondErrorUnknownTitle": "Couldn't set up the second screen",
+  "secondErrorUnknownBody": "Something went wrong while connecting. Try again.",
+  "secondViewerExit": "Leave",
+  "secondViewerReconnecting": "Reconnecting to {name}…",
+  "@secondViewerReconnecting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondViewerReconnectingBody": "The extra screen stays open for a short while. It is closed if the connection does not come back.",
+  "secondViewerEnded": "The second screen has ended",
+  "secondSupportPhoneBody": "Phones and tablets can only be the second screen of a computer. They can't use another device as a second screen.",
+  "secondBecomeSearching": "Looking for computers on this network…",
+  "secondBecomeNoneFound": "No computer found on this network. Type the ID of one below.",
+  "secondBecomeSelected": "Selected",
+  "secondBecomeCancel": "Cancel",
+  "secondRetry": "Try again",
+  "secondViewerHandle": "Show the way out of the second screen",
+  "secondViewerTitle": "Second screen of {name}",
+  "@secondViewerTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "homeServerRetryNow": "Retry now",
   "settingsServerReconnect": "Reconnect",
   "connectServerUnavailableTitle": "Can't reach the server",

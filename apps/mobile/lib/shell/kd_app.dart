@@ -5,17 +5,22 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../brand.dart';
+import '../features/nearby/cast_sending_bar.dart';
 import '../l10n/l10n.dart';
 import 'mobile_theme.dart';
 import 'settings_controller.dart';
 
 /// Wraps [home] in a [MaterialApp] configured with the KubeDesk theme and the
 /// language and theme chosen in the settings.
-class KdApp extends StatelessWidget {
-  const KdApp({super.key, required this.home, this.navigatorKey});
+class KdApp extends StatefulWidget {
+  const KdApp({super.key, required this.home, this.navigatorKey, this.casts});
 
   final Widget home;
   final GlobalKey<NavigatorState>? navigatorKey;
+
+  /// The casting interface of the client. With it a bar stays on top of every page while this
+  /// phone casts; without it (where there is no client) the app has no such bar.
+  final CastApi? casts;
 
   static Locale? localeFor(LanguageSetting s) => switch (s) {
     LanguageSetting.system => null,
@@ -30,6 +35,15 @@ class KdApp extends StatelessWidget {
   };
 
   @override
+  State<KdApp> createState() => _KdAppState();
+}
+
+class _KdAppState extends State<KdApp> {
+  late final GlobalKey<NavigatorState> _ownNavigator = GlobalKey<NavigatorState>();
+
+  GlobalKey<NavigatorState> get _navigatorKey => widget.navigatorKey ?? _ownNavigator;
+
+  @override
   Widget build(BuildContext context) {
     final settings = SettingsController.instance;
     return ListenableBuilder(
@@ -37,13 +51,13 @@ class KdApp extends StatelessWidget {
       builder: (context, _) {
         final s = settings.value;
         return MaterialApp(
-          navigatorKey: navigatorKey,
+          navigatorKey: _navigatorKey,
           title: Brand.productName,
           debugShowCheckedModeBanner: false,
           theme: mobileTheme(KdTheme.light()),
           darkTheme: mobileTheme(KdTheme.dark()),
-          themeMode: themeModeFor(s.theme),
-          locale: localeFor(s.language),
+          themeMode: KdApp.themeModeFor(s.theme),
+          locale: KdApp.localeFor(s.language),
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: const [
             AppLocalizations.delegate,
@@ -69,10 +83,14 @@ class KdApp extends StatelessWidget {
                 systemNavigationBarContrastEnforced: false,
                 systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
               ),
-              child: child ?? const SizedBox.shrink(),
+              child: CastScope(
+                casts: widget.casts,
+                navigatorKey: _navigatorKey,
+                child: child ?? const SizedBox.shrink(),
+              ),
             );
           },
-          home: home,
+          home: widget.home,
         );
       },
     );

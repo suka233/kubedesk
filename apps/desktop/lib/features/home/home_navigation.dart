@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 /// Which page the home tab shows.
-enum HomeRoute { home, settings }
+enum HomeRoute { home, settings, nearby }
 
 /// Process-wide navigation state of the home tab, so that dialogs raised
 /// elsewhere (for example the connection error dialog) can ask for the
@@ -14,6 +14,7 @@ abstract final class HomeNavigation {
   static final ValueNotifier<bool> onboardingSkipped = ValueNotifier(false);
 
   static void openSettings() => route.value = HomeRoute.settings;
+  static void openNearby() => route.value = HomeRoute.nearby;
   static void openHome() => route.value = HomeRoute.home;
 
   /// Puts the state back to its start-up values (tests).

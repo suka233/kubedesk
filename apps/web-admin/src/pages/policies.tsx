@@ -1,6 +1,7 @@
 import {
   type ApiClient,
   isApiError,
+  NEARBY_PERMISSION_KEYS,
   PERMISSION_KEYS,
   type PermissionKey,
   type Policy,
@@ -49,7 +50,8 @@ function countDifferences(a: Policy, b: Policy): number {
   if (a.fraud_warnings !== b.fraud_warnings) n++;
   if (a.idle_disconnect_minutes !== b.idle_disconnect_minutes) n++;
   if (a.recording !== b.recording) n++;
-  for (const key of PERMISSION_KEYS) if (a.permissions[key] !== b.permissions[key]) n++;
+  for (const key of [...PERMISSION_KEYS, ...NEARBY_PERMISSION_KEYS])
+    if (a.permissions[key] !== b.permissions[key]) n++;
   return n;
 }
 
@@ -392,6 +394,27 @@ function PolicyEditor({
         />
         <CardBody className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-2">
           {PERMISSION_KEYS.map((key) => (
+            <Switch
+              key={key}
+              checked={draft.permissions[key]}
+              onChange={(v) => setPermission(key, v)}
+              label={t(`policies.perm.${key}` as MessageKey)}
+              description={t(`policies.perm.${key}.desc` as MessageKey)}
+              badge={differs(
+                global !== undefined && global.permissions[key] !== draft.permissions[key],
+              )}
+            />
+          ))}
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title={t("policies.section.nearby")}
+          description={t("policies.section.nearbyHint")}
+        />
+        <CardBody className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-2">
+          {NEARBY_PERMISSION_KEYS.map((key) => (
             <Switch
               key={key}
               checked={draft.permissions[key]}

@@ -7,6 +7,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../connect/connect_flow.dart';
+import 'home_navigation.dart';
 import 'home_styles.dart';
 
 /// A fingerprint shortened for a hint line: the first two groups, or the first
@@ -102,6 +103,7 @@ class LanDevicesCardState extends State<LanDevicesCard> {
               ),
             ),
             _body(context),
+            const _NearbyLink(),
           ],
         ),
       ),
@@ -167,6 +169,42 @@ class LanDevicesCardState extends State<LanDevicesCard> {
           ),
         );
     }
+  }
+}
+
+/// A line under the list that leads to casting, which is the other thing to do with a device
+/// on this network.
+class _NearbyLink extends StatelessWidget {
+  const _NearbyLink();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(KdTokens.s16, KdTokens.s4, KdTokens.s8, KdTokens.s4),
+      child: Row(
+        children: [
+          Icon(Icons.cast_rounded, size: 16, color: t.textTertiary),
+          const SizedBox(width: KdTokens.s8),
+          Expanded(
+            child: Text(
+              l.nearbyLanHint,
+              style: Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textSecondary),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('lan-nearby-link'),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+            onPressed: HomeNavigation.openNearby,
+            child: Text(l.nearbyLanAction),
+          ),
+        ],
+      ),
+    );
   }
 }
 

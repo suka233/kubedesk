@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,8 +7,10 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../account/account_support.dart';
-import '../cast/ios_broadcast.dart';
 import '../connect/connect_flow.dart';
+import '../nearby/cast_error_view.dart';
+import '../nearby/cast_texts.dart';
+import '../nearby/cast_tracker.dart';
 import 'admin_block.dart';
 import 'camera_scanner_backend.dart';
 import 'scan_overlay.dart';
@@ -26,6 +27,9 @@ enum ScanIntent {
 
   /// A connection code shown by another device.
   connect,
+
+  /// The code of a device that receives casts.
+  cast,
 }
 
 /// Starts a connection for a scanned code; replaces the scanner route.
@@ -70,6 +74,10 @@ class _ScanPageState extends State<ScanPage>
   bool _busy = false;
   String? _notice;
 
+  /// The cast that a scanned code started, while it is being set up.
+  ClientAttempt<CastSending>? _castAttempt;
+  Set<String> _castBefore = const {};
+
   /// Texts the scanner must not react to again before the given time.
   final Map<String, DateTime> _quiet = {};
 
@@ -95,6 +103,8 @@ class _ScanPageState extends State<ScanPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _noticeTimer?.cancel();
+    // Leaving while the other device has not answered is giving up on the cast.
+    unawaited(_castAttempt?.cancel().catchError((Object _) {}));
     unawaited(_codes?.cancel());
     _sweep.dispose();
     _backend.dispose();
@@ -137,28 +147,12 @@ class _ScanPageState extends State<ScanPage>
     try {
       final uri = Uri.tryParse(text);
       if (widget.intent != ScanIntent.login && uri?.scheme == 'kubedesk' && uri?.host == 'cast') {
-        final cast = KubeDeskClient.instance.cast;
-        final displays = await cast.sources();
-        final source = displays
-            .where((source) => source.kind == CastSourceKind.display)
-            .firstOrNull;
-        if (!mounted) return;
-        if (source == null) throw const KdError(KdErrorCode.castUnsupported);
-        await _backend.stop();
-        try {
-          final sending = await cast.startCastFromQr(text, CastOptions(source: source)).result;
-          if (Platform.isIOS) {
-            if (mounted) {
-              await showIosBroadcast(context, sending);
-            } else {
-              await sending.stop();
-            }
-          }
-        } on Object {
-          if (mounted) unawaited(_backend.start());
-          rethrow;
-        }
-        if (mounted) Navigator.of(context).pop();
+        await _startCast(text);
+        return;
+      }
+      if (widget.intent == ScanIntent.cast) {
+        _hush(text);
+        _showNotice(context.l10n.scanNoticeNeedCast);
         return;
       }
       final action = await KubeDeskClient.instance.resolveQr(text);
@@ -193,6 +187,68 @@ class _ScanPageState extends State<ScanPage>
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Starts a cast to the device whose code was scanned, showing the whole screen, and tells how
+  /// it went: a toast and the bar over every page when it is live, a sheet with what to do when
+  /// it could not start.
+  Future<void> _startCast(String text) async {
+    final l = context.l10n;
+    final cast = KubeDeskClient.instance.cast;
+    final tracker = CastTracker.maybeOf(context);
+    final sources = await cast.sources();
+    if (!mounted) return;
+    final source = sources.where((s) => s.kind == CastSourceKind.display).firstOrNull;
+    if (source == null) {
+      _hush(text, const Duration(seconds: 6));
+      _showNotice(l.castContentNone);
+      return;
+    }
+    await _backend.stop();
+    _castBefore = {for (final c in tracker?.sending ?? const <CastSending>[]) c.id};
+    final attempt = cast.startCastFromQr(text, CastOptions(source: source));
+    _castAttempt = attempt;
+    try {
+      final sending = await attempt.result;
+      _castAttempt = null;
+      if (!mounted) return;
+      if (sending.currentState.phase == CastSendingPhase.waitingBroadcast) {
+        // An iPhone or iPad sends after the person starts the system broadcast: the scanner
+        // leaves with the prepared cast, and the page that opened it shows that step.
+        unawaited(HapticFeedback.mediumImpact());
+        Navigator.of(context).pop(sending);
+        return;
+      }
+      unawaited(HapticFeedback.mediumImpact());
+      showKdToast(context, l.castPhaseLive(sending.target.name));
+      Navigator.of(context).pop();
+    } on Object catch (error) {
+      if (!identical(_castAttempt, attempt)) return;
+      _castAttempt = null;
+      if (!mounted) return;
+      _hush(text, const Duration(seconds: 6));
+      // The camera is off and nothing is being read while the sheet is up.
+      setState(() => _busy = false);
+      final retry = await showKdSheet<bool>(
+        context,
+        builder: (context) => _CastScanFailure(
+          info: describeCastError(context.l10n, error),
+        ),
+      );
+      if (!mounted) return;
+      if (retry ?? false) _quiet.remove(text);
+      unawaited(_backend.start());
+    }
+  }
+
+  /// What the status line under the viewfinder says while a scanned cast is being set up.
+  String? _castProgress(AppLocalizations l, CastTracker? tracker) {
+    if (_castAttempt == null) return null;
+    final mine = tracker?.sending.where((c) => !_castBefore.contains(c.id)).firstOrNull;
+    if (mine == null) return l.castScanConnecting;
+    return tracker!.phaseOf(mine.id) == CastSendingPhase.waitingApproval
+        ? l.castPhaseWaiting(mine.target.name)
+        : l.castPhaseConnecting(mine.target.name);
   }
 
   Future<void> _present(String text, QrAction action) async {
@@ -248,12 +304,14 @@ class _ScanPageState extends State<ScanPage>
     ScanIntent.any => l.scanTitleAny,
     ScanIntent.login => l.scanTitleLogin,
     ScanIntent.connect => l.scanTitleConnect,
+    ScanIntent.cast => l.scanTitleCast,
   };
 
   String _hint(AppLocalizations l) => switch (widget.intent) {
     ScanIntent.any => l.scanHintAny,
     ScanIntent.login => l.scanHintLogin,
     ScanIntent.connect => l.scanHintConnect,
+    ScanIntent.cast => l.scanHintCast,
   };
 
   @override
@@ -330,8 +388,17 @@ class _ScanPageState extends State<ScanPage>
             final size = constraints.biggest;
             final pad = MediaQuery.paddingOf(context);
             final hole = viewfinderRect(size, pad);
+            final tracker = CastTracker.maybeOf(context);
             final status = _busy
-                ? _StatusPill(busy: true, text: l.scanResolving)
+                ? (_castAttempt != null && tracker != null
+                      ? ListenableBuilder(
+                          listenable: tracker,
+                          builder: (context, _) => _StatusPill(
+                            busy: true,
+                            text: _castProgress(l, tracker) ?? l.scanResolving,
+                          ),
+                        )
+                      : _StatusPill(busy: true, text: l.scanResolving))
                 : _notice != null
                 ? ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 480),
@@ -450,6 +517,43 @@ class _ScanPageState extends State<ScanPage>
             );
           },
         ),
+      ),
+    );
+  }
+}
+
+/// What a scanned cast code came to when the cast could not start: what happened, and the way
+/// to scan again.
+class _CastScanFailure extends StatelessWidget {
+  const _CastScanFailure({required this.info});
+
+  final CastErrorInfo info;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(KdTokens.s20, KdTokens.s8, KdTokens.s20, KdTokens.s16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CastErrorView(info: info),
+          const SizedBox(height: KdTokens.s24),
+          FilledButton(
+            key: const ValueKey('scan-cast-again'),
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(l.castScanAgain),
+          ),
+          const SizedBox(height: KdTokens.s8),
+          OutlinedButton(
+            key: const ValueKey('scan-cast-close'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(l.actionClose),
+          ),
+        ],
       ),
     );
   }

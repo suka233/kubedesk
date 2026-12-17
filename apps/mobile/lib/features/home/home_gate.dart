@@ -4,15 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/native.dart' show secondScreenMetrics;
-import 'package:kd_texture/kd_texture.dart';
 import 'package:kd_ui/kd_ui.dart';
 
-import '../../shell/routes.dart';
+import '../../shell/screen_awake.dart';
 import '../../shell/settings_controller.dart';
 import '../host/host_approval_watcher.dart';
 import '../host/host_end_watcher.dart';
+import '../nearby/cast_view_page.dart';
+import '../nearby/second_screen_view_page.dart';
 import '../onboarding/onboarding_page.dart';
-import '../session/session_page.dart';
 import 'home_page.dart';
 
 /// Root page: the first-run server setup until a server is configured (or the
@@ -37,7 +37,6 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
   final _castOffer = ValueNotifier<IncomingRequest?>(null);
   StreamSubscription<CastOffer>? _offers;
   StreamSubscription<CastReceiverState>? _receiving;
-  Route<void>? _castRoute;
   String? _castId;
   RemoteSession? _castSession;
   StreamSubscription<List<SecondScreenSession>>? _secondScreens;
@@ -79,33 +78,12 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
 
   void _showCast(IncomingCast? incoming) {
     if (_castId == incoming?.sessionId) return;
-    final navigator = Navigator.of(context);
-    final previous = _castRoute;
     _castId = incoming?.sessionId;
-    _castRoute = null;
-    _castSession = null;
-    if (previous?.isActive ?? false) navigator.removeRoute(previous!);
-    if (incoming == null || incoming.session.currentState.isClosed) {
-      unawaited(_configurePresentation());
-      return;
-    }
-    final route = MaterialPageRoute<void>(
-      fullscreenDialog: true,
-      settings: const RouteSettings(name: AppRoutes.sessionRouteName),
-      builder: (_) => SessionPage(session: incoming.session),
-    );
-    _castRoute = route;
-    _castSession = incoming.session;
-    unawaited(
-      navigator.push(route).then((_) {
-        if (identical(_castRoute, route)) {
-          _castRoute = null;
-          _castSession = null;
-          unawaited(_configurePresentation());
-          unawaited(incoming.stop().catchError((Object _) {}));
-        }
-      }),
-    );
+    CastViewer.dismiss();
+    final live = incoming != null && !incoming.session.currentState.isClosed;
+    _castSession = live ? incoming.session : null;
+    if (live) CastViewer.show(Navigator.of(context), incoming);
+    // The picture of a cast is shown the low-latency way for as long as the page is there.
     unawaited(_configurePresentation());
   }
 
@@ -127,8 +105,8 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
     }
     final route = MaterialPageRoute<void>(
       fullscreenDialog: true,
-      settings: const RouteSettings(name: AppRoutes.sessionRouteName),
-      builder: (_) => SessionPage(session: session, secondScreen: true),
+      settings: const RouteSettings(name: secondScreenViewRouteName),
+      builder: (_) => SecondScreenViewPage(screen: screen),
     );
     _secondScreenRoute = route;
     unawaited(
@@ -145,7 +123,7 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
 
   @override
   void didChangeMetrics() {
-    if (_secondScreenRoute == null && _castRoute == null) return;
+    if (_secondScreenRoute == null && _castSession == null) return;
     _metrics?.cancel();
     _metrics = Timer(const Duration(milliseconds: 250), () {
       if (mounted) unawaited(_configurePresentation());
@@ -164,10 +142,8 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
     final active = screen != null || cast != null;
     if (!active && !_presentationActive) return;
     _presentationActive = active;
-    final rate = await KdTexture.mobilePresentation(
-      lowLatency: active,
-      keepAwake: screen != null,
-    ).catchError((Object _) => null);
+    // One owner of the window's presentation: the keep-awake the pages ask for is in it too.
+    final rate = await ScreenAwake.setLowLatency(active);
     if (!mounted || revision != _presentationRevision) return;
 
     final view = View.maybeOf(context);
@@ -217,14 +193,7 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
     unawaited(_receiving?.cancel());
     unawaited(_secondScreens?.cancel());
     _metrics?.cancel();
-    if (_presentationActive) {
-      unawaited(
-        KdTexture.mobilePresentation(
-          lowLatency: false,
-          keepAwake: false,
-        ).then<void>((_) {}, onError: (Object _) {}),
-      );
-    }
+    if (_presentationActive) unawaited(ScreenAwake.setLowLatency(false));
     WidgetsBinding.instance.removeObserver(this);
     _castOffer.dispose();
     super.dispose();

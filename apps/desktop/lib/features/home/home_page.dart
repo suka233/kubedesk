@@ -12,6 +12,8 @@ import '../account/account_header.dart';
 import '../connect/connect_flow.dart';
 import '../debug/mock_debug_menu.dart';
 import '../host/host_sessions_card.dart';
+import '../nearby/nearby_entry.dart';
+import '../nearby/nearby_page.dart';
 import '../onboarding/brand_mark.dart';
 import '../onboarding/mac_permission_guide.dart';
 import '../onboarding/onboarding_page.dart';
@@ -70,7 +72,8 @@ class _HomePageState extends State<HomePage> {
             ),
           );
         }
-        final inSettings = HomeNavigation.route.value == HomeRoute.settings;
+        final route = HomeNavigation.route.value;
+        final inSettings = route != HomeRoute.home;
         return ColoredBox(
           color: context.kd.canvas,
           child: Stack(
@@ -102,13 +105,19 @@ class _HomePageState extends State<HomePage> {
                       child: child,
                     ),
                   ),
-                  child: inSettings
-                      ? ColoredBox(
-                          key: const ValueKey('settings'),
-                          color: context.kd.canvas,
-                          child: const SettingsPage(onBack: HomeNavigation.openHome),
-                        )
-                      : const SizedBox.shrink(key: ValueKey('none')),
+                  child: switch (route) {
+                    HomeRoute.settings => ColoredBox(
+                      key: const ValueKey('settings'),
+                      color: context.kd.canvas,
+                      child: const SettingsPage(onBack: HomeNavigation.openHome),
+                    ),
+                    HomeRoute.nearby => ColoredBox(
+                      key: const ValueKey('nearby'),
+                      color: context.kd.canvas,
+                      child: const NearbyPage(onBack: HomeNavigation.openHome),
+                    ),
+                    HomeRoute.home => const SizedBox.shrink(key: ValueKey('none')),
+                  },
                 ),
               ),
             ],
@@ -281,13 +290,19 @@ class _Header extends StatelessWidget {
         children: [
           const BrandMark(size: 28),
           const SizedBox(width: KdTokens.s12),
-          Text(
-            Brand.productName,
-            style: Theme.of(context).textTheme.titleMedium!.copyWith(color: t.textPrimary),
+          Flexible(
+            child: Text(
+              Brand.productName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium!.copyWith(color: t.textPrimary),
+            ),
           ),
           const Spacer(),
           const AccountHeaderEntry(),
           const SizedBox(width: KdTokens.s8),
+          const NearbyEntry(),
+          const SizedBox(width: KdTokens.s4),
           MockDebugMenu(onQuickConnect: onQuickConnect),
           KdIconButton(
             icon: Icons.settings_outlined,

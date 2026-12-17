@@ -1,12 +1,21 @@
 {
   "settingsHostSecRemoteVirtualTitle": {
-    "en": "Allow controllers to use virtual displays (experimental)",
-    "zh": "允许控制端使用虚拟显示器（实验性）",
-    "desc": "macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window"
+    "en": "Allow controllers and second screens to use virtual displays (experimental)",
+    "zh": "允许控制端和副屏使用虚拟显示器（实验性）",
+    "desc": "macOS only. Switch that lets a desktop controller or a second screen use virtual displays on this computer: add one, make the screen match its window, or extend this computer's desktop to another device"
+  },
+  "settingsHostSecRemoteVirtualTitleWindows": {
+    "en": "Allow controllers and second screens to use virtual displays",
+    "zh": "允许控制端和副屏使用虚拟显示器",
+    "desc": "Windows only. Same switch as the macOS one, without the experimental note: the virtual display driver is a supported component"
+  },
+  "settingsHostSecRemoteVirtualHintWindows": {
+    "en": "When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver, which is installed with KubeDesk. Off by default.",
+    "zh": "开启后，你允许控制这台电脑的控制端可以添加虚拟显示器、让画面匹配它的窗口，其他设备也可以当这台电脑的副屏。需要虚拟显示驱动，它随 KubeDesk 一起安装。默认关闭。"
   },
   "settingsHostSecRemoteVirtualHint": {
-    "en": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app's windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer's screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",
-    "zh": "开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n还可以挑这台电脑上的一个应用，在自己的窗口里单独使用（远程应用）：这个应用的窗口会搬到一块单独的虚拟屏上，菜单栏和 Dock 仍留在这台电脑的屏幕上，结束后窗口还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。远程应用同样需要它，另外还要「屏幕录制」权限。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。"
+    "en": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app's windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer's screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nThe same switch lets another device be a second screen of this computer: a virtual screen is added next to the main one and shown on that device.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",
+    "zh": "开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n还可以挑这台电脑上的一个应用，在自己的窗口里单独使用（远程应用）：这个应用的窗口会搬到一块单独的虚拟屏上，菜单栏和 Dock 仍留在这台电脑的屏幕上，结束后窗口还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。远程应用同样需要它，另外还要「屏幕录制」权限。\n把其他设备当作这台电脑的副屏时也用这个开关：会在主屏旁边加一块虚拟屏，显示在那台设备上。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。"
   },
   "settingsHostSecMatchRestoreTitle": {
     "en": "Quick restore during window matching",

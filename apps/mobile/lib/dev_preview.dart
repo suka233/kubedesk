@@ -133,7 +133,11 @@ Future<void> main(List<String> args) async {
 
   runApp(
     _Sized(
-      child: KdApp(navigatorKey: _navigatorKey, home: const HomeGate()),
+      child: KdApp(
+        navigatorKey: _navigatorKey,
+        casts: client.cast,
+        home: HomeGate(casts: client.cast, secondScreens: client.secondScreen),
+      ),
     ),
   );
   WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_open(client)));

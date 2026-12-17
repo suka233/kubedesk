@@ -117,6 +117,9 @@ void main() {
       final client = await _pumpHome(tester);
       expect(find.text('Office PC'), findsOneWidget);
       expect(find.text('Build box'), findsOneWidget);
+      // The row of Nearby devices above the list takes room, so the list may start low.
+      await tester.ensureVisible(find.text('Office PC'));
+      await tester.pump();
       await tester.tap(find.text('Office PC'));
       await settle(tester);
       expect(client.mockSessions.single.peerId, 'office-pc');

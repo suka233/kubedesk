@@ -299,3 +299,58 @@ class _PermissionRow extends StatelessWidget {
     );
   }
 }
+
+/// The short authentication string, big: the person compares it with the one the other side shows.
+class HostSecurityCode extends StatelessWidget {
+  const HostSecurityCode({super.key, required this.sas});
+
+  final String sas;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    return KdCard(
+      color: t.accentSoft,
+      padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16, vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            l.hostSasLabel.toUpperCase(),
+            textAlign: TextAlign.center,
+            style: text.labelSmall!.copyWith(color: t.accent, letterSpacing: 0.8),
+          ),
+          const SizedBox(height: 4),
+          Semantics(
+            label: '${l.hostSasLabel}: $sas',
+            excludeSemantics: true,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                sas,
+                key: const ValueKey('host-sas'),
+                softWrap: false,
+                textAlign: TextAlign.center,
+                style: monoStyle(
+                  context,
+                  size: 32,
+                  weight: FontWeight.w700,
+                  color: t.textPrimary,
+                  letterSpacing: 7,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: KdTokens.s8),
+          Text(
+            l.hostSasHint,
+            textAlign: TextAlign.center,
+            style: text.bodySmall!.copyWith(color: t.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+}

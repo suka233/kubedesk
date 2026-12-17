@@ -1,0 +1,283 @@
+{
+  "kvmSwitchTitle": {"en": "Share keyboard and mouse", "zh": "共用键盘和鼠标"},
+  "kvmSwitchBody": {
+    "en": "When on, several computers share one keyboard and mouse: move the pointer over the edge of the screen and it carries on at the computer next to it.",
+    "zh": "打开后，几台电脑可以共用一套键盘和鼠标：鼠标移到屏幕边缘，就会到相邻的那台电脑上。"
+  },
+  "kvmOffNote": {
+    "en": "While it is off, this computer does not capture its keyboard and mouse and does not receive anybody's input.",
+    "zh": "关闭时，这台电脑不会拦截自己的键盘鼠标，也不接收别人的输入。"
+  },
+  "kvmStatusIdle": {"en": "Idle", "zh": "空闲"},
+  "kvmStatusSending": {
+    "en": "Input handed to {name}",
+    "zh": "输入交给了 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "kvmStatusReceiving": {
+    "en": "Receiving input from {name}",
+    "zh": "正在接收 {name} 的输入",
+    "placeholders": {"name": "String"}
+  },
+  "kvmPeerUnknown": {"en": "another device", "zh": "另一台设备"},
+  "kvmCaptureOnlyTitle": {
+    "en": "This system can only receive",
+    "zh": "这个系统只能接收"
+  },
+  "kvmCaptureOnlyBody": {
+    "en": "This computer can receive the keyboard and mouse of other computers, but it can't hand its own keyboard and mouse to them yet.",
+    "zh": "这台电脑可以接收其他电脑的键盘鼠标，但暂时不能把自己的键盘鼠标交给它们。"
+  },
+
+  "kvmMembersTitle": {"en": "Devices in the group", "zh": "组内设备"},
+  "kvmMemberThis": {"en": "This computer", "zh": "这台电脑"},
+  "kvmMemberOffline": {"en": "Offline", "zh": "离线"},
+  "kvmMemberDirect": {"en": "Direct", "zh": "直连"},
+  "kvmMemberRelay": {"en": "Relay only", "zh": "仅中继"},
+  "kvmMemberRelayTip": {
+    "en": "Only a relayed route exists. Sharing needs a direct connection.",
+    "zh": "目前只有中继路径，键鼠跨屏需要直连。"
+  },
+  "kvmHandTo": {"en": "Hand over", "zh": "交给它"},
+  "kvmHandToTip": {
+    "en": "Hand the keyboard and mouse to {name}",
+    "zh": "把键盘和鼠标交给 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "kvmTakeBack": {"en": "Take back", "zh": "拿回"},
+  "kvmRemove": {"en": "Remove {name}", "zh": "移除 {name}", "placeholders": {"name": "String"}},
+  "kvmMembersEmptyTitle": {"en": "No other device has joined", "zh": "还没有加入其他设备"},
+  "kvmMembersEmptyBody": {
+    "en": "Invite a device below. It shows up here once the other side accepts. Turn on keyboard and mouse sharing on that computer too.",
+    "zh": "在下面选一台设备发出邀请，对方同意后会出现在这里。那台电脑也要打开键鼠跨屏。"
+  },
+
+  "kvmCandidatesTitle": {"en": "Devices you can invite", "zh": "可以邀请的设备"},
+  "kvmCandidatesNone": {
+    "en": "No computer to invite right now. Turn on keyboard and mouse sharing on the other computer, and check that both are on the same network.",
+    "zh": "现在没有可以邀请的电脑。请在另一台电脑上也打开键鼠跨屏，并确认两台在同一个局域网。"
+  },
+  "kvmInvite": {"en": "Invite", "zh": "邀请"},
+  "kvmInvited": {"en": "Waiting for them to accept…", "zh": "等待对方同意…"},
+  "kvmInviteAgain": {"en": "Invite again", "zh": "重新邀请"},
+  "kvmSameAccount": {"en": "Same account", "zh": "同一账号"},
+  "kvmGroupFullNote": {
+    "en": "A group has at most 4 devices. Remove one before inviting another.",
+    "zh": "一个分组最多 4 台设备。先移除一台，再邀请新的。"
+  },
+
+  "kvmLayoutTitle": {"en": "Arrangement", "zh": "排列"},
+  "kvmLayoutBody": {
+    "en": "Drag the screens to where they really stand, like the display arrangement of the system. A screen snaps to the edge of another when you let go. Move the pointer over a shared edge to carry on at that device.",
+    "zh": "像系统的显示器排列一样，把屏幕拖到它们实际摆放的位置。松手后会吸附到相邻的边；鼠标碰到相邻的边，就会到那台设备上。"
+  },
+  "kvmLayoutKeyboard": {
+    "en": "With the keyboard: select a screen, press Space to pick it up, move it with the arrow keys and press Space again to put it down. Esc cancels.",
+    "zh": "用键盘：选中一块屏，按空格拿起，用方向键移动，再按空格放下，Esc 取消。"
+  },
+  "kvmLayoutThis": {"en": "This computer", "zh": "本机"},
+  "kvmLayoutScreen": {
+    "en": "Screen {n}",
+    "zh": "屏 {n}",
+    "placeholders": {"n": "int"}
+  },
+  "kvmLayoutScreenLabel": {
+    "en": "{name}, {screen}, {width} × {height}",
+    "zh": "{name}，{screen}，{width} × {height}",
+    "placeholders": {"name": "String", "screen": "String", "width": "int", "height": "int"}
+  },
+  "kvmLayoutAuto": {"en": "Line them up", "zh": "自动排成一排"},
+  "kvmLayoutFloating": {
+    "en": "A screen can't stand on its own. It has to touch another screen.",
+    "zh": "屏幕不能孤零零地放着，要紧挨着另一块屏。"
+  },
+  "kvmLayoutDisconnected": {
+    "en": "That would cut some screens off from the others. Every screen has to be connected to the rest.",
+    "zh": "这样放会让部分屏幕和其他屏幕断开。每块屏都要和其他屏幕连在一起。"
+  },
+  "kvmLayoutNoRoom": {
+    "en": "There is no room for it there. It went back.",
+    "zh": "那里放不下，已放回原处。"
+  },
+  "kvmLayoutSplit": {
+    "en": "Some screens are not connected to the others yet. Drag them next to the rest.",
+    "zh": "有些屏幕还没有和其他屏幕连在一起，请把它们拖到别的屏幕旁边。"
+  },
+  "kvmLayoutPickedUp": {
+    "en": "Picked up. Move it with the arrow keys, Space puts it down.",
+    "zh": "已拿起。用方向键移动，空格放下。"
+  },
+
+  "kvmSettingsTitle": {"en": "Settings", "zh": "设置"},
+  "kvmHotkeyTitle": {"en": "Emergency release shortcut", "zh": "紧急释放快捷键"},
+  "kvmHotkeyBody": {
+    "en": "While the keyboard and mouse are on another device, this brings them back at once.",
+    "zh": "键盘鼠标在别的设备上时，按它可以立刻拿回来。"
+  },
+  "kvmHotkeyRecord": {"en": "Record new", "zh": "录制新的"},
+  "kvmHotkeyRecording": {"en": "Press the new keys…", "zh": "请按下新的组合键…"},
+  "kvmHotkeyNeedsModifier": {
+    "en": "Include at least one of Ctrl, Alt, Shift or Cmd, plus one other key.",
+    "zh": "要包含 Ctrl、Alt、Shift 或 Cmd 中的至少一个，再加一个其他的键。"
+  },
+  "kvmHotkeyKeyUnsupported": {
+    "en": "That key can't be used. Try another one.",
+    "zh": "这个键不能用，换一个。"
+  },
+  "kvmHotkeyRejected": {
+    "en": "That shortcut can't be used. Try another one.",
+    "zh": "这个快捷键不能用，换一个。"
+  },
+  "kvmModifierTitle": {"en": "Hold Shift to switch", "zh": "按住 Shift 才切换"},
+  "kvmModifierBody": {
+    "en": "The pointer only carries on at the next device when Shift is held as it reaches the edge. Keeps you from slipping off by accident.",
+    "zh": "鼠标要在按住 Shift 时碰到屏幕边缘才会到下一台设备上，避免不小心移出去。"
+  },
+  "kvmTranslateTitle": {"en": "Match typed characters", "zh": "按字符对应按键"},
+  "kvmTranslateBody": {
+    "en": "Off: keys are matched by their position (best for shortcuts and games). On: printable keys type the same character the keyboard shows, which helps when the layouts differ. Dead keys and input methods work better with it off.",
+    "zh": "关：按按键的位置对应（适合快捷键和游戏）。开：可打印的键按打出的字符对应，两台电脑的键盘布局不同时更准。需要死键或输入法组合时，请关掉。"
+  },
+  "kvmSwapTitle": {
+    "en": "Swap Ctrl and Command with {name}",
+    "zh": "和 {name} 对调 Ctrl 和 Command",
+    "placeholders": {"name": "String"}
+  },
+  "kvmSwapBody": {
+    "en": "The Ctrl key of Windows works as Command on the Mac, so copy and paste feel the same on both.",
+    "zh": "Windows 的 Ctrl 键在 Mac 上当 Command 用，两边复制粘贴的手感一致。"
+  },
+  "kvmLeave": {"en": "Leave group", "zh": "退出分组"},
+  "kvmLeaveBody": {
+    "en": "This computer stops sharing its keyboard and mouse with the group.",
+    "zh": "这台电脑不再和组里的设备共用键盘鼠标。"
+  },
+  "kvmLeaveConfirmTitle": {"en": "Leave the group?", "zh": "退出分组？"},
+  "kvmLeaveConfirmBody": {
+    "en": "You will have to be invited again to join.",
+    "zh": "退出后，要再次被邀请才能加入。"
+  },
+  "kvmRemoveConfirmTitle": {
+    "en": "Remove {name}?",
+    "zh": "移除 {name}？",
+    "placeholders": {"name": "String"}
+  },
+  "kvmRemoveConfirmBody": {
+    "en": "{name} stops sharing the keyboard and mouse with this computer. Invite it again to bring it back.",
+    "zh": "{name} 不再和这台电脑共用键盘鼠标，要加回来需要再次邀请。",
+    "placeholders": {"name": "String"}
+  },
+  "kvmRemoveConfirm": {"en": "Remove", "zh": "移除"},
+
+  "kvmPermAccessTitle": {"en": "Accessibility permission needed", "zh": "需要「辅助功能」权限"},
+  "kvmPermAccessBody": {
+    "en": "Sharing has to control the keyboard and mouse. In System Settings > Privacy & Security > Accessibility, switch KubeDesk on.",
+    "zh": "键鼠跨屏要控制键盘和鼠标。请在「系统设置 > 隐私与安全性 > 辅助功能」里打开 KubeDesk。"
+  },
+  "kvmPermInputTitle": {"en": "Input Monitoring permission needed", "zh": "需要「输入监控」权限"},
+  "kvmPermInputBody": {
+    "en": "Sharing has to see what you type and click. In System Settings > Privacy & Security > Input Monitoring, switch KubeDesk on.",
+    "zh": "键鼠跨屏要读取键盘和鼠标的操作。请在「系统设置 > 隐私与安全性 > 输入监控」里打开 KubeDesk。"
+  },
+  "kvmPermBothTitle": {"en": "Two system permissions needed", "zh": "需要两项系统权限"},
+  "kvmPermBothBody": {
+    "en": "In System Settings > Privacy & Security, switch KubeDesk on under both Accessibility and Input Monitoring.",
+    "zh": "请在「系统设置 > 隐私与安全性」里，给 KubeDesk 同时打开「辅助功能」和「输入监控」。"
+  },
+  "kvmPermOpenAccess": {"en": "Open Accessibility settings", "zh": "打开辅助功能设置"},
+  "kvmPermOpenInput": {"en": "Open Input Monitoring settings", "zh": "打开输入监控设置"},
+  "kvmPermRestartHint": {
+    "en": "If nothing changes here after you allow it, quit KubeDesk and open it again.",
+    "zh": "授权后如果这里没有变化，请退出并重新打开 KubeDesk。"
+  },
+  "kvmPermOpenFailed": {
+    "en": "Couldn't open System Settings. Open it by hand.",
+    "zh": "没能打开系统设置，请手动打开。"
+  },
+  "kvmSecureTitle": {"en": "An app is taking a password", "zh": "某个应用正在输入密码"},
+  "kvmSecureBody": {
+    "en": "The keyboard can't be handed to other devices for now. It works again once the password field is closed.",
+    "zh": "暂时不能把键盘交给其他设备。密码输入结束后会自动恢复。"
+  },
+
+  "kvmErrorNeedsDirectTitle": {"en": "A direct connection is needed", "zh": "需要直接连接"},
+  "kvmErrorNeedsDirectBody": {
+    "en": "Sharing only works over a direct connection on the local network or in your private network. A relay or a proxy adds too much delay, so it is not used. Put both computers on the same network, turn off the proxy, or wait until the private network has a direct route, then try again.",
+    "zh": "键鼠跨屏只能走局域网或组网的直连。经过中继或代理时延迟太高，所以不用它们。请把两台电脑放在同一个局域网里，关闭代理，或等组网建立直连后再试。"
+  },
+  "kvmErrorPermissionTitle": {"en": "A system permission is missing", "zh": "缺少系统权限"},
+  "kvmErrorPermissionBody": {
+    "en": "Allow Accessibility and Input Monitoring for KubeDesk in System Settings first, as described above.",
+    "zh": "请先按上面的说明，在系统设置里给 KubeDesk 打开辅助功能和输入监控。"
+  },
+  "kvmErrorRejectedTitle": {"en": "It did not work out", "zh": "没有成功"},
+  "kvmErrorRejectedBody": {
+    "en": "The other side did not agree, or it is not a good moment to hand over the keyboard (for example a password is being typed). Try again in a moment.",
+    "zh": "对方没有同意，或者现在不方便交出键盘（比如正在输入密码）。稍后再试。"
+  },
+  "kvmErrorUnsupportedTitle": {"en": "Sharing is not available here", "zh": "这里不能使用键鼠跨屏"},
+  "kvmErrorUnsupportedBody": {
+    "en": "This system or version does not support it yet, or keyboard and mouse sharing is switched off.",
+    "zh": "这个系统或这个版本还不支持，或者键鼠跨屏没有打开。"
+  },
+  "kvmErrorPolicyTitle": {"en": "Turned off by policy", "zh": "被策略禁止"},
+  "kvmErrorPolicyBody": {
+    "en": "An administrator has turned off keyboard and mouse sharing. Contact your administrator.",
+    "zh": "管理员关闭了键鼠跨屏。请联系管理员。"
+  },
+  "kvmErrorGroupFullTitle": {"en": "The group is full", "zh": "分组已满"},
+  "kvmErrorGroupFullBody": {
+    "en": "A group has at most 4 devices. Remove one, then invite the new one.",
+    "zh": "一个分组最多 4 台设备。先移除一台，再邀请新的。"
+  },
+  "kvmErrorUnknownTitle": {"en": "That did not work", "zh": "操作没有成功"},
+  "kvmErrorUnknownBody": {"en": "Something went wrong. Try again.", "zh": "出了点问题，请重试。"},
+  "kvmErrorDismiss": {"en": "Dismiss", "zh": "知道了"},
+
+  "kvmInviteWindowTitle": {"en": "Sharing invitation", "zh": "键鼠跨屏邀请"},
+  "kvmInviteHeadline": {
+    "en": "{name} invites you to share keyboard and mouse",
+    "zh": "{name} 邀请你一起共用键盘和鼠标",
+    "placeholders": {"name": "String"}
+  },
+  "kvmInviteExplain": {
+    "en": "If you agree, the other computer can take over your keyboard and mouse when its pointer reaches the edge of its screen, and your keyboard and mouse can control it the same way.",
+    "zh": "同意后，对方的鼠标碰到屏幕边缘时，可以接管你的键盘和鼠标；你的键盘和鼠标碰到边缘时，也可以去控制对方。"
+  },
+  "kvmInviteClipboard": {
+    "en": "Each time the keyboard and mouse change hands, the clipboard is copied across once.",
+    "zh": "每次切换键盘鼠标时，剪贴板会同步一次。"
+  },
+  "kvmInviteSystem": {"en": "System", "zh": "系统"},
+  "kvmInviteCareful": {
+    "en": "Agree only if you know this device.",
+    "zh": "认识这台设备再同意。"
+  },
+  "kvmInviteAllow": {"en": "Agree", "zh": "同意"},
+
+  "kvmIndicatorWindowTitle": {"en": "Keyboard and mouse sharing", "zh": "键鼠跨屏"},
+  "kvmHandoverTitle": {
+    "en": "The keyboard and mouse are on {name}",
+    "zh": "键盘和鼠标现在在 {name} 上",
+    "placeholders": {"name": "String"}
+  },
+  "kvmHandoverBack": {
+    "en": "Move the pointer back over the edge, or press",
+    "zh": "把鼠标移回屏幕边缘，或按"
+  },
+  "kvmReceivingTitle": {
+    "en": "{name} is using this computer's keyboard and mouse",
+    "zh": "{name} 正在使用这台电脑的键盘和鼠标",
+    "placeholders": {"name": "String"}
+  },
+  "kvmReceivingBody": {
+    "en": "This is the keyboard and mouse sharing you agreed to.",
+    "zh": "这是你同意过的键鼠跨屏。"
+  },
+  "kvmReceivingOff": {"en": "Turn off sharing", "zh": "关闭键鼠跨屏"},
+  "kvmBarReceiving": {
+    "en": "{name} is controlling this computer with its keyboard and mouse (sharing)",
+    "zh": "{name} 正在用键盘和鼠标控制这台电脑（键鼠跨屏）",
+    "placeholders": {"name": "String"}
+  }
+}
