@@ -51,6 +51,13 @@ pub struct Mode {
     height: u32,
     scale: f64,
     side: i32,
+    /// Older apps do not send it; they get the 60 Hz mode they always had.
+    #[serde(default = "default_refresh_hz")]
+    refresh_hz: f64,
+}
+
+fn default_refresh_hz() -> f64 {
+    60.0
 }
 
 impl Mode {
@@ -60,6 +67,7 @@ impl Mode {
             height: screen.pixel_height,
             scale: screen.scale,
             side: side as i32,
+            refresh_hz: screen.refresh_hz,
         }
     }
 
@@ -68,7 +76,7 @@ impl Mode {
             pixel_width: self.width,
             pixel_height: self.height,
             scale: self.scale,
-            refresh_hz: 60.0,
+            refresh_hz: self.refresh_hz,
             platform: kd_core::internal::kd_proto::v1::Platform::Windows as i32,
             ..Default::default()
         };
@@ -376,6 +384,26 @@ impl Lease for ServiceLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lease_mode_carries_the_refresh_rate_and_old_requests_get_60_hz() {
+        let old: Mode = serde_json::from_value(serde_json::json!({
+            "width": 1920, "height": 1080, "scale": 1.0, "side": Side::Right as i32,
+        }))
+        .unwrap();
+        assert_eq!(old.validate().unwrap().0.refresh_hz, 60.0);
+
+        let screen = Screen {
+            pixel_width: 2732,
+            pixel_height: 2048,
+            scale: 2.0,
+            refresh_hz: 120.0,
+            ..Default::default()
+        };
+        let sent = serde_json::to_value(Mode::from_screen(screen, Side::Right)).unwrap();
+        let mode: Mode = serde_json::from_value(sent).unwrap();
+        assert_eq!(mode.validate().unwrap().0.refresh_hz, 120.0);
+    }
     use std::{cell::Cell, rc::Rc, time::Duration};
 
     #[derive(Clone, Default)]
