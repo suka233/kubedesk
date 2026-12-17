@@ -21,7 +21,7 @@ use crate::{
 };
 
 mod video;
-pub use video::{CastVideo, CastVideoSource};
+pub use video::{CastVideo, CastVideoInput, CastVideoSource};
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(30);
 

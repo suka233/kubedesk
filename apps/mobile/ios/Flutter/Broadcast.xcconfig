@@ -1,0 +1,6 @@
+#include "Generated.xcconfig"
+#include "Brand.xcconfig"
+#include? "Signing.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(KD_BROADCAST_BUNDLE_IDENTIFIER)
+PROVISIONING_PROFILE_SPECIFIER = $(KD_BROADCAST_PROVISIONING_PROFILE_SPECIFIER)
