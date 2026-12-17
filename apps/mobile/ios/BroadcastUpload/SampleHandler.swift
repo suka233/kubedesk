@@ -83,7 +83,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
   }
 
   override func broadcastFinished() {
-    worker.sync { end("normal", stopReplayKit: false) }
+    // The user stopped the broadcast from Control Center or the system sheet.
+    worker.sync { end("local", stopReplayKit: false) }
   }
 
   private func publish() {
