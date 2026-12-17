@@ -29,6 +29,8 @@ mod record_input;
 mod recording_pattern;
 mod validation;
 mod view;
+#[cfg(windows)]
+mod virtual_display;
 mod voice;
 mod windows_sessions;
 mod workspace;
@@ -87,6 +89,10 @@ enum Command {
     Connect(Box<Connect>),
     /// List Windows console and RDP sessions after authentication.
     WindowsSessions(Box<windows_sessions::List>),
+    /// Inspect or verify the local Windows virtual display driver.
+    #[cfg(windows)]
+    #[command(subcommand)]
+    VirtualDisplay(virtual_display::Command),
     /// Browse and transfer files over an authenticated session.
     Files(channels::Files),
     /// Open an interactive remote terminal (Ctrl-] disconnects locally).
@@ -549,6 +555,8 @@ fn main() -> Result<()> {
                 duration,
             } => join_guest(config, &link, password, duration).await,
             Command::WindowsSessions(args) => windows_sessions::list(config, *args).await,
+            #[cfg(windows)]
+            Command::VirtualDisplay(command) => virtual_display::run(command).await,
             Command::Audio(args) => assistance::audio(config, args).await,
             Command::Voice(args) => voice::run(config, args).await,
             Command::Camera(args) => camera::run(config, args).await,

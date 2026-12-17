@@ -1,0 +1,84 @@
+; SPDX-License-Identifier: Apache-2.0
+[Version]
+Signature = "$WINDOWS NT$"
+Class = Display
+ClassGuid = {4d36e968-e325-11ce-bfc1-08002be10318}
+ClassVer = 2.0
+Provider = %ProviderName%
+CatalogFile = KubeDeskVirtualDisplay.cat
+DriverVer = 12/01/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%ProviderName% = Console,NTamd64.10.0...19041,NTamd64.10.0...22000
+
+[Console.NTamd64.10.0...19041]
+%AdapterName% = Console10,ROOT\KubeDeskVirtualDisplay
+
+[Console.NTamd64.10.0...22000]
+%AdapterName% = Console11,ROOT\KubeDeskVirtualDisplay
+
+[DestinationDirs]
+VirtualDisplayFiles = 13
+
+[SourceDisksNames]
+1 = %AdapterName%
+
+[SourceDisksFiles]
+KubeDeskVirtualDisplay.dll = 1
+
+[VirtualDisplayFiles]
+KubeDeskVirtualDisplay.dll
+
+[Console10.NT]
+CopyFiles = VirtualDisplayFiles
+
+[Console10.NT.HW]
+AddReg = AdapterSettings
+
+[Console10.NT.Services]
+AddService = WUDFRd,0x000001fa,Reflector
+
+[Console10.NT.Wdf]
+UmdfService = KubeDeskVirtualDisplay,VirtualDisplayDriver
+UmdfServiceOrder = KubeDeskVirtualDisplay
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[Reflector]
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[Console11.NT]
+Include = WUDFRD.inf
+Needs = WUDFRD.NT
+CopyFiles = VirtualDisplayFiles
+
+[Console11.NT.HW]
+Include = WUDFRD.inf
+Needs = WUDFRD.NT.HW
+AddReg = AdapterSettings
+
+[Console11.NT.Services]
+Include = WUDFRD.inf
+Needs = WUDFRD.NT.Services
+
+[Console11.NT.Wdf]
+UmdfService = KubeDeskVirtualDisplay,VirtualDisplayDriver
+UmdfServiceOrder = KubeDeskVirtualDisplay
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[AdapterSettings]
+HKR,,UpperFilters,0x00010008,"IndirectKmd"
+HKR,WUDF,DeviceGroupId,0,"KubeDeskVirtualDisplay"
+
+[VirtualDisplayDriver]
+UmdfLibraryVersion = 2.31.0
+ServiceBinary = %13%\KubeDeskVirtualDisplay.dll
+UmdfExtensions = IddCx0102
+UmdfImpersonationLevel = Identification
+
+[Strings]
+ProviderName = "KubeDesk"
+AdapterName = "KubeDesk Virtual Display Adapter"

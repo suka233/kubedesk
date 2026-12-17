@@ -48,6 +48,9 @@ mod rotation;
 mod macos;
 #[cfg(all(feature = "native", target_os = "windows"))]
 pub mod windows;
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "windows/virtual_display/model.rs"]
+mod windows_virtual_display_tests;
 #[cfg(any(
     test,
     all(feature = "native", target_os = "windows"),

@@ -16,6 +16,7 @@ Target x86-unicode
 !define KD_URL_COMMAND '$\"${KD_APP_EXE}$\" --open $\"%1$\"'
 !define KD_URL_LEGACY_COMMAND '$\"${KD_APP_EXE}$\" $\"%1$\"'
 !define KD_FIREWALL '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\firewall.ps1"'
+!define KD_VIRTUAL_DISPLAY '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\virtual-display-driver.ps1"'
 !define KD_AGENT '"$INSTDIR\kubedesk-agent.exe"'
 ${Using:StrFunc} StrStr
 
@@ -287,6 +288,14 @@ runtime_ready:
   ${If} ${Errors}
     !insertmacro Fail "" "registry" "Unable to complete the installation registration."
   ${EndIf}
+  !ifdef KD_VIRTUAL_DISPLAY_DRIVER
+    WriteRegDWORD HKLM "${KD_UNINSTALL_KEY}" "VirtualDisplayPackage" 1
+    nsExec::ExecToLog /TIMEOUT=60000 '${KD_VIRTUAL_DISPLAY} -Action Install -LogPath "$INSTDIR\virtual-display-install.log"'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "Virtual display installation failed ($0). See virtual-display-install.log."
+    ${EndIf}
+  !endif
   Push "done"
   Call WriteStatus
   FileClose $StatusFile
@@ -399,6 +408,14 @@ Section "Uninstall"
   ${EndIf}
   !insertmacro CheckExit "un." "service_remove" "Service removal or policy restoration failed. Files are retained for retry."
 cleanup:
+  ReadRegDWORD $0 HKLM "${KD_UNINSTALL_KEY}" "VirtualDisplayPackage"
+  ${If} $0 == 1
+    ClearErrors
+    nsExec::ExecToLog '${KD_VIRTUAL_DISPLAY} -Action Uninstall -LogPath "$INSTDIR\virtual-display-install.log"'
+    Pop $0
+    !insertmacro CheckExit "un." "virtual_display_remove" "Unable to remove the virtual display driver. See virtual-display-install.log."
+    DeleteRegValue HKLM "${KD_UNINSTALL_KEY}" "VirtualDisplayPackage"
+  ${EndIf}
   ${If} ${FileExists} "${KD_APP_EXE}"
     ClearErrors
     ExecWait '$\"${KD_APP_EXE}$\" --unregister-toast-activator' $0
@@ -434,6 +451,12 @@ cleanup:
   Delete "$INSTDIR\verify-uninstall.ps1"
   Delete "$INSTDIR\verify-user-channels.ps1"
   Delete "$INSTDIR\agent.example.toml"
+  Delete "$INSTDIR\virtual-display-driver.ps1"
+  Delete "$INSTDIR\virtual-display-install.log"
+  Delete "$INSTDIR\virtual-display\KubeDeskVirtualDisplay.inf"
+  Delete "$INSTDIR\virtual-display\KubeDeskVirtualDisplay.cat"
+  Delete "$INSTDIR\virtual-display\KubeDeskVirtualDisplay.dll"
+  RMDir "$INSTDIR\virtual-display"
   ${If} ${Errors}
     !insertmacro Fail "un." "files_in_use" "Some program files could not be removed. Close the app and retry."
   ${EndIf}
