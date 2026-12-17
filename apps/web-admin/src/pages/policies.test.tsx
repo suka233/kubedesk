@@ -52,7 +52,8 @@ describe("policies", () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(db.groupPolicies.g_hq?.permissions.clipboard).toBe(false));
+    expect(await screen.findByText(/Policy saved/)).toBeInTheDocument();
+    expect(db.groupPolicies.g_hq?.permissions.clipboard).toBe(false);
   });
 
   test("scam warnings are on by default, explained, and can be turned off globally", async () => {

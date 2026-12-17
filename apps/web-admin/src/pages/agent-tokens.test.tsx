@@ -44,8 +44,8 @@ describe("agent tokens", () => {
     expect(db.agentTokens.some((t) => t.name === "Inventory sync")).toBe(true);
     await user.click(within(confirm).getByRole("button", { name: "Revoke token" }));
 
-    await waitFor(() =>
-      expect(db.agentTokens.some((t) => t.name === "Inventory sync")).toBe(false),
-    );
+    // The mock changes its data before it answers, so wait for the dialog, not the data.
+    await waitFor(() => expect(confirm).not.toBeInTheDocument());
+    expect(db.agentTokens.some((t) => t.name === "Inventory sync")).toBe(false);
   });
 });

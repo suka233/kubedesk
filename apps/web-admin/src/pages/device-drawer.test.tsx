@@ -194,9 +194,8 @@ describe("device drawer", () => {
     const again = await screen.findByRole("dialog", { name: "Save changes to this device?" });
     await user.click(within(again).getByRole("button", { name: "Confirm and save" }));
 
-    await waitFor(() =>
-      expect(db.devices.find((d) => d.id === ALEX_DESK)?.group_id).toBe("g_field"),
-    );
+    await waitFor(() => expect(again).not.toBeInTheDocument());
+    expect(db.devices.find((d) => d.id === ALEX_DESK)?.group_id).toBe("g_field");
   });
 
   test("asks before disconnecting every session", async () => {
@@ -208,7 +207,8 @@ describe("device drawer", () => {
     expect(db.sessions.find((s) => s.id === live.id)?.ended_at).toBeNull();
 
     await user.click(within(confirm).getByRole("button", { name: "Disconnect sessions" }));
-    await waitFor(() => expect(db.sessions.find((s) => s.id === live.id)?.ended_at).toBeTruthy());
+    await waitFor(() => expect(confirm).not.toBeInTheDocument());
+    expect(db.sessions.find((s) => s.id === live.id)?.ended_at).toBeTruthy();
   });
 });
 
