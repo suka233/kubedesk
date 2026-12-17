@@ -30,7 +30,7 @@ pub(crate) async fn run(command: Command) -> Result<()> {
             Ok(())
         }
         Command::List => {
-            let displays = virtual_display::list()?;
+            let displays = virtual_display::list().context("could not list virtual displays")?;
             for (slot, mode) in displays {
                 println!("{slot}: {}x{} at {} Hz", mode.width, mode.height, mode.hz);
             }
@@ -93,7 +93,8 @@ async fn verify(primary: bool) -> Result<()> {
             placement: Placement::Right,
             primary,
         },
-    )?;
+    )
+    .context("could not create the test virtual display")?;
     let original_id = display.display()?;
     ensure!(
         !primary || original_id.is_primary,

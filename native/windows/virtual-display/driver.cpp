@@ -2,7 +2,6 @@
 #include <ntstatus.h>
 #define WIN32_NO_STATUS
 #include <windows.h>
-#include <sddl.h>
 #include <wdf.h>
 #include <d3d11.h>
 #include <dxgi1_4.h>
@@ -50,9 +49,8 @@ NTSTATUS trace_initialization(const char* step, NTSTATUS status) {
     return status;
 }
 
-constexpr GUID interface_id = {0xcb314ef3, 0x3543, 0x4a40,
-                               {0xa6, 0xfc, 0xaf, 0xfa, 0x68, 0x8d, 0x1e, 0x09}};
-constexpr wchar_t control_name[] = L"Control";
+constexpr GUID interface_id = {0xc70b78b9, 0x89db, 0x4b14,
+                               {0xbd, 0x2c, 0x05, 0xda, 0x42, 0xa3, 0x79, 0x23}};
 constexpr ULONG ioctl(unsigned operation) {
     return CTL_CODE(FILE_DEVICE_UNKNOWN, operation, METHOD_BUFFERED,
                     FILE_READ_ACCESS | FILE_WRITE_ACCESS);
@@ -87,8 +85,8 @@ struct Monitor {
     LUID render_adapter;
 };
 
-struct Client {
-    bool allowed;
+struct ControlFile {
+    bool closing;
 };
 
 template <typename T>
@@ -105,7 +103,7 @@ struct ComObject {
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Device, device_context);
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Adapter, adapter_context);
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Monitor, monitor_context);
-WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(Client, client_context);
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(ControlFile, control_file_context);
 
 class DeviceLock {
 public:
@@ -343,21 +341,30 @@ NTSTATUS output_buffer(WDFREQUEST request, void** buffer) {
 NTSTATUS control(Device& device, WDFREQUEST request, size_t input_size, ULONG code,
                  ULONG_PTR& written) {
     const auto owner = WdfRequestGetFileObject(request);
-    if (!owner || !client_context(owner)->allowed) {
-        return STATUS_ACCESS_DENIED;
-    }
+    const auto file = owner ? control_file_context(owner) : nullptr;
     const DeviceLock lock(&device);
+    // Windows checks the device ACL at open and checks the IOCTL's read/write access bits.
+    const auto access = file && !file->closing ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+    TraceLoggingWrite(trace_provider, "ControlAccessCheck", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                      TraceLoggingHexUInt32(code, "Code"), TraceLoggingBool(file != nullptr, "HasFile"),
+                      TraceLoggingHexUInt32(static_cast<ULONG>(access), "Status"));
+    if (!NT_SUCCESS(access)) {
+        return access;
+    }
     if (!device.adapter ||
         InterlockedCompareExchange(&adapter_context(device.adapter)->ready, 0, 0) == 0) {
         return STATUS_DEVICE_NOT_READY;
     }
-    // Retry a departure that failed during file cleanup. Live handles always retain ownership.
+    // Retry a departure that failed when the file object was deleted.
     for (auto& slot : device.slots) {
         if (slot.monitor && !slot.owner) {
             depart(slot);
         }
     }
-    if (code == list_monitors && input_size == 0) {
+    if (code == list_monitors) {
+        if (input_size != 0) {
+            return STATUS_INVALID_PARAMETER;
+        }
         void* buffer = nullptr;
         const auto status = output_buffer<Inventory>(request, &buffer);
         if (!NT_SUCCESS(status)) {
@@ -370,9 +377,6 @@ NTSTATUS control(Device& device, WDFREQUEST request, size_t input_size, ULONG co
         }
         written = sizeof(list);
         return STATUS_SUCCESS;
-    }
-    if (code != add_monitor && code != remove_monitor && code != resize_monitor) {
-        return STATUS_INVALID_DEVICE_REQUEST;
     }
     if (input_size != sizeof(Packet)) {
         return STATUS_INVALID_PARAMETER;
@@ -440,70 +444,36 @@ NTSTATUS control(Device& device, WDFREQUEST request, size_t input_size, ULONG co
 }
 
 EVT_IDD_CX_DEVICE_IO_CONTROL device_control;
-void device_control(WDFDEVICE object, WDFREQUEST request, size_t, size_t input_size, ULONG code) {
+void device_control(WDFDEVICE object, WDFREQUEST request, size_t output_size, size_t input_size,
+                    ULONG code) {
+    if (code != list_monitors && code != add_monitor && code != remove_monitor &&
+        code != resize_monitor) {
+        WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
+        return;
+    }
+    TraceLoggingWrite(trace_provider, "ControlIoctl", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                      TraceLoggingHexUInt32(code, "Code"), TraceLoggingUInt64(input_size, "InputSize"),
+                      TraceLoggingUInt64(output_size, "OutputSize"));
     ULONG_PTR written = 0;
     const auto status = control(*device_context(object), request, input_size, code, written);
+    TraceLoggingWrite(trace_provider, "ControlIoctlComplete", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                      TraceLoggingHexUInt32(code, "Code"),
+                      TraceLoggingHexUInt32(static_cast<ULONG>(status), "Status"),
+                      TraceLoggingUInt64(written, "BytesWritten"));
     WdfRequestCompleteWithInformation(
         request, trace_nt_failure("EvtIddCxDeviceIoControl", status), written);
 }
 
-EVT_WDF_REQUEST_IMPERSONATE check_client;
-void check_client(WDFREQUEST, void* context) {
-    HANDLE token;
-    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
-        trace_failure("OpenThreadToken", GetLastError(), "Win32");
-        return;
-    }
-    PSECURITY_DESCRIPTOR descriptor;
-    // The graphics stack keeps its normal access. This descriptor gates the control interface.
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr)) {
-        GENERIC_MAPPING mapping = {FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-                                   FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
-        PRIVILEGE_SET privileges = {};
-        DWORD size = sizeof(privileges), granted = 0;
-        BOOL allowed = FALSE;
-        if (AccessCheck(descriptor, token, FILE_READ_DATA | FILE_WRITE_DATA, &mapping,
-                        &privileges, &size, &granted, &allowed)) {
-            static_cast<Client*>(context)->allowed = allowed != FALSE;
-            if (!allowed) {
-                trace_failure("ControlAccessCheck", GetLastError(), "Win32");
-            }
-        } else {
-            trace_failure("AccessCheck", GetLastError(), "Win32");
-        }
-        LocalFree(descriptor);
-    }
-    CloseHandle(token);
-}
-
-EVT_WDF_DEVICE_FILE_CREATE open_file;
-void open_file(WDFDEVICE, WDFREQUEST request, WDFFILEOBJECT file) {
-    const auto name = file ? WdfFileObjectGetFileName(file) : nullptr;
-    constexpr wchar_t reference[] = L"\\Control";
-    constexpr int length = ARRAYSIZE(reference) - 1;
-    if (!name || name->Length != length * sizeof(wchar_t) ||
-        CompareStringOrdinal(name->Buffer, length, reference, length, TRUE) != CSTR_EQUAL) {
-        WdfRequestComplete(request, STATUS_SUCCESS);
-        return;
-    }
-    const auto client = client_context(file);
-    TraceLoggingWrite(trace_provider, "ControlOpen", TraceLoggingLevel(WINEVENT_LEVEL_INFO));
-    const auto status = WdfRequestImpersonate(request, SecurityIdentification, check_client, client);
-    trace_nt_failure("WdfRequestImpersonate", status);
-    WdfRequestComplete(request, NT_SUCCESS(status) && client->allowed ? STATUS_SUCCESS
-                                                                      : STATUS_ACCESS_DENIED);
-}
-
-EVT_WDF_FILE_CLEANUP cleanup_file;
-void cleanup_file(WDFFILEOBJECT file) {
-    if (!client_context(file)->allowed) {
-        return;
-    }
-    auto& device = *device_context(WdfFileObjectGetDevice(file));
+EVT_WDF_OBJECT_CONTEXT_CLEANUP cleanup_file;
+void cleanup_file(WDFOBJECT object) {
+    const auto owner = static_cast<WDFFILEOBJECT>(object);
+    auto& device = *device_context(WdfFileObjectGetDevice(owner));
     const DeviceLock lock(&device);
+    control_file_context(owner)->closing = true;
     for (auto& slot : device.slots) {
-        if (slot.owner == file) {
+        if (slot.owner == owner) {
+            TraceLoggingWrite(trace_provider, "ControlLeaseCleanup", TraceLoggingLevel(WINEVENT_LEVEL_INFO),
+                              TraceLoggingUInt32(slot.endpoint.packet.display.slot, "Slot"));
             slot.owner = nullptr;
             depart(slot);
         }
@@ -577,9 +547,13 @@ NTSTATUS add_device(WDFDRIVER, PWDFDEVICE_INIT init) {
     power.EvtDeviceReleaseHardware = release_device;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &power);
     WDF_FILEOBJECT_CONFIG file;
-    WDF_FILEOBJECT_CONFIG_INIT(&file, open_file, nullptr, cleanup_file);
+    WDF_FILEOBJECT_CONFIG_INIT(&file, nullptr, nullptr, nullptr);
+    file.FileObjectClass = static_cast<WDF_FILEOBJECT_CLASS>(WdfFileObjectWdfCannotUseFsContexts |
+                                                           WdfFileObjectCanBeOptional);
     WDF_OBJECT_ATTRIBUTES file_attributes;
-    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&file_attributes, Client);
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&file_attributes, ControlFile);
+    // IddCx can handle the create request. Release leases when WDF deletes the file object.
+    file_attributes.EvtCleanupCallback = cleanup_file;
     file_attributes.SynchronizationScope = WdfSynchronizationScopeNone;
     file_attributes.ExecutionLevel = WdfExecutionLevelPassive;
     WdfDeviceInitSetFileObjectConfig(init, &file, &file_attributes);
@@ -615,10 +589,8 @@ NTSTATUS add_device(WDFDRIVER, PWDFDEVICE_INIT init) {
     if (!NT_SUCCESS(status)) {
         return status;
     }
-    UNICODE_STRING reference;
-    RtlInitUnicodeString(&reference, control_name);
     return trace_initialization("WdfDeviceCreateDeviceInterface",
-                                WdfDeviceCreateDeviceInterface(device, &interface_id, &reference));
+                                WdfDeviceCreateDeviceInterface(device, &interface_id, nullptr));
 }
 
 EVT_WDF_DRIVER_UNLOAD unload_driver;
