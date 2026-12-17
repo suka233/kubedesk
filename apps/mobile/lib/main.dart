@@ -96,6 +96,7 @@ Future<void> main(List<String> arguments) async {
         return KdApp(
           navigatorKey: guestLinks?.navigatorKey,
           home: HomeGate(
+            casts: client?.cast,
             // Only the Android build can be controlled, and it keeps the requests that wait for
             // an answer where the page can read them.
             hostApprovals: client is NativeKubeDeskClient

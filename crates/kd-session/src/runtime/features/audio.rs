@@ -148,6 +148,9 @@ pub(super) async fn serve(
         || ctx.options.audio.clone(),
         |desktop| desktop.audio.clone(),
     );
+    if let Some(cast) = ctx.cast_audio.get() {
+        return cast.serve(&ctx, sender, receiver, backend).await;
+    }
     let capture = tokio::task::spawn_blocking(move || backend.capture())
         .await
         .map_err(|_| Error::Closed)?;
@@ -182,6 +185,103 @@ pub(super) async fn serve(
                 ctx.recording.audio(&mut clock, sequence, &data, std::time::Instant::now());
                 // A stalled stream is stopped instead of accumulating stale playback.
                 tokio::time::timeout(std::time::Duration::from_millis(500), sender.send_wait(packet(A::Opus(data), sequence))).await.map_err(|_| Error::Timeout)??;
+            }
+        }
+    }
+}
+
+/// One system-audio capture and Opus encoder for viewers of a cast source.
+#[derive(Default)]
+pub(in crate::runtime) struct SharedCastAudio {
+    stream: tokio::sync::Mutex<std::sync::Weak<CastAudioStream>>,
+}
+
+struct CastAudioStream {
+    packets: broadcast::Sender<wire::SessionMessage>,
+    ended: watch::Receiver<()>,
+    worker: tokio::task::AbortHandle,
+}
+
+impl Drop for CastAudioStream {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
+impl SharedCastAudio {
+    async fn subscribe(&self, backend: Arc<dyn AudioBackend>) -> Result<Arc<CastAudioStream>> {
+        let mut shared = self.stream.lock().await;
+        if let Some(stream) = shared
+            .upgrade()
+            .filter(|stream| !stream.worker.is_finished())
+        {
+            return Ok(stream);
+        }
+        let mut capture = tokio::task::spawn_blocking(move || backend.capture())
+            .await
+            .map_err(|_| Error::Closed)??;
+        let mut encoder = audio::encoder()?;
+        let (packets, _) = broadcast::channel(8);
+        let (active, ended) = watch::channel(());
+        let sink = packets.clone();
+        let worker = tokio::spawn(async move {
+            let _active = active;
+            let mut sequence = 0_u64;
+            while let Some(pcm) = capture.frames.recv().await {
+                let Ok(data) = audio::encode(&mut encoder, &pcm) else {
+                    break;
+                };
+                sequence += 1;
+                let _ = sink.send(packet(A::Opus(data), sequence));
+            }
+        });
+        let stream = Arc::new(CastAudioStream {
+            packets,
+            ended,
+            worker: worker.abort_handle(),
+        });
+        *shared = Arc::downgrade(&stream);
+        Ok(stream)
+    }
+
+    async fn serve(
+        &self,
+        ctx: &Arc<Context>,
+        sender: MessageSender,
+        mut receiver: super::super::MessageReceiver,
+        backend: Arc<dyn AudioBackend>,
+    ) -> Result<()> {
+        let stream = match self.subscribe(backend).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                sender
+                    .send_wait(packet(A::Error(error.to_string()), 0))
+                    .await?;
+                return Ok(());
+            }
+        };
+        let mut frames = stream.packets.subscribe();
+        let mut ended = stream.ended.clone();
+        ctx.require(Permission::Audio)?;
+        sender.send_wait(packet(A::Enabled(true), 0)).await?;
+        loop {
+            tokio::select! {
+                _ = ctx.denied(Permission::Audio) => return Ok(()),
+                _ = ended.changed() => return Ok(()),
+                request = receiver.recv() => {
+                    if matches!(request?.payload, Some(Payload::Audio(wire::Audio { payload: Some(A::Enabled(false)), .. }))) { return Ok(()); }
+                    return Err(Error::Protocol("unexpected audio request"));
+                }
+                frame = frames.recv() => {
+                    let frame = match frame {
+                        Ok(frame) => frame,
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    };
+                    ctx.require(Permission::Audio)?;
+                    tokio::time::timeout(std::time::Duration::from_millis(500), sender.send_wait(frame))
+                        .await.map_err(|_| Error::Timeout)??;
+                }
             }
         }
     }

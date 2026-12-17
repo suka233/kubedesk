@@ -143,9 +143,13 @@ class _HostApprovalPageState extends State<HostApprovalPage> with WidgetsBinding
     final r = widget.request;
     final urgent = _remaining <= 10;
     final progress = (_remaining * 1000 / _total.inMilliseconds).clamp(0.0, 1.0);
-    final headline = l.hostApprovalHeadline(
-      deviceDisplayName(l, name: r.controllerName, id: r.controllerId),
-    );
+    final headline = r is CastOffer
+        ? (Localizations.localeOf(context).languageCode == 'zh'
+              ? '${r.fromName} 请求投屏 · ${r.sourceName}'
+              : '${r.fromName} wants to cast ${r.sourceName}')
+        : l.hostApprovalHeadline(
+            deviceDisplayName(l, name: r.controllerName, id: r.controllerId),
+          );
 
     return PopScope(
       // Going back is an answer: nobody gets in by accident.

@@ -100,13 +100,13 @@ pub trait ViewerDelegate {
     }
 }
 
-fn monotonic_time() -> Duration {
+pub(super) fn monotonic_time() -> Duration {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     EPOCH.get_or_init(Instant::now).elapsed()
 }
 
 impl SecureSession {
-    fn peer_display_name(&self, hello: &Hello) -> String {
+    pub(super) fn peer_display_name(&self, hello: &Hello) -> String {
         let name = if !hello.participant_name.trim().is_empty() {
             hello.participant_name.as_str()
         } else if !self.info.peer.name.trim().is_empty() {
@@ -117,7 +117,7 @@ impl SecureSession {
         super::collaboration::display_name(name)
     }
 
-    fn auth_context(&self) -> AuthContext {
+    pub(super) fn auth_context(&self) -> AuthContext {
         AuthContext {
             local: self.info.local_identity,
             peer: self.info.peer_identity,
@@ -125,7 +125,7 @@ impl SecureSession {
         }
     }
 
-    async fn exchange_hello(&self, hello: &mut Hello) -> Result<Hello> {
+    pub(super) async fn exchange_hello(&self, hello: &mut Hello) -> Result<Hello> {
         crate::core::validate_hello(hello)?;
         let switch_credential = std::mem::take(&mut hello.switch_credential);
         self.control_sender()
@@ -143,7 +143,7 @@ impl SecureSession {
         }
     }
 
-    async fn recv_auth(&self) -> Result<SessionMessage> {
+    pub(super) async fn recv_auth(&self) -> Result<SessionMessage> {
         loop {
             let message = self.recv_control().await?;
             match message.payload {
@@ -157,9 +157,21 @@ impl SecureSession {
     /// Negotiates Hello and applies the shared host policy. Failed/abandoned PAKE attempts consume quota.
     pub async fn authenticate_host(
         &mut self,
+        hello: Hello,
+        policy: SharedAuthPolicy,
+        delegate: &dyn HostDelegate,
+    ) -> Result<SessionReady> {
+        self.authenticate_host_with_cast(hello, policy, delegate, None)
+            .await
+    }
+
+    /// Receives an ordinary viewer or a mutually negotiated cast on the same endpoint.
+    pub async fn authenticate_host_with_cast(
+        &mut self,
         mut hello: Hello,
         policy: SharedAuthPolicy,
         delegate: &dyn HostDelegate,
+        cast: Option<&dyn super::CastReceiver>,
     ) -> Result<SessionReady> {
         if self.info.role != Role::Device || self.ready.is_some() {
             return Err(Error::Protocol("invalid authentication role or state"));
@@ -167,7 +179,7 @@ impl SecureSession {
         let mut guard = self.cancellation_guard();
         let result = tokio::time::timeout(
             Duration::from_secs(60),
-            self.host_auth_inner(&mut hello, policy, delegate),
+            self.host_auth_inner(&mut hello, policy, delegate, cast),
         )
         .await
         .map_err(|_| Error::Timeout)
@@ -183,6 +195,10 @@ impl SecureSession {
                 Err(error)
             }
             Err(error) => {
+                if let Error::Cast(status) = error {
+                    self.refuse_cast(status).await;
+                    return Err(error);
+                }
                 let status = auth_status(&error);
                 let desktop_unavailable = match error {
                     Error::DesktopUnavailable(reason) => reason as i32,
@@ -210,6 +226,7 @@ impl SecureSession {
         hello: &mut Hello,
         policy: SharedAuthPolicy,
         delegate: &dyn HostDelegate,
+        cast: Option<&dyn super::CastReceiver>,
     ) -> Result<SessionReady> {
         if let TofuResult::Changed { cached } = self.info.tofu {
             return Err(Error::PeerKeyChanged {
@@ -217,7 +234,13 @@ impl SecureSession {
                 presented: self.info.peer_identity,
             });
         }
+        hello.cast = cast.is_some();
         let mut peer_hello = self.exchange_hello(hello).await?;
+        if peer_hello.cast
+            && let Some(cast) = cast
+        {
+            return self.receive_cast(&peer_hello, cast).await;
+        }
         let credential = zeroize::Zeroizing::new(std::mem::take(&mut peer_hello.switch_credential));
         if hello.recording_required && !peer_hello.recording_ready {
             return Err(Error::PermissionDenied);
@@ -285,6 +308,7 @@ impl SecureSession {
             recording_required: hello.recording_required,
             video_codecs: video_codecs(&peer_hello, hello, &negotiated),
             negotiated,
+            cast: None,
         })
     }
 
@@ -448,6 +472,7 @@ impl SecureSession {
                 permissions: grants,
                 video_codecs: video_codecs(hello, &peer_hello, &negotiated),
                 negotiated,
+                cast: None,
             });
         }
         let (requested, request) = requested_permissions(hello, &negotiated)?;
@@ -518,6 +543,7 @@ impl SecureSession {
                         permissions: auth.finish(&result)?,
                         video_codecs: video_codecs(hello, &peer_hello, &negotiated),
                         negotiated,
+                        cast: None,
                     });
                 }
                 _ => return Err(Error::Protocol("unexpected authentication message")),

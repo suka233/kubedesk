@@ -95,7 +95,7 @@ pub(crate) async fn start(
             },
         );
     let node_task = node.clone();
-    let role = session.info().role;
+    let role = session.transport_role();
     let peer_id = session.info().peer.id.clone();
     let server_events = node
         .control

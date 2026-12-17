@@ -7,6 +7,7 @@ import '../api/annotation.dart';
 import '../api/app_view.dart';
 import '../api/assistance.dart';
 import '../api/camera.dart';
+import '../api/cast.dart';
 import '../api/client.dart';
 import '../api/collaboration.dart';
 import '../api/connect_targets.dart';
@@ -29,6 +30,7 @@ import '../recent_targets.dart';
 import 'mock_account.dart';
 import 'mock_agent.dart';
 import 'mock_camera.dart';
+import 'mock_cast.dart';
 import 'mock_client_assistance.dart';
 import 'mock_collaboration.dart';
 import 'mock_demo.dart';
@@ -148,6 +150,10 @@ class MockKubeDeskClient extends KubeDeskClient
         VoiceClient,
         CameraClient,
         ControlSwitchAccess {
+  late final MockCast mockCast = MockCast(options, _incoming.add);
+  @override
+  CastApi get cast => mockCast;
+
   late final MockHostCollaboration mockHostCollaboration = MockHostCollaboration(
     platform: CollaborationPlatform.values.byName(options.platform.name),
     microphonePermission: () => _voice.permission,
@@ -2003,6 +2009,7 @@ class MockKubeDeskClient extends KubeDeskClient
   }
 
   Future<void> dispose() async {
+    await mockCast.dispose();
     _disposed = true;
     await _maintenance?.dispose();
     await mockGroupChat.dispose();

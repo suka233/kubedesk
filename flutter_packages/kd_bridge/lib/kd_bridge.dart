@@ -12,6 +12,7 @@ export 'src/api/app_view_input.dart';
 export 'src/api/app_view_windows.dart';
 export 'src/api/assistance.dart';
 export 'src/api/camera.dart';
+export 'src/api/cast.dart';
 export 'src/api/channels.dart';
 export 'src/api/client.dart';
 export 'src/api/collaboration.dart';

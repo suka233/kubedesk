@@ -280,6 +280,8 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | AuthConfirm(_)
             | AuthApprovalPending(_)
             | AuthResult(_)
+            | CastRequest(_)
+            | CastResult(_)
             | ControlSwitch(_)
             | Permissions(_)
             | DisplayList(_)

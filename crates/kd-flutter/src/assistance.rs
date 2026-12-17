@@ -32,6 +32,7 @@ pub(crate) struct AssistanceRequest {
     pub hosted: bool,
     pub voice: Option<kd_agent::control_protocol::VoiceAction>,
     pub camera: Option<kd_agent::control_protocol::CameraAction>,
+    pub cast: Option<crate::runtime::cast::Request>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -15,6 +15,7 @@ import 'native_account.dart';
 import 'native_annotation.dart';
 import 'native_assistance.dart';
 import 'native_camera.dart';
+import 'native_cast.dart';
 import 'native_chat.dart';
 import 'native_collaboration.dart';
 import 'native_elevation.dart';
@@ -189,6 +190,10 @@ class NativeKubeDeskClient
   final _status = StreamController<ServerStatus>.broadcast();
   final _requests = StreamController<IncomingRequest>.broadcast();
   final _incomingApprovals = <int, _NativeIncoming>{};
+  late final NativeCast _cast = NativeCast(() => _sharing);
+  @override
+  CastApi get cast => _cast;
+
   AndroidHostApprovals? _androidHostApprovals;
 
   /// Android approval state, available after the client starts.
@@ -486,7 +491,11 @@ class NativeKubeDeskClient
           jsonDecode(await _hostSetting('host_platform_support')) as Map<String, dynamic>;
       _hostPlatformSupport = HostPlatformSupport.fromJson(support);
     }
-    if (Platform.isAndroid) _androidHostApprovals = AndroidHostApprovals(incomingRequests);
+    if (Platform.isAndroid) {
+      _androidHostApprovals = AndroidHostApprovals(
+        incomingRequests.where((request) => request is! CastOffer),
+      );
+    }
     try {
       await _configure(_store.settings);
     } on KdError catch (error) {
@@ -878,8 +887,31 @@ class NativeKubeDeskClient
         final request = _NativeIncoming(event.incoming!);
         _incomingApprovals[request.info.requestId] = request;
         _requests.add(request);
+      case 'cast_receiver':
+        _cast.updateReceiver(jsonDecode(event.text) as Map<String, dynamic>);
+      case 'cast_offer':
+        _requests.add(_cast.offer(event.incoming!, jsonDecode(event.text) as Map<String, dynamic>));
+      case 'cast_sending':
+        _cast.sendingEvent(event.operationId, jsonDecode(event.text) as Map<String, dynamic>);
+      case 'cast_incoming':
+        final info = event.session!;
+        final metadata = jsonDecode(event.text) as Map<String, dynamic>;
+        final session = NativeRemoteSession(
+          info,
+          viewOnly: !info.inputAllowed,
+          keyboardMode: _store.settings.keyboardMode,
+        );
+        _sessions[session.sessionId] = session;
+        _maintenance?.notifyActiveSessionCountChanged();
+        _cast.incoming(
+          session,
+          metadata['source_name'] as String,
+          metadata['control_allowed'] == true,
+        );
       case 'incoming_closed':
-        _incomingApprovals.remove(int.parse(event.text))?.finish();
+        final id = int.parse(event.text);
+        _incomingApprovals.remove(id)?.finish();
+        _cast.offerClosed(id);
       case 'host_collaboration' || 'host_collaboration_notice':
         _hostCollaboration.receive(event.kind, event.text);
       case 'host_started':
@@ -974,6 +1006,7 @@ class NativeKubeDeskClient
         if (session != null) {
           session.handleEvent(event);
           if (event.kind == 'closed') {
+            _cast.closed(event.sessionId);
             _voice.ended(event.sessionId, hosted: false);
             _camera.ended(event.sessionId, hosted: false);
             _sessions.remove(event.sessionId);
@@ -1786,6 +1819,7 @@ class NativeKubeDeskClient
       await session.disposeStreams();
     }
     await _events?.cancel();
+    await _cast.dispose();
     _closeIncomingApprovals();
     await _voice.dispose();
     await _camera.dispose();

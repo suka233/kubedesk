@@ -274,6 +274,8 @@ pub struct ApprovalRequest {
     pub online_participants: Vec<kd_session::runtime::Participant>,
     /// Absolute local deadline for this approval.
     pub expires_at: std::time::SystemTime,
+    /// Cast context when the sender is sharing its own screen.
+    pub cast: Option<crate::cast::OfferInfo>,
     pub(crate) lifetime: tokio::sync::watch::Receiver<()>,
 }
 

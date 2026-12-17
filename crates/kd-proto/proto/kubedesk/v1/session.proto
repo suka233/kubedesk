@@ -133,6 +133,8 @@ message SessionMessage {
     AppViewResult app_view_multi_result = 872;
     AppViewWindowVisibility app_view_window_visibility = 873;
     AppViewStagePointer app_view_stage_pointer = 874;
+    CastRequest cast_request = 900;
+    CastResult cast_result = 901;
   }
 }
 
@@ -192,6 +194,57 @@ message Hello {
   bool app_view_window_choice = 884;
   // Supports one shared stage video stream for a seamless application.
   bool app_view_stage = 885;
+  // Both peers must advertise this before sending cast messages. The dialing
+  // peer advertises it when initiating a cast; the listening peer advertises
+  // support independently of whether receiving is currently enabled.
+  bool cast = 900;
+}
+
+enum CastSourceKind {
+  CAST_SOURCE_KIND_UNSPECIFIED = 0;
+  CAST_SOURCE_KIND_DISPLAY = 1;
+  CAST_SOURCE_KIND_WINDOW = 2;
+}
+
+message CastRequest {
+  CastSourceKind source_kind = 902;
+  string source_name = 903;
+  bool with_audio = 904;
+  bool allow_control = 905;
+  // Sender-local display identifier. The session exposes only this display.
+  optional string display_id = 906;
+  // The code itself is proved with the existing PAKE messages.
+  bool with_code = 907;
+  bytes code_generation = 908;
+}
+
+message CastScreen {
+  uint32 pixel_width = 909;
+  uint32 pixel_height = 910;
+  double scale = 911;
+  double refresh_hz = 912;
+  Platform platform = 913;
+  bool touch = 914;
+}
+
+enum CastStatus {
+  CAST_STATUS_UNSPECIFIED = 0;
+  CAST_STATUS_ACCEPTED = 1;
+  CAST_STATUS_CODE_WRONG = 2;
+  CAST_STATUS_CODE_EXPIRED = 3;
+  CAST_STATUS_REJECTED = 4;
+  CAST_STATUS_BUSY = 5;
+  CAST_STATUS_UNSUPPORTED = 6;
+  CAST_STATUS_POLICY_DENIED = 7;
+  CAST_STATUS_UNREACHABLE = 8;
+}
+
+message CastResult {
+  CastStatus status = 915;
+  CastScreen screen = 916;
+  // Viewer capabilities and the grants accepted by both sides.
+  Capabilities viewer = 917;
+  repeated Permission granted_permissions = 918;
 }
 
 message Presence {

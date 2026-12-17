@@ -4,7 +4,7 @@ use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-/// Local service type. TXT contains only device ID, display name and fingerprint.
+/// Local service type. TXT contains public device metadata.
 pub const SERVICE_TYPE: &str = "_kubedesk._udp.local.";
 /// A discovered device with unverified identity metadata.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,6 +18,17 @@ pub struct LanDevice {
     /// Direct UDP endpoints; transport scope is retained for IPv6.
     pub addresses: Vec<SocketAddr>,
 }
+
+/// A LAN device and its advertised cast status.
+#[derive(Clone, Debug)]
+pub struct LanStatus {
+    /// The existing LAN identity and endpoint hints.
+    pub device: LanDevice,
+    /// Unverified platform hint.
+    pub platform: String,
+    /// Unverified hint that the user has enabled cast receiving.
+    pub accepts_casts: bool,
+}
 /// A local advertisement. Drop withdraws it and shuts down the mDNS worker.
 pub struct Advertisement(ServiceDaemon);
 impl Drop for Advertisement {
@@ -30,6 +41,18 @@ fn mdns_error(error: mdns_sd::Error) -> Error {
 }
 /// Advertises a device without credentials. The caller can disable discovery by dropping it.
 pub fn advertise(id: &str, name: &str, fingerprint: &str, port: u16) -> Result<Advertisement> {
+    advertise_with_status(id, name, fingerprint, port, "", false)
+}
+
+/// Advertises the local device's public LAN capabilities.
+pub fn advertise_with_status(
+    id: &str,
+    name: &str,
+    fingerprint: &str,
+    port: u16,
+    platform: &str,
+    accepts_casts: bool,
+) -> Result<Advertisement> {
     if id.is_empty()
         || id.len() > 64
         || name.is_empty()
@@ -40,7 +63,13 @@ pub fn advertise(id: &str, name: &str, fingerprint: &str, port: u16) -> Result<A
         return Err(Error::Invalid("LAN advertisement"));
     }
     let daemon = ServiceDaemon::new().map_err(mdns_error)?;
-    let properties = [("id", id), ("name", name), ("fingerprint", fingerprint)];
+    let mut properties = vec![("id", id), ("name", name), ("fingerprint", fingerprint)];
+    if !platform.is_empty() {
+        properties.push(("platform", platform));
+    }
+    if accepts_casts {
+        properties.push(("cast", "1"));
+    }
     let info = ServiceInfo::new(
         SERVICE_TYPE,
         id,
@@ -54,13 +83,13 @@ pub fn advertise(id: &str, name: &str, fingerprint: &str, port: u16) -> Result<A
     daemon.register(info).map_err(mdns_error)?;
     Ok(Advertisement(daemon))
 }
-fn resolved(info: &ResolvedService) -> Result<LanDevice> {
+fn resolved(info: &ResolvedService) -> Result<LanStatus> {
     let property = |name| {
         info.get_property_val_str(name)
             .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
             .ok_or(Error::Invalid("mDNS property"))
     };
-    Ok(LanDevice {
+    let device = LanDevice {
         id: property("id")?.into(),
         name: property("name")?.into(),
         fingerprint: property("fingerprint")?.into(),
@@ -83,10 +112,24 @@ fn resolved(info: &ResolvedService) -> Result<LanDevice> {
                 _ => None,
             })
             .collect(),
+    };
+    Ok(LanStatus {
+        device,
+        platform: property("platform").unwrap_or_default().into(),
+        accepts_casts: info.get_property_val_str("cast") == Some("1"),
     })
 }
 /// Collects LAN hints for a bounded duration and then closes the multicast socket.
 pub async fn discover(duration: Duration) -> Result<Vec<LanDevice>> {
+    Ok(discover_with_status(duration)
+        .await?
+        .into_iter()
+        .map(|entry| entry.device)
+        .collect())
+}
+
+/// Collects LAN identities and cast status hints.
+pub async fn discover_with_status(duration: Duration) -> Result<Vec<LanStatus>> {
     let (_daemon, events) = tokio::task::spawn_blocking(|| {
         let daemon = Advertisement(ServiceDaemon::new().map_err(mdns_error)?);
         let events = daemon.0.browse(SERVICE_TYPE).map_err(mdns_error)?;
@@ -129,7 +172,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(info.get_properties().len(), 3);
-        let device = resolved(&info.as_resolved_service()).unwrap();
+        let result = resolved(&info.as_resolved_service()).unwrap();
+        assert!(!result.accepts_casts);
+        let device = result.device;
         assert_eq!(device.id, "device-test");
         assert_eq!(device.addresses[0].port(), 5000);
         let info = ServiceInfo::new(
@@ -143,6 +188,30 @@ mod tests {
         .unwrap();
         assert!(resolved(&info.as_resolved_service()).is_err());
     }
+    #[test]
+    fn cast_metadata_is_a_public_opt_in_hint() {
+        let info = ServiceInfo::new(
+            SERVICE_TYPE,
+            "example",
+            "example.local.",
+            "192.0.2.1",
+            5000,
+            &[
+                ("id", "example"),
+                ("name", "Example"),
+                ("fingerprint", "abc"),
+                ("platform", "android"),
+                ("cast", "1"),
+            ][..],
+        )
+        .unwrap();
+        assert!(info.get_property_val_str("code").is_none());
+        let resolved = resolved(&info.as_resolved_service()).unwrap();
+        assert!(resolved.accepts_casts);
+        assert_eq!(resolved.platform, "android");
+        assert_eq!(resolved.device.id, "example");
+    }
+
     #[tokio::test]
     #[ignore = "requires local multicast sockets"]
     async fn native_multicast_advertisement_is_discovered_and_withdrawn() {

@@ -160,6 +160,9 @@ pub mod internal {
 
 mod runtime_watchdog;
 
+/// Sender-initiated screen sharing.
+pub mod cast;
+
 /// An orchestration or local-state failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

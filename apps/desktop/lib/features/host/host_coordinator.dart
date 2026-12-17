@@ -41,6 +41,7 @@ class HostCoordinator {
   HostCoordinator({
     required this.client,
     required this.workspace,
+    this.casts,
     this.windowSize = const Size(440, 660),
     this.elevationWindowSize = const Size(440, 640),
     this.controlSwitchWindowSize = const Size(440, 640),
@@ -51,6 +52,7 @@ class HostCoordinator {
 
   final KubeDeskClient client;
   final Workspace workspace;
+  final CastApi? casts;
   final Size windowSize;
 
   /// Height added to the confirmation window for the scam warning.
@@ -74,6 +76,10 @@ class HostCoordinator {
   HostPanelController? panel;
 
   StreamSubscription<IncomingRequest>? _subscription;
+  StreamSubscription<IncomingCast?>? _castSubscription;
+  String? _castTab;
+  WindowState? _castWindow;
+
   StreamSubscription<AgentConfirmation>? _agentSubscription;
   StreamSubscription<String>? _agentClosedSubscription;
   StreamSubscription<ElevationState>? _elevationSubscription;
@@ -117,6 +123,11 @@ class HostCoordinator {
       panel = HostPanelController(client: client, workspace: workspace, l10n: () => _l10n)..start();
     }
     _subscription ??= client.incomingRequests.listen((r) => unawaited(_show(r)));
+    _castSubscription ??= casts?.receiverState
+        .map((state) => state.current)
+        .distinct((previous, next) => previous?.sessionId == next?.sessionId)
+        .listen((incoming) => unawaited(_showCast(incoming)));
+
     final c = client;
     if (c is HostAgentAccess) {
       _agentSubscription ??= (c as HostAgentAccess).agentConfirmations.listen(
@@ -153,6 +164,7 @@ class HostCoordinator {
     // the others.
     final subscriptions = [
       _subscription,
+      _castSubscription,
       _agentSubscription,
       _agentClosedSubscription,
       _elevationSubscription,
@@ -166,6 +178,7 @@ class HostCoordinator {
     }
     _cameraWindows.clear();
     _subscription = null;
+    _castSubscription = null;
     _agentSubscription = null;
     _agentClosedSubscription = null;
     _elevationSubscription = null;
@@ -527,6 +540,28 @@ class HostCoordinator {
     return lookupAppLocalizations(Locale(locale.languageCode == 'zh' ? 'zh' : 'en'));
   }
 
+  Future<void> _showCast(IncomingCast? incoming) async {
+    final oldTab = _castTab;
+    final oldWindow = _castWindow;
+    _castTab = null;
+    _castWindow = null;
+    if (oldWindow?.isMain ?? false) await oldWindow!.controls.setFullscreen(false);
+    if (oldTab != null) await workspace.closeTab(oldTab);
+    if (incoming == null ||
+        casts?.currentReceiverState.current?.sessionId != incoming.sessionId ||
+        incoming.session.currentState.isClosed) {
+      return;
+    }
+    final tab = workspace.openSession(incoming.session, title: incoming.sourceName);
+    _castTab = tab.id;
+    final window = await workspace.detachTab(tab.id) ?? workspace.windowOfTab(tab.id);
+    if (_castTab != tab.id || window == null) return;
+    if (!window.fullscreen.value) {
+      _castWindow = window;
+      await window.controls.setFullscreen(true);
+    }
+  }
+
   Future<void> _show(IncomingRequest request) async {
     final tracked = _TrackedRequest(request);
     var closed = false;
@@ -553,6 +588,7 @@ class HostCoordinator {
         alwaysOnTop: true,
         builder: (context) => IncomingRequestPage(
           request: tracked,
+          cast: request is CastOffer ? request : null,
           onClose: () {
             final id = viewId;
             if (id != null) workspace.closeAuxWindow(id);

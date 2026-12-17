@@ -1,5 +1,13 @@
 /// Error codes carried by [KdError.code].
 abstract final class KdErrorCode {
+  static const castCodeWrong = 'castCodeWrong';
+  static const castCodeExpired = 'castCodeExpired';
+  static const castRejected = 'castRejected';
+  static const castBusy = 'castBusy';
+  static const castUnsupported = 'castUnsupported';
+  static const castPolicyDenied = 'castPolicyDenied';
+  static const castUnreachable = 'castUnreachable';
+
   /// A field value is invalid.
   static const invalidArgument = 'invalid_argument';
 
