@@ -24,6 +24,7 @@ const READY_TIMEOUT: Duration = Duration::from_secs(2);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() * 2 * 4 + 1);
 const MIN_HIDPI_POINTS: (u32, u32) = (960, 540);
 static WORKSPACE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
+static EXTENDED_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static REMOTE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static MATCHED_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static APP_VIEW_DISPLAYS: AtomicU32 = AtomicU32::new(0);
@@ -34,6 +35,7 @@ static RECOVERED_SLOTS: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 enum Kind {
     Workspace,
     Remote,
+    Extended,
     Matched,
     AppView,
 }
@@ -85,6 +87,7 @@ impl Kind {
         let product = match self {
             Self::Workspace => 0x7764,
             Self::Remote => 0x7264,
+            Self::Extended => 0x6564,
             Self::Matched => 0x6d64,
             Self::AppView => 0x6164,
         };
@@ -94,7 +97,7 @@ impl Kind {
     }
 
     fn can_retry_identity(self) -> bool {
-        matches!(self, Self::Matched | Self::AppView)
+        matches!(self, Self::Extended | Self::Matched | Self::AppView)
     }
 
     fn matches_product(self, product: u32) -> bool {
@@ -106,6 +109,7 @@ impl Kind {
         let slots = match self {
             Self::Workspace => &WORKSPACE_DISPLAYS,
             Self::Remote => &REMOTE_DISPLAYS,
+            Self::Extended => &EXTENDED_DISPLAYS,
             Self::Matched => &MATCHED_DISPLAYS,
             Self::AppView => &APP_VIEW_DISPLAYS,
         };
@@ -201,6 +205,7 @@ impl Classes {
         let name = NSString::from_str(match kind {
             Kind::Workspace => "KubeDesk Workspace",
             Kind::Remote => "KubeDesk Virtual Display",
+            Kind::Extended => "KubeDesk Extended Display",
             Kind::Matched => "KubeDesk Window Match",
             Kind::AppView => "KubeDesk Application Display",
         });
@@ -544,15 +549,21 @@ fn native_kind(id: u32) -> Option<Kind> {
         return None;
     }
     let product = CGDisplayModelNumber(id);
-    [Kind::Workspace, Kind::Remote, Kind::Matched, Kind::AppView]
-        .into_iter()
-        .find(|kind| kind.matches_product(product))
+    [
+        Kind::Workspace,
+        Kind::Remote,
+        Kind::Extended,
+        Kind::Matched,
+        Kind::AppView,
+    ]
+    .into_iter()
+    .find(|kind| kind.matches_product(product))
 }
 
 pub(super) fn kind(id: u32) -> Option<VirtualDisplayKind> {
     match native_kind(id)? {
         Kind::Workspace => Some(VirtualDisplayKind::Workspace),
-        Kind::Remote => Some(VirtualDisplayKind::Remote),
+        Kind::Remote | Kind::Extended => Some(VirtualDisplayKind::Remote),
         Kind::Matched => Some(VirtualDisplayKind::WindowMatch),
         Kind::AppView => Some(VirtualDisplayKind::AppView),
     }
@@ -725,7 +736,7 @@ impl VirtualDisplay {
             removed: Some(removed),
             removal_timeout: match kind {
                 Kind::Workspace => Duration::from_millis(500),
-                Kind::Remote | Kind::Matched | Kind::AppView => {
+                Kind::Remote | Kind::Extended | Kind::Matched | Kind::AppView => {
                     READY_TIMEOUT + Duration::from_millis(100)
                 }
             },
@@ -998,9 +1009,11 @@ fn create_mode<T>(
         Creation::Replacement(identity) => identity,
         Creation::Initial | Creation::Adjust => preferred,
     };
-    let mut exact_limit = replacement && kind != Kind::AppView;
+    let mut exact_limit = replacement && !matches!(kind, Kind::AppView | Kind::Extended);
     let mut effective_limit = if exact_limit {
         requested.pixels
+    } else if kind == Kind::Extended {
+        limit
     } else {
         requested.creation_limit(limit)
     };
@@ -1038,6 +1051,8 @@ fn create_mode<T>(
             retry_narrower(requested, retry, |mode| {
                 let retry_limit = if mode.hi_dpi != requested.hi_dpi {
                     if starting_match { initial_limit } else { limit }
+                } else if kind == Kind::Extended {
+                    limit
                 } else if exact_limit {
                     mode.pixels
                 } else {
@@ -1167,6 +1182,92 @@ pub(crate) fn physical_bounds() -> Result<Vec<(u32, Rect)>> {
     Ok(displays)
 }
 
+/// Reads the preferred physical display, excluding displays created by this app.
+pub fn macos_physical_display() -> Result<(u32, DisplayInfo)> {
+    let displays = physical_bounds()?;
+    let (id, _) = displays
+        .iter()
+        .find(|&&(id, _)| CGDisplayIsBuiltin(id))
+        .or_else(|| displays.first())
+        .copied()
+        .ok_or(CaptureError::Unsupported)?;
+    Ok((id, display_info(id)?))
+}
+
+/// Reads the same physical display after a mode or rotation change.
+pub fn macos_physical_display_by_id(id: u32) -> Result<DisplayInfo> {
+    if native_kind(id).is_some() {
+        return Err(CaptureError::DisplayNotFound(id.to_string()));
+    }
+    display_info(id)
+}
+
+/// Extended monitor whose mode and position can be updated independently of the primary.
+pub struct ExtendedDisplay {
+    display: VirtualDisplay,
+}
+
+impl ExtendedDisplay {
+    /// Creates an extended monitor and keeps the original primary and other screen origins.
+    pub fn create(
+        scope: VirtualDisplayScope,
+        size: (u32, u32),
+        limit: (u32, u32),
+        hi_dpi: bool,
+        side: crate::DisplaySide,
+    ) -> Result<Self> {
+        let before = DisplayArrangement::capture()?;
+        let display = VirtualDisplay::create(scope, Kind::Extended, size, limit, hi_dpi)?;
+        if let Err(error) = before.position_extension(display.id(), side) {
+            drop(display);
+            if let Err(restore) = before.restore_app_view_layout() {
+                tracing::warn!(%restore, "could not restore the original display arrangement");
+            }
+            return Err(error);
+        }
+        Ok(Self { display })
+    }
+
+    /// Resizes in place within the descriptor limit, recreating for a different HiDPI mode or limit.
+    pub fn configure(
+        &mut self,
+        size: (u32, u32),
+        limit: (u32, u32),
+        hi_dpi: bool,
+        side: crate::DisplaySide,
+    ) -> Result<DisplayInfo> {
+        let before = DisplayArrangement::capture()?;
+        let old_mode = self.display.requested;
+        let requested = Mode::requested(size, limit, hi_dpi)?;
+        if requested.hi_dpi != old_mode.hi_dpi || !requested.fits(self.display.limit) {
+            let replacement = Self::create(self.display.scope, size, limit, hi_dpi, side)?;
+            let previous = std::mem::replace(self, replacement);
+            drop(previous);
+            DisplayArrangement::capture()?.position_extension(self.display.id(), side)?;
+        } else {
+            let resized = self.display.resize_in_place(requested)?;
+            if !resized {
+                return Err(CaptureError::Platform(
+                    "macOS did not apply the requested display mode".into(),
+                ));
+            }
+            if let Err(error) = before.position_extension(self.display.id(), side) {
+                let _ = self.display.resize_in_place(old_mode);
+                if let Err(restore) = before.restore_app_view_layout() {
+                    tracing::warn!(%restore, "could not restore the previous display arrangement");
+                }
+                return Err(error);
+            }
+        }
+        self.info()
+    }
+
+    /// Capture geometry in the extended desktop.
+    pub fn info(&self) -> Result<DisplayInfo> {
+        self.display.info()
+    }
+}
+
 /// Active Quartz display origins saved before changing the primary display.
 #[derive(Debug)]
 pub struct DisplayArrangement {
@@ -1202,6 +1303,33 @@ impl DisplayArrangement {
         self.displays.iter().copied().find(|&(id, _)| {
             native_kind(id).is_none() && display_info(id).is_ok_and(|info| info.id == capture_id)
         })
+    }
+
+    fn position_extension(&self, display: u32, side: crate::DisplaySide) -> Result<()> {
+        let (primary, bounds) = self.displays[0];
+        let current = Self::capture()?;
+        let size = current
+            .bounds(display)
+            .ok_or_else(|| CaptureError::DisplayNotFound(display.to_string()))?;
+        let original = self
+            .displays
+            .iter()
+            .filter(|&&(id, _)| id != display && current.bounds(id).is_some());
+        let origin = side.origin(
+            bounds,
+            original.clone().map(|&(_, rect)| rect),
+            (size.width, size.height),
+        );
+        let mut positions = original
+            .filter(|&&(id, old)| {
+                current
+                    .bounds(id)
+                    .is_some_and(|now| (now.x, now.y) != (old.x, old.y))
+            })
+            .map(|&(id, rect)| (id, rect.x, rect.y))
+            .collect::<Vec<_>>();
+        positions.insert(0, (display, origin.x, origin.y));
+        configure_layout(primary, &positions)
     }
 
     fn bounds(&self, display: u32) -> Option<Rect> {

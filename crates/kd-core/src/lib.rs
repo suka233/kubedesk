@@ -29,6 +29,7 @@ mod race;
 mod remote;
 mod resources;
 mod saved_password;
+pub mod second_screen;
 mod state;
 mod types;
 pub mod update;

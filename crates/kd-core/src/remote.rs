@@ -199,6 +199,8 @@ pub struct RemoteSession {
     task: Option<JoinHandle<kd_session::Result<kd_session::runtime::SessionEnd>>>,
     completed: tokio::sync::watch::Receiver<bool>,
     switch: Option<SwitchInitiator>,
+    second_screen: Option<crate::second_screen::Session>,
+    companion: Option<crate::second_screen::Companion>,
 }
 
 /// A cloneable controller for Windows desktop selection while video is consumed elsewhere.
@@ -229,6 +231,10 @@ struct ViewerAttempt<'a> {
     prefer_one_time: bool,
     password_choice: Rc<Cell<PasswordChoice>>,
     switch: Option<Rc<SwitchTarget>>,
+    second_screen: Option<(
+        crate::second_screen::Screen,
+        Option<crate::second_screen::Side>,
+    )>,
     #[cfg(feature = "recording")]
     recording: Rc<std::cell::RefCell<Option<kd_session::runtime::RecordingFile>>>,
 }
@@ -353,8 +359,22 @@ impl Node {
     pub async fn connect_with_saved_password(
         self: &Arc<Self>,
         target_id: &str,
+        config: ConnectConfig,
+        remember: bool,
+    ) -> Result<RemoteSession> {
+        self.connect_using_saved_password(target_id, config, remember, None)
+            .await
+    }
+
+    async fn connect_using_saved_password(
+        self: &Arc<Self>,
+        target_id: &str,
         mut config: ConnectConfig,
         remember: bool,
+        second_screen: Option<(
+            crate::second_screen::Screen,
+            Option<crate::second_screen::Side>,
+        )>,
     ) -> Result<RemoteSession> {
         let supplied = config.password.take().map(Zeroizing::new);
         let (entry, stored) = if remember || supplied.is_none() {
@@ -382,6 +402,7 @@ impl Node {
                 .or(stored.as_ref())
                 .map(|value| value.as_str()),
             fixed_only: stored.is_some(),
+            second_screen,
             ..Default::default()
         };
         let result = self
@@ -545,13 +566,52 @@ impl Node {
         self: &Arc<Self>,
         address: SocketAddr,
         expected_key: Option<[u8; 32]>,
+        config: ConnectConfig,
+    ) -> Result<RemoteSession> {
+        self.connect_direct_using(address, expected_key, config, None)
+            .await
+    }
+
+    /// Authenticates normally, then requests a dedicated virtual display from the peer.
+    pub async fn connect_second_screen(
+        &self,
+        target: &str,
+        config: ConnectConfig,
+        remember_password: bool,
+        screen: crate::second_screen::Screen,
+        side: Option<crate::second_screen::Side>,
+    ) -> Result<RemoteSession> {
+        let node = self.own.upgrade().ok_or(Error::Closed)?;
+        if let Ok(address) = target.parse() {
+            node.connect_direct_using(address, None, config, Some((screen, side)))
+                .await
+        } else {
+            node.connect_using_saved_password(
+                target,
+                config,
+                remember_password,
+                Some((screen, side)),
+            )
+            .await
+        }
+    }
+
+    async fn connect_direct_using(
+        self: &Arc<Self>,
+        address: SocketAddr,
+        expected_key: Option<[u8; 32]>,
         mut config: ConnectConfig,
+        second_screen: Option<(
+            crate::second_screen::Screen,
+            Option<crate::second_screen::Side>,
+        )>,
     ) -> Result<RemoteSession> {
         // Keep the retry state out of callers that compose connection futures.
         Box::pin(async move {
             let password = config.password.take().map(Zeroizing::new);
             let mut attempt = ViewerAttempt {
                 password: password.as_ref().map(|value| value.as_str()),
+                second_screen,
                 ..Default::default()
             };
             let first = self
@@ -637,10 +697,29 @@ impl Node {
         self: &Arc<Self>,
         mut candidate: Candidate,
         scope: &str,
-        config: ConnectConfig,
+        mut config: ConnectConfig,
         session_id: String,
         attempt: ViewerAttempt<'_>,
     ) -> Result<RemoteSession> {
+        if let Some((screen, _)) = attempt.second_screen {
+            if !self.cast_policy().second_screen {
+                return Err(crate::second_screen::failure(
+                    wire::SecondScreenStatus::PolicyDenied,
+                ));
+            }
+            kd_session::runtime::validate_cast_screen(&screen).map_err(|_| {
+                crate::second_screen::failure(wire::SecondScreenStatus::Unsupported)
+            })?;
+            config.permissions = kd_session::runtime::SECOND_SCREEN_PERMISSIONS.to_vec();
+            config.clipboard = None;
+            config.app_clipboard = false;
+            config.windows_session = None;
+            config.view_only = false;
+            #[cfg(feature = "audio")]
+            {
+                config.voice = None;
+            }
+        }
         for permission in &config.permissions {
             if !crate::available_permissions().contains(permission) {
                 return Err(kd_session::Error::Unsupported("requested permission").into());
@@ -746,6 +825,16 @@ impl Node {
         if let Some(codec) = config.preferred_video_codec {
             kd_session::runtime::prefer_video_codec(&mut hello, codec);
         }
+        hello.second_screen = cfg!(all(feature = "screen", feature = "input"));
+        if let Some((screen, side)) = attempt.second_screen {
+            hello.second_screen_setup = Some(Box::new(wire::SecondScreenSetup {
+                side: side.unwrap_or_default() as i32,
+                screen: Some(screen),
+                parent_token: Vec::new(),
+                use_preferred_side: side.is_none(),
+            }));
+            kd_session::runtime::second_screen_media(&mut hello);
+        }
         candidate
             .session
             .authenticate_viewer(hello, &callbacks, &mut self.peer_store(scope))
@@ -766,7 +855,7 @@ impl Node {
             candidate.session.shutdown().await;
             return Err(kd_session::Error::PermissionDenied.into());
         }
-        self.start_viewer_runtime(candidate, scope, config, session_id, attempt)
+        self.start_viewer_runtime(candidate, scope, config, session_id, attempt, None)
             .await
     }
 
@@ -775,6 +864,7 @@ impl Node {
         candidate: Candidate,
         scope: &str,
         session_id: String,
+        physical_display: Option<u32>,
     ) -> Result<RemoteSession> {
         let grants = &candidate
             .session
@@ -793,6 +883,7 @@ impl Node {
                 config,
                 session_id,
                 ViewerAttempt::default(),
+                physical_display,
             )
             .await?;
         #[cfg(feature = "audio")]
@@ -815,6 +906,7 @@ impl Node {
         config: ConnectConfig,
         session_id: String,
         attempt: ViewerAttempt<'_>,
+        physical_display: Option<u32>,
     ) -> Result<RemoteSession> {
         let rendezvous_id = (!session_id.is_empty()).then(|| session_id.clone());
         let session_id = if session_id.is_empty() {
@@ -844,6 +936,37 @@ impl Node {
             .ready()
             .expect("authenticated")
             .peer_platform;
+        let ready = candidate.session.ready().ok_or(Error::Closed)?;
+        let second_screen = ready.second_screen.is_some()
+            || ready
+                .cast
+                .as_ref()
+                .is_some_and(|cast| cast.request.second_screen.is_some());
+        let channel = candidate.session.second_screen_channel();
+        let companion = channel
+            .clone()
+            .filter(|_| ready.peer_second_screen_companion)
+            .map(|channel| {
+                crate::second_screen::Companion::new(
+                    self.clone(),
+                    peer.clone(),
+                    channel,
+                    if rendezvous_id.is_some() {
+                        crate::cast::Route::Auto {
+                            id: peer.id.clone(),
+                            addresses: Vec::new(),
+                            fingerprint: Some(peer.fingerprint.clone()),
+                            prefer_server: true,
+                        }
+                    } else {
+                        crate::cast::Route::Lan {
+                            id: peer.id.clone(),
+                            addresses: candidate.session.metrics().peer_addr.into_iter().collect(),
+                            fingerprint: Some(peer.fingerprint.clone()),
+                        }
+                    },
+                )
+            });
         let recovery = candidate
             .session
             .recovery_handle()
@@ -872,6 +995,12 @@ impl Node {
             .switch_channel()
             .map(|channel| (channel, candidate.session.info().peer_identity));
         let traffic = candidate.session.traffic();
+        let initial = if second_screen {
+            let state = candidate.session.recv_second_screen_startup().await?;
+            Some(crate::second_screen::check_initial_state(state)?)
+        } else {
+            None
+        };
         let (driver, viewer, frames) = ViewerSession::new(candidate.session)?;
         let driver = driver
             .with_preferred_video_codec(config.preferred_video_codec)
@@ -968,7 +1097,7 @@ impl Node {
             running: Default::default(),
             next_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         });
-        let session = RemoteSession {
+        let mut session = RemoteSession {
             _node: self.clone(),
             peer,
             peer_platform,
@@ -986,9 +1115,32 @@ impl Node {
             task: Some(task),
             completed,
             switch,
+            second_screen: None,
+            companion,
         };
+        if let (Some(initial), Some(channel)) = (initial, channel) {
+            session.second_screen = Some(crate::second_screen::watch_display(
+                self.clone(),
+                &session,
+                channel,
+                initial,
+                session.recovery.clone(),
+                physical_display,
+            ));
+            if session.game_mode().supported {
+                let game = session.game_mode_control();
+                tokio::task::spawn_local(async move {
+                    let _ = game.set(true, 60).await;
+                });
+            }
+        }
+        if let Some(companion) = &session.companion {
+            self.register_second_screen_companion(&session.session_id, companion.clone());
+            companion.restore_preference();
+        }
         #[cfg(feature = "assist")]
         if !cast
+            && !second_screen
             && attempt.switch.is_none()
             && session.windows_sessions().is_none_or(|windows| {
                 windows.borrow().status.phase() == WindowsSessionPhase::Active
@@ -1030,6 +1182,16 @@ fn windows_selection_error(selection: WindowsSessionSelection) -> Error {
 }
 
 impl RemoteSession {
+    /// Dedicated second-screen controls, when this viewer presents an extended display.
+    pub fn second_screen(&self) -> Option<crate::second_screen::Session> {
+        self.second_screen.clone()
+    }
+
+    /// Controls a companion cast while this authenticated remote session is active.
+    pub fn second_screen_companion(&self) -> Option<crate::second_screen::Companion> {
+        self.companion.clone()
+    }
+
     pub(crate) fn cast_viewer(&self) -> kd_session::runtime::ViewerHandle {
         self.viewer.clone()
     }

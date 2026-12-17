@@ -989,8 +989,15 @@ impl Node {
         use_server: bool,
         otp_length: usize,
     ) -> Result<(HostHandle, Option<String>)> {
-        self.start_host_using(config, use_server, false, otp_length, None)
-            .await
+        self.start_host_using(
+            config,
+            use_server,
+            false,
+            otp_length,
+            None,
+            Default::default(),
+        )
+        .await
     }
 
     /// Falls back to direct hosting on a registration failure and retries in place.
@@ -999,7 +1006,7 @@ impl Node {
         config: HostConfig,
         otp_length: usize,
     ) -> Result<(HostHandle, Option<String>)> {
-        self.start_host_using(config, true, true, otp_length, None)
+        self.start_host_using(config, true, true, otp_length, None, Default::default())
             .await
     }
 
@@ -1011,7 +1018,26 @@ impl Node {
         otp_length: usize,
     ) -> Result<HostHandle> {
         Ok(self
-            .start_host_using(config, true, true, otp_length, Some(desktop))
+            .start_host_using(
+                config,
+                true,
+                true,
+                otp_length,
+                Some(desktop),
+                Default::default(),
+            )
+            .await?
+            .0)
+    }
+
+    /// Starts a host using caller-provided virtual displays or physical screen selection.
+    pub async fn host_with_second_screen(
+        self: &Arc<Self>,
+        config: HostConfig,
+        second_screen: crate::second_screen::HostOptions,
+    ) -> Result<HostHandle> {
+        Ok(self
+            .start_host_using(config, true, false, 12, None, second_screen)
             .await?
             .0)
     }
@@ -1023,6 +1049,7 @@ impl Node {
         retry_server: bool,
         otp_length: usize,
         desktop: Option<ServiceDesktop>,
+        second_screen: crate::second_screen::HostOptions,
     ) -> Result<(HostHandle, Option<String>)> {
         let started = std::time::Instant::now();
         if config.policy.idle_disconnect_minutes > 1440 {
@@ -1239,6 +1266,8 @@ impl Node {
             effective: effective.clone(),
             local: config.policy,
             clipboard: config.clipboard,
+            second_screen_backend: second_screen.backend,
+            second_screen_physical: second_screen.physical_screen,
             #[cfg(any(feature = "audio", feature = "assist", feature = "screen"))]
             assistance: config.assistance,
             collaboration,
@@ -1402,6 +1431,8 @@ struct Callbacks {
     local: crate::HostPolicy,
     clipboard: Option<Arc<dyn kd_clipboard::Clipboard>>,
     default_resources: bool,
+    second_screen_backend: Option<crate::second_screen::BackendRef>,
+    second_screen_physical: Option<crate::second_screen::PhysicalScreenProvider>,
     service_desktop: Option<ServiceDesktop>,
     windows_sessions: Option<Rc<dyn WindowsSessionProvider>>,
     #[cfg(all(feature = "workspace", any(target_os = "macos", target_os = "windows")))]
@@ -2311,7 +2342,7 @@ async fn serve(
                 Ok(Event::PolicyUpdate(policy)) => {
                     let effective = match crate::policy::EffectivePolicy::server(&policy.policy_json, &delegate.local) {
                         Ok(policy) => policy,
-                        Err(error) => { let _ = delegate.events.send(HostEvent::Error(format!("invalid server policy: {error}"))); crate::policy::EffectivePolicy { permissions: Vec::new(), require_approval: true, allow_password_auth: false, fraud_warnings: true, recording_required: true, idle_disconnect_minutes: 1, server_idle_disconnect_minutes: 1, cast_send: false, cast_receive: false } }
+                        Err(error) => { let _ = delegate.events.send(HostEvent::Error(format!("invalid server policy: {error}"))); crate::policy::EffectivePolicy { permissions: Vec::new(), require_approval: true, allow_password_auth: false, fraud_warnings: true, recording_required: true, idle_disconnect_minutes: 1, server_idle_disconnect_minutes: 1, cast_send: false, cast_receive: false, second_screen: false } }
                     };
                     apply_policy(&node, &delegate, effective);
                 }
@@ -2457,6 +2488,12 @@ struct IncomingCastDelegate<'a> {
     scoped: bool,
     slot: RefCell<Option<crate::cast::CastReservation>>,
     replacement: RefCell<Option<String>>,
+    companion: RefCell<
+        Option<(
+            crate::second_screen::PhysicalScreen,
+            kd_session::runtime::SecondScreenChannel,
+        )>,
+    >,
 }
 
 #[async_trait(?Send)]
@@ -2468,6 +2505,17 @@ impl kd_session::runtime::CastReceiver for IncomingCastDelegate<'_> {
         use kd_proto::v1::CastStatus;
         use kd_session::runtime::CastAuthorization;
         let node = &self.callbacks.node;
+        if let Some(setup) = &request.second_screen {
+            if self.scoped || !node.cast_policy().second_screen {
+                return Err(kd_session::Error::Cast(CastStatus::PolicyDenied));
+            }
+            if !setup.parent_token.is_empty() {
+                let companion = crate::second_screen::redeem_companion(node, setup, self.peer)
+                    .ok_or(kd_session::Error::Cast(CastStatus::Rejected))?;
+                self.companion.replace(Some(companion));
+                return Ok(CastAuthorization::Trusted);
+            }
+        }
         if self.scoped || !node.cast_policy().cast_receive {
             return Err(kd_session::Error::Cast(CastStatus::PolicyDenied));
         }
@@ -2520,6 +2568,15 @@ impl kd_session::runtime::CastReceiver for IncomingCastDelegate<'_> {
 
     async fn accept(&self, can_replace: bool) -> kd_session::Result<crate::cast::Screen> {
         let node = &self.callbacks.node;
+        if let Some((physical, parent)) = self.companion.borrow().as_ref() {
+            if !node.cast_policy().second_screen
+                || *parent.ended().borrow() != SessionEnd::Open
+                || !crate::second_screen::full_grants(&parent.permissions().borrow())
+            {
+                return Err(kd_session::Error::Cast(kd_proto::v1::CastStatus::Rejected));
+            }
+            return Ok(physical.screen);
+        }
         if !node.cast_policy().cast_receive {
             return Err(kd_session::Error::Cast(
                 kd_proto::v1::CastStatus::PolicyDenied,
@@ -2821,7 +2878,9 @@ async fn run_host(
         let supported = tokio::task::spawn_blocking(kd_capture::windows::virtual_display::probe)
             .await.is_ok_and(|result| result.is_ok());
         kd_session::runtime::advertise_virtual_display(&mut hello);
-        kd_session::runtime::advertise_match_window(&mut hello);
+        if supported {
+            kd_session::runtime::advertise_match_window(&mut hello);
+        }
         Some(windows_virtual_display::Backend::new(
             session_id.clone(), callbacks.events.clone(), security.clone(),
             windows.as_ref().map(|connection| connection.virtual_console.subscribe()),
@@ -2845,6 +2904,12 @@ async fn run_host(
         kd_session::runtime::advertise_app_view_input_details(&mut hello);
         kd_session::runtime::advertise_app_view_window_visibility(&mut hello);
     }
+    let physical_display = callbacks.second_screen_physical.clone().or_else(|| {
+        cfg!(target_os = "macos").then(|| Rc::new(crate::second_screen::physical_screen) as crate::second_screen::PhysicalScreenProvider)
+    });
+    hello.second_screen = cfg!(all(feature = "screen", feature = "input"));
+    hello.second_screen_companion = hello.second_screen && !agent_verified && scope_permissions.is_none()
+        && physical_display.is_some() && node.has_second_screen_receiver();
     let cast = IncomingCastDelegate {
         callbacks: &callbacks,
         peer: &delegate.peer,
@@ -2854,6 +2919,7 @@ async fn run_host(
         scoped: scope_permissions.is_some(),
         slot: RefCell::new(None),
         replacement: RefCell::new(None),
+        companion: RefCell::new(None),
     };
     if let Err(error) = candidate.session.authenticate_host_with_cast(hello, node.policy.clone(), &delegate, Some(&cast)).await {
         use kd_session::Error::{Authentication, PeerKeyChanged, PermissionDenied};
@@ -2868,10 +2934,30 @@ async fn run_host(
         return Ok(());
     }
     if let Some(meta) = candidate.session.ready().and_then(|ready| ready.cast.clone()) {
-        let mut cast_stopped = cast.slot.borrow().as_ref().ok_or(Error::Closed)?.stopped.clone();
         let rendezvous_id = invitation.as_ref().map_or_else(String::new, |incoming| incoming.session_id.clone());
+        if let Some((physical, parent)) = cast.companion.take() {
+            let session = tokio::select! {
+                result = node.start_cast_viewer(candidate, scope, rendezvous_id, Some(physical.id)) => result?,
+                _ = crate::second_screen::parent_ended(&parent) => return Ok(()),
+                _ = stopped.changed() => return Ok(()),
+            };
+            let view = session.cast_viewer();
+            node.deliver_second_screen_companion(session)?;
+            let reason = tokio::select! {
+                _ = view.ended() => return Ok(()),
+                _ = crate::second_screen::parent_ended(&parent) => kd_proto::v1::CloseReason::Normal,
+                _ = policy.wait_for(|policy| !policy.second_screen) => kd_proto::v1::CloseReason::EndedByPolicy,
+                _ = stopped.changed() => kd_proto::v1::CloseReason::HostShutdown,
+                reason = terminated(directive.clone()) => reason,
+            };
+            let _ = view.close(reason).await;
+            let _ = view.ended().await;
+            return Ok(());
+        }
+        let mut cast_stopped = cast.slot.borrow().as_ref().ok_or(Error::Closed)?.stopped.clone();
+        let is_second_screen = meta.request.second_screen.is_some();
         let session = tokio::select! {
-            result = node.start_cast_viewer(candidate, scope, rendezvous_id) => result?,
+            result = node.start_cast_viewer(candidate, scope, rendezvous_id, None) => result?,
             _ = cast_stopped.changed() => return Ok(()),
             _ = stopped.changed() => return Ok(()),
         };
@@ -2883,7 +2969,7 @@ async fn run_host(
             _ = cast_stopped.changed() => kd_proto::v1::CloseReason::Normal,
             _ = stopped.changed() => kd_proto::v1::CloseReason::HostShutdown,
             reason = terminated(directive.clone()) => reason,
-            _ = policy.wait_for(|policy| !policy.cast_receive) => kd_proto::v1::CloseReason::EndedByPolicy,
+            _ = policy.wait_for(|policy| !policy.cast_receive || is_second_screen && !policy.second_screen) => kd_proto::v1::CloseReason::EndedByPolicy,
         };
         let _ = view.close(reason).await;
         let _ = view.ended().await;
@@ -2903,6 +2989,85 @@ async fn run_host(
         candidate.session.shutdown().await;
         return Err(error);
     }
+    if let Some(setup) = candidate.session.ready().and_then(|ready| ready.second_screen.clone()) {
+        use crate::second_screen::{self as screen, Status};
+        let permission = candidate.session.ready().expect("authenticated").permissions.clone();
+        directive_sender.send_modify(|directive| directive.ceiling = Some(permission.clone()));
+        if scope_permissions.is_some() || agent_verified || !policy.borrow().second_screen
+            || !screen::full_grants(&permission)
+        {
+            screen::reject_host(&candidate.session, Status::PolicyDenied).await;
+            return Ok(());
+        }
+        let backend = callbacks.second_screen_backend.clone()
+            .unwrap_or_else(|| Rc::new(screen::Native::local(node)));
+        #[cfg(all(windows, feature = "screen", feature = "input"))]
+        let (backend, console) = if let Some(windows) = &windows {
+            if let Some(console) = windows.provider.candidates()?.into_iter().find(windows_console_user) {
+                (Rc::new(screen::Native::console(console.id)) as screen::BackendRef, Some(console))
+            } else {
+                screen::reject_host(&candidate.session, Status::Unsupported).await;
+                return Ok(());
+            }
+        } else {
+            (backend, None)
+        };
+        let support = backend.availability();
+        if support != Status::Success {
+            screen::reject_host(&candidate.session, support).await;
+            return Ok(());
+        }
+        if !security.borrow().allow_remote_virtual_displays {
+            screen::reject_host(&candidate.session, Status::DisabledInSettings).await;
+            return Ok(());
+        }
+        #[allow(unused_mut)]
+        let mut resources = prepared;
+        #[cfg(all(windows, feature = "screen", feature = "input"))]
+        if let (Some(windows), Some(console)) = (&windows, console) {
+            match windows.activate(&console, permission.clone()).await {
+                Ok(desktop) => resources = Some(desktop.resources),
+                Err(_) => {
+                    screen::reject_host(&candidate.session, Status::Rejected).await;
+                    return Ok(());
+                }
+            }
+        }
+        let resources = if let Some(resources) = resources {
+            resources
+        } else {
+            #[cfg(any(target_os = "macos", windows))]
+            { crate::resources::native_resources_for_session().await? }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            { resource_factory()? }
+        };
+        let session = screen::StartHost {
+            candidate, id: session_id.clone(), server_id: hosted.server_id.clone(),
+            resources, backend, screen: setup.screen.expect("validated second screen"),
+            side: if setup.use_preferred_side {
+                node.second_screen_preference(&delegate.peer.fingerprint).0
+            } else {
+                setup.side()
+            },
+            security: Some(security.clone()),
+        }.start(node).await?;
+        let _stop_on_drop = screen::StopOnDrop(&session);
+        tokio::select! {
+            _ = session.wait_ended() => {}
+            _ = stopped.changed() => session.stop().await,
+            _ = terminated(directive.clone()) => session.stop().await,
+            _ = policy.wait_for(|policy| !policy.second_screen || !screen::full_grants(&policy.permissions)) => session.stop().await,
+        }
+        return Ok(());
+    }
+    let _companion = if let (Some(channel), Some(physical)) = (candidate.session.second_screen_channel(), physical_display) {
+        let node = node.clone();
+        let peer = delegate.peer.clone();
+        let id = session_id.clone();
+        Some(tokio::task::spawn_local(async move {
+            crate::second_screen::receive_companion(&node, channel, peer, physical, id).await;
+        }))
+    } else { None };
     #[allow(unused_mut)]
     let mut ceiling = candidate
         .session

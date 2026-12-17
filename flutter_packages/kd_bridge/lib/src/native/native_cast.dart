@@ -10,6 +10,7 @@ import '../api/client.dart';
 import '../api/errors.dart';
 import '../cast_state.dart';
 import 'generated/api.dart' as rust;
+import 'native_second_screen.dart';
 import 'native_session.dart';
 
 class NativeCast implements CastApi {
@@ -63,21 +64,17 @@ class NativeCast implements CastApi {
 
   @override
   Future<void> setReceiving(bool on) async {
-    Map<String, Object>? screen;
-    if (on) {
-      final display = PlatformDispatcher.instance.views.firstOrNull?.display;
-      if (display == null || display.size.isEmpty) {
-        throw const KdError(KdErrorCode.castUnsupported, 'No receiving screen is available');
-      }
-      screen = {
-        'pixel_width': display.size.width.round(),
-        'pixel_height': display.size.height.round(),
-        'scale': display.devicePixelRatio,
-        'refresh_hz': display.refreshRate,
-        'touch': Platform.isIOS || Platform.isAndroid,
-      };
-    }
-    updateReceiver(await _call('receive', {'screen': screen}) as Map<String, dynamic>);
+    final view = on ? secondScreenMetrics() : null;
+    updateReceiver(await _call('receive', {
+      'enabled': on,
+      'screen': view == null ? null : {
+        'pixel_width': view.pixelWidth,
+        'pixel_height': view.pixelHeight,
+        'scale': view.scale,
+        'refresh_hz': view.refreshHz,
+        'touch': view.touch,
+      },
+    }) as Map<String, dynamic>);
   }
 
   @override
@@ -185,17 +182,7 @@ class NativeCast implements CastApi {
   @override
   ClientAttempt<CastSending> startCast(CastTarget target, CastOptions options, {String? code}) =>
       _start(target, options, {
-        'target': {
-          'id': target.id,
-          'name': target.name,
-          'platform': target.platform,
-          'reach': target.reach.name,
-          'accepts_casts': target.acceptsCasts,
-          'trusted': target.trusted,
-          'online': target.online,
-          'addresses': target.addresses,
-          'fingerprint': target.fingerprint,
-        },
+        'target': nativeCastTarget(target),
         'code': code,
       });
 
@@ -336,3 +323,15 @@ class NativeCast implements CastApi {
     await Future.wait([_receiver.close(), _offers.close(), _sendUpdates.close()]);
   }
 }
+
+Map<String, Object?> nativeCastTarget(CastTarget target) => {
+  'id': target.id,
+  'name': target.name,
+  'platform': target.platform,
+  'reach': target.reach.name,
+  'accepts_casts': target.acceptsCasts,
+  'trusted': target.trusted,
+  'online': target.online,
+  'addresses': target.addresses,
+  'fingerprint': target.fingerprint,
+};

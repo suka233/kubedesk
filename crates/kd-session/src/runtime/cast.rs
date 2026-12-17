@@ -213,13 +213,27 @@ impl Drop for CodeProof<'_> {
 }
 
 fn validate_request(request: &CastRequest) -> Result<()> {
-    let source_valid = match request.source_kind() {
-        CastSourceKind::Display => request.display_id.as_ref().is_some_and(|id| {
-            !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
-        }),
-        CastSourceKind::Window => request.display_id.is_none(),
-        CastSourceKind::Unspecified => false,
-    };
+    let second_screen = request.second_screen.is_some();
+    if let Some(setup) = &request.second_screen {
+        super::second_screen::validate_setup(setup, true)
+            .map_err(|_| Error::Cast(CastStatus::Unsupported))?;
+        if request.source_kind() != CastSourceKind::Display
+            || request.with_audio
+            || !request.allow_control
+            || request.display_id.is_some()
+            || (!setup.parent_token.is_empty() && request.with_code)
+        {
+            return Err(Error::Cast(CastStatus::Unsupported));
+        }
+    }
+    let source_valid = second_screen
+        || match request.source_kind() {
+            CastSourceKind::Display => request.display_id.as_ref().is_some_and(|id| {
+                !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
+            }),
+            CastSourceKind::Window => request.display_id.is_none(),
+            CastSourceKind::Unspecified => false,
+        };
     if !source_valid
         || request.source_name.is_empty()
         || request.source_name.len() > 256
@@ -288,11 +302,21 @@ fn cast_ready(
         platform: peer.platform,
         capabilities,
         session_health: peer.session_health,
+        video_timing: peer.video_timing,
+        game_mode: peer.game_mode,
         ..Default::default()
     };
-    cast_media(&mut peer);
+    let second_screen = request.second_screen.is_some();
+    if second_screen {
+        super::second_screen_media(&mut peer);
+    } else {
+        cast_media(&mut peer);
+    }
     let negotiated = negotiate_hello(role, local, &peer)?;
     if negotiated.codec.is_none() || !negotiated.channels.contains(&ChannelKind::Video) {
+        return Err(Error::Cast(CastStatus::Unsupported));
+    }
+    if second_screen && !negotiated.channels.contains(&ChannelKind::Input) {
         return Err(Error::Cast(CastStatus::Unsupported));
     }
     let mut permissions = vec![Permission::View];
@@ -316,6 +340,9 @@ fn cast_ready(
         video_codecs: negotiated.codec.into_iter().collect(),
         negotiated,
         cast: Some(CastSession { request, screen }),
+        second_screen: None,
+        second_screen_control: second_screen,
+        peer_second_screen_companion: false,
     })
 }
 
@@ -336,10 +363,16 @@ impl SecureSession {
         }
         validate_request(&request)?;
         hello.cast = true;
-        cast_media(&mut hello);
+        hello.second_screen = request.second_screen.is_some();
+        if hello.second_screen {
+            super::second_screen_media(&mut hello);
+        } else {
+            cast_media(&mut hello);
+        }
         let mut guard = self.cancellation_guard();
         let result = tokio::time::timeout(Duration::from_secs(60), async {
-            if !self.exchange_hello(&mut hello).await?.cast {
+            let peer_hello = self.exchange_hello(&mut hello).await?;
+            if !peer_hello.cast || hello.second_screen && !peer_hello.second_screen {
                 return Err(Error::Cast(CastStatus::Unsupported));
             }
             let sender = self.control_sender();
@@ -410,6 +443,8 @@ impl SecureSession {
                             protocol_version: kd_proto::PROTOCOL_VERSION,
                             platform: screen.platform,
                             session_health: true,
+                            video_timing: result.second_screen_game_mode,
+                            game_mode: result.second_screen_game_mode,
                             capabilities: result.viewer,
                             ..Default::default()
                         };
@@ -449,8 +484,16 @@ impl SecureSession {
             return Err(Error::Cast(CastStatus::Unsupported));
         };
         validate_request(&request)?;
+        let second_screen = request.second_screen.is_some();
+        if second_screen && !peer.second_screen {
+            return Err(Error::Cast(CastStatus::Unsupported));
+        }
         let mut viewer = media::viewer_hello(&[Permission::View]);
-        cast_media(&mut viewer);
+        if second_screen {
+            super::second_screen_media(&mut viewer);
+        } else {
+            cast_media(&mut viewer);
+        }
         if cfg!(any(target_os = "android", target_os = "ios"))
             && let Some(caps) = &mut viewer.capabilities
         {
@@ -506,6 +549,7 @@ impl SecureSession {
         self.control_sender()
             .send_wait(message(Payload::CastResult(CastResult {
                 status: CastStatus::Accepted as i32,
+                second_screen_game_mode: second_screen && viewer.game_mode,
                 screen: Some(screen),
                 viewer: viewer.capabilities,
                 granted_permissions: ready

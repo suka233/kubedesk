@@ -125,7 +125,12 @@ Future<void> launchDesktop({
       RemoteAppViewRegistry.instance.windows = caps.multiView && (caps.isMac || caps.isWindows)
           ? RemoteAppWindows(workspace.host)
           : null;
-      HostCoordinator(client: client, workspace: workspace, casts: client.cast).start();
+      HostCoordinator(
+        client: client,
+        workspace: workspace,
+        casts: client.cast,
+        secondScreens: client.secondScreen,
+      ).start();
       // Last, so that the link that started the program finds everything it needs.
       desktop = await RemoteAppDesktop.start(
         dataDir: dataDir,

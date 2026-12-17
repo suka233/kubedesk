@@ -411,6 +411,14 @@ impl Link for Preopened {
     }
 }
 
+#[cfg(all(test, feature = "screen", feature = "input"))]
+pub(crate) fn shared_test_link(link: Arc<dyn Link>) -> Box<dyn Link> {
+    Box::new(Preopened {
+        link,
+        first: Default::default(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

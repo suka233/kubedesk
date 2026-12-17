@@ -2434,3 +2434,57 @@ async fn a_mobile_session_connecting_during_a_match_falls_back_after_the_owner_d
     assert!(matches!(owner_end.unwrap(), SessionEnd::Disconnected(_)));
     assert!(state.lock().unwrap().active.is_none());
 }
+
+#[tokio::test]
+async fn windows_window_match_is_negotiated_and_reports_driver_and_setting_availability() {
+    tokio::time::timeout(
+        TIMEOUT,
+        LocalSet::new().run_until(async {
+            for (driver, failure, expected) in [
+                (true, None, Status::Success),
+                (false, Some(Status::Unsupported), Status::Unsupported),
+                (true, Some(Status::Disabled), Status::Disabled),
+            ] {
+                let desktop = Arc::new(Mutex::new(Desktop {
+                    failure,
+                    ..Default::default()
+                }));
+                let (host, _, viewer, handle) = connect_match(
+                    desktop.clone(),
+                    "windows-host",
+                    (driver, true),
+                    true,
+                    Platform::Macos,
+                    Arc::default(),
+                    |hello, _| hello.platform = Platform::Windows as i32,
+                )
+                .await;
+                let host = tokio::task::spawn_local(host.run());
+                let viewer = tokio::task::spawn_local(viewer.run());
+                let mut changes = handle.match_window_changes();
+                if driver {
+                    changes
+                        .wait_for(|state| state.availability != Status::Unspecified)
+                        .await
+                        .unwrap();
+                }
+                let state = *changes.borrow();
+                assert_eq!(state.supported, driver);
+                assert_eq!(state.availability, expected);
+                if expected == Status::Success {
+                    subscribe(&handle).await;
+                    let matched = handle.start_match_window(SIZE).await.unwrap();
+                    assert_eq!((matched.width, matched.height), (SIZE.width, SIZE.height));
+                    handle.end_match_window().await.unwrap();
+                } else {
+                    assert!(handle.start_match_window(SIZE).await.is_err());
+                    assert!(desktop.lock().unwrap().active.is_none());
+                }
+                handle.close(CloseReason::Normal).await.unwrap();
+                let _ = tokio::join!(host, viewer);
+            }
+        }),
+    )
+    .await
+    .unwrap();
+}

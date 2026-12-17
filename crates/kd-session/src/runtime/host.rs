@@ -41,6 +41,9 @@ mod latency;
 mod match_window;
 mod match_window_slot;
 mod screen_lock;
+mod second_screen;
+use second_screen::SecondScreenHost;
+pub use second_screen::{SecondScreenHostControl, SecondScreenLease};
 mod video;
 mod virtual_display;
 mod window_video;
@@ -1036,6 +1039,7 @@ pub struct HostSession {
     collaboration_desktop: Option<u64>,
     delegate: Box<dyn HostDelegate>,
     cast_video: Option<super::CastVideo>,
+    second_screen: Option<SecondScreenHost>,
     displays: DisplayMap,
     commands: mpsc::Receiver<HostCommand>,
     stats: watch::Sender<CongestionSample>,
@@ -1157,6 +1161,7 @@ impl HostSession {
                 collaboration_desktop: Some(0),
                 delegate,
                 cast_video: None,
+                second_screen: None,
                 displays,
                 commands: incoming,
                 stats,
@@ -1370,7 +1375,9 @@ impl HostSession {
             .session_started(self.session.info(), &grants)
             .await;
         // Keep the event loop state off the stack when callers compose session futures.
-        let result = match Box::pin(self.run_inner(grants, &mut rtt)).await {
+        let mut second_screen = self.second_screen.take();
+        let result = match Box::pin(self.run_inner(grants, &mut rtt, second_screen.as_mut())).await
+        {
             // A writer may stop before this driver observes the recorded session end.
             Err(Error::Closed) if self.session.end() != SessionEnd::Open => Ok(()),
             result => result,
@@ -1403,6 +1410,9 @@ impl HostSession {
         self.restore_app_view().await;
         self.restore_match_window().await;
         self.destroy_virtual_display().await;
+        if let Some(screen) = second_screen {
+            screen.release().await;
+        }
         self.input_readers.abort_all();
         while self.input_readers.join_next().await.is_some() {}
         if result.is_err() && self.session.end() == SessionEnd::Open {
@@ -2064,6 +2074,7 @@ impl HostSession {
         &mut self,
         mut grants: Vec<Permission>,
         rtt: &mut watch::Receiver<Option<RttSample>>,
+        mut second_screen: Option<&mut SecondScreenHost>,
     ) -> Result<()> {
         let ceiling = self
             .session
@@ -2122,6 +2133,9 @@ impl HostSession {
                     })))
                     .await?;
             }
+        }
+        if let Some(screen) = &second_screen {
+            screen.publish().await?;
         }
         if has_display_access(&grants) && !agent_session && self.windows_ready() {
             sender
@@ -2490,6 +2504,23 @@ impl HostSession {
                     }
                 }, if !matching => {
                     self.restore_match_locally();
+                }
+                configuration = SecondScreenHost::next(&mut second_screen) => {
+                    let configuration = configuration?;
+                    let selected = capture.take().map(|active| active.id);
+                    self.resources.capturer.stop()?;
+                    self.release_input()?;
+                    queued_input = None;
+                    if let Some(screen) = second_screen.as_mut() {
+                        screen.configure(configuration).await?;
+                    }
+                    if self.refresh_display_inventory().await? {
+                        sender.send(message(Payload::DisplayList(self.display_list(&grants).await))).await?;
+                    }
+                    if let Some(id) = selected.filter(|id| self.displays.get(*id).is_some())
+                        && grants.contains(&Permission::View) {
+                        capture = Some(self.select_display(id, &mut outputs, &congestion).await?);
+                    }
                 }
                 _ = match_slot.changed(), if match_negotiated => {
                     if desktop_ready && !desktop_paused && !agent_session && has_display_access(&grants)
@@ -3343,7 +3374,7 @@ impl HostSession {
                             rgba: shape.rgba.to_vec(), xor_mask: shape.xor_mask.as_ref().map_or_else(Vec::new, |mask| mask.to_vec()) }))).await?;
                         shape_id = Some(shape.id);
                     }
-                    if !state.visible {
+                    if !state.visible || position.is_none() && second_screen.is_some() {
                         if cursor_visible { cursor_sender.send(message(Payload::CursorHidden(wire::CursorHidden {}))).await?; }
                         cursor_visible = false;
                         if let Some(feedback) = &mut cursor_feedback { feedback.hide(); }

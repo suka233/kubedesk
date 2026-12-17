@@ -65,7 +65,9 @@ pub use cursor_reader::{CursorPublisher, CursorReader, cursor_channel};
 #[cfg(all(feature = "native", target_os = "macos"))]
 pub use frame::MacPixelBuffer;
 pub use frame::{CpuFrame, Frame, NativeFrame, PixelFormat};
-pub use geometry::{LogicalPoint, MoveRect, Point, Rect, merge_dirty_rects, move_rects_to_dirty};
+pub use geometry::{
+    DisplaySide, LogicalPoint, MoveRect, Point, Rect, merge_dirty_rects, move_rects_to_dirty,
+};
 
 use bytes::Bytes;
 
@@ -483,15 +485,21 @@ pub fn macos_work_areas() -> Result<Vec<Rect>> {
 }
 
 #[cfg(all(feature = "native", target_os = "macos"))]
-pub use macos::virtual_display::{DisplayArrangement, VirtualDisplay, VirtualDisplayScope};
-
-#[cfg(all(target_os = "macos", feature = "native"))]
-pub use macos::annotation_filter::{
-    AnnotationWindow, reserve_annotation_window, reserve_display_overlay,
+pub use macos::virtual_display::{
+    DisplayArrangement, ExtendedDisplay, VirtualDisplay, VirtualDisplayScope,
+    macos_physical_display, macos_physical_display_by_id,
 };
 
 #[cfg(all(target_os = "macos", feature = "native"))]
+pub use macos::annotation_filter::{
+    AnnotationWindow, is_second_screen_window, reserve_annotation_window, reserve_display_overlay,
+    reserve_second_screen_window,
+};
+
+#[cfg(all(feature = "native", target_os = "macos"))]
 pub use macos::match_recovery::{MatchRecoveryControls, run_macos_accessory};
+#[cfg(all(target_os = "macos", feature = "native"))]
+pub use macos::second_screen_window::pin_second_screen_window;
 
 #[cfg(all(target_os = "macos", feature = "native"))]
 pub use macos::screen_lock::macos_screen_locked;
@@ -511,6 +519,12 @@ pub use macos::desktop::{
 #[cfg(all(feature = "native", target_os = "macos"))]
 pub fn macos_virtual_display_supported() -> bool {
     macos::virtual_display::supported()
+}
+
+/// Whether this Mac meets the OS version requirement for virtual displays.
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub fn macos_virtual_display_os_supported() -> bool {
+    objc2::available!(macos = 14.0)
 }
 
 /// Whether the default capture backend supports independent streams for different displays.

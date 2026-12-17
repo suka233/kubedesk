@@ -90,6 +90,7 @@ impl Drop for HostedSession {
 pub struct Node {
     pub(crate) own: Weak<Self>,
     pub(crate) cast: crate::cast::Receiver,
+    pub(crate) second_screen: crate::second_screen::Registry,
     pub(crate) cast_policy: Mutex<crate::policy::EffectivePolicy>,
     #[cfg(feature = "assist")]
     pub(crate) lan: Mutex<crate::host::LanAdvertisement>,
@@ -225,6 +226,7 @@ impl Node {
             Self {
                 own: node.clone(),
                 cast: crate::cast::Receiver::default(),
+                second_screen: Default::default(),
                 cast_policy: Mutex::new(crate::policy::EffectivePolicy::local(
                     &crate::HostPolicy::default(),
                 )),

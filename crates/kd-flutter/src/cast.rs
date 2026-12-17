@@ -6,23 +6,32 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
-    Receive { screen: Option<Screen> },
-    TrustedDirect { enabled: bool },
+    Receive {
+        screen: Option<Screen>,
+        enabled: Option<bool>,
+    },
+    TrustedDirect {
+        enabled: bool,
+    },
     Sources,
     Targets,
     Start(Box<Start>),
-    Stop { id: String },
+    Stop {
+        id: String,
+    },
     StopAll,
-    StopIncoming { session_id: String },
+    StopIncoming {
+        session_id: String,
+    },
 }
 
 #[derive(Deserialize)]
 pub(crate) struct Screen {
-    pixel_width: u32,
-    pixel_height: u32,
-    scale: f64,
-    refresh_hz: f64,
-    touch: bool,
+    pub(super) pixel_width: u32,
+    pub(super) pixel_height: u32,
+    pub(super) scale: f64,
+    pub(super) refresh_hz: f64,
+    pub(super) touch: bool,
 }
 
 #[derive(Deserialize)]
@@ -216,9 +225,20 @@ impl Root {
         let node = desk.core_node();
         let account = self.account.as_ref().map(|(_, account)| account.clone());
         let result = match request {
-            Request::Receive { screen } => {
+            Request::Receive { screen, enabled } => {
                 self.await_startup().await;
-                let enabled = screen.is_some();
+                let enabled = enabled.unwrap_or(screen.is_some());
+                let screen = if enabled {
+                    match super::second_screen::resolve_screen(screen, None).await {
+                        Ok(screen) => Some(screen),
+                        Err(error) => {
+                            let _ = reply.send(Err(error));
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 if enabled && self.host.is_none() && self.casting.listener.is_none() {
                     match node.cast_listener().await {
                         Ok(listener) => self.casting.listener = Some(listener),
@@ -228,14 +248,6 @@ impl Root {
                         }
                     }
                 }
-                let screen = screen.map(|screen| core::Screen {
-                    pixel_width: screen.pixel_width,
-                    pixel_height: screen.pixel_height,
-                    scale: screen.scale,
-                    refresh_hz: screen.refresh_hz,
-                    platform: local_platform() as i32,
-                    touch: screen.touch,
-                });
                 let result = node
                     .set_cast_screen(screen)
                     .map_err(|cause| error(core::status(&cause)));
@@ -318,7 +330,7 @@ impl Root {
     }
 }
 
-fn local_platform() -> kd_sdk::Platform {
+pub(super) fn local_platform() -> kd_sdk::Platform {
     use kd_sdk::Platform;
     if cfg!(target_os = "macos") {
         Platform::Macos
@@ -451,6 +463,25 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
     targets.into_values().collect()
 }
 
+impl Target {
+    pub(super) fn route(self, with_code: bool) -> Route {
+        match self.reach.as_str() {
+            "lan" if self.online == Some(true) => Route::Auto {
+                id: self.id,
+                addresses: self.addresses,
+                fingerprint: self.fingerprint,
+                prefer_server: self.trusted && !with_code,
+            },
+            "lan" => Route::Lan {
+                id: self.id,
+                addresses: self.addresses,
+                fingerprint: self.fingerprint,
+            },
+            _ => Route::Server(self.id),
+        }
+    }
+}
+
 async fn start(
     sender: Sender,
     mut request: Start,
@@ -479,22 +510,7 @@ async fn start(
             (route, Some(invite.code), invite.generation)
         })
     } else if let Some(target) = request.target {
-        let route = if target.reach == "lan" && target.online == Some(true) {
-            Route::Auto {
-                id: target.id,
-                addresses: target.addresses,
-                fingerprint: target.fingerprint,
-                prefer_server: target.trusted && request.code.is_none(),
-            }
-        } else if target.reach == "lan" {
-            Route::Lan {
-                id: target.id,
-                addresses: target.addresses,
-                fingerprint: target.fingerprint,
-            }
-        } else {
-            Route::Server(target.id)
-        };
+        let route = target.route(request.code.is_some());
         Ok((
             route,
             request.code.take().map(zeroize::Zeroizing::new),
@@ -563,12 +579,17 @@ pub(super) fn error(status: Status) -> BridgeError {
     BridgeError::new(code, message)
 }
 
-pub(super) async fn register(
-    mut incoming: Incoming,
+pub(super) async fn register(incoming: Incoming, sessions: Sessions) -> Result<(), BridgeError> {
+    register_receiver(incoming.session, sessions, &incoming.request.source_name).await
+}
+
+pub(super) async fn register_receiver(
+    mut session: kd_core::RemoteSession,
     sessions: Sessions,
+    source: &str,
 ) -> Result<(), BridgeError> {
-    let session = &mut incoming.session;
     let inventory = displays(session.displays().await.map_err(kd_sdk::Error::from)?);
+    let dedicated = session.second_screen();
     let mut presentation = session
         .take_diagnostics()
         .and_then(|diagnostics| diagnostics.video_presentation)
@@ -576,6 +597,7 @@ pub(super) async fn register(
     let texture_id = texture::register_video().await?;
     presentation.set_decode_target(texture::target(texture_id));
     let id = session.session_id().to_owned();
+    let mut display = inventory.first().map(|display| display.id).unwrap_or(1);
     let stats = session.statistics();
     let permissions = assistance::permission_names(&session.permissions());
     let input_allowed = session.permissions().contains(&kd_sdk::Permission::Input);
@@ -602,7 +624,7 @@ pub(super) async fn register(
         supports_multiple_displays: Some(false),
         can_add_virtual_display: Some(false),
         video_codecs: None,
-        game_mode: None,
+        game_mode: dedicated.as_ref().map(|_| session.game_mode().into()),
         native_input_handle: None,
     };
     let (commands, mut inputs) = mpsc::channel::<ViewerCommand>(128);
@@ -619,21 +641,37 @@ pub(super) async fn register(
             match_gate: Rc::new(MatchGate::default()),
         },
     );
+    let (kind, metadata) = if let Some(screen) = &dedicated {
+        (
+            "second_screen_incoming",
+            super::second_screen::session_json(screen),
+        )
+    } else {
+        (
+            "cast_incoming",
+            json!({ "source_name": source, "control_allowed": input_allowed }),
+        )
+    };
     emit(NativeEvent {
-        kind: "cast_incoming".into(),
+        kind: kind.into(),
         session_id: id.clone(),
-        text:
-            json!({ "source_name": incoming.request.source_name, "control_allowed": input_allowed })
-                .to_string(),
+        text: metadata.to_string(),
         session: Some(info),
         ..Default::default()
     });
     tokio::task::spawn_local(async move {
-        let mut session = incoming.session;
         let output =
             display_controls::Output::new(texture_id, &id, None, watch::channel(0).0, None);
         let mut events = session.events();
-        let mut display = 1;
+        if dedicated.is_some() {
+            let snapshot = session.cursor_snapshot();
+            if let Some(shape) = snapshot.shape {
+                emit_cursor(&id, kd_sdk::SessionEvent::CursorShape(shape), false);
+            }
+            if let Some(position) = snapshot.position {
+                emit_cursor(&id, kd_sdk::SessionEvent::CursorPosition(position), false);
+            }
+        }
         let mut keys = BTreeSet::new();
         let mut buttons = BTreeSet::new();
         let reply = loop {
@@ -644,9 +682,15 @@ pub(super) async fn register(
                     None => break None,
                 },
                 event = events.recv() => match event {
-                    Ok(kd_sdk::SessionEvent::Displays(list)) => emit(NativeEvent {
-                        kind: "displays".into(), session_id: id.clone(), displays: Some(displays(list)), ..Default::default()
-                    }),
+                    Ok(kd_sdk::SessionEvent::Displays(list)) => {
+                        if let Some(first) = list.displays.first() { display = first.id; }
+                        emit(NativeEvent {
+                            kind: "displays".into(), session_id: id.clone(), displays: Some(displays(list)), ..Default::default()
+                        });
+                    }
+                    Ok(event @ (kd_sdk::SessionEvent::CursorShape(_) | kd_sdk::SessionEvent::CursorPosition(_) | kd_sdk::SessionEvent::CursorHidden)) => {
+                        emit_cursor(&id, event, false);
+                    },
                     Ok(kd_sdk::SessionEvent::Ended(_)) | Err(tokio::sync::broadcast::error::RecvError::Closed) => break None,
                     _ => {},
                 },
@@ -666,8 +710,7 @@ pub(super) async fn register(
                         Ok(())
                     } else if command.kind == "assistance" {
                         cast_audio(&session, &command.text).await
-                    } else if command.kind == "display" && command.text == "1" {
-                        display = 1;
+                    } else if command.kind == "display" && command.text.parse() == Ok(display) {
                         Ok(())
                     } else {
                         match controller_input(&command, display, &mut keys, &mut buttons) {

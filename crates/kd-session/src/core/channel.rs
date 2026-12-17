@@ -282,6 +282,7 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | AuthResult(_)
             | CastRequest(_)
             | CastResult(_)
+            | SecondScreen(_)
             | ControlSwitch(_)
             | Permissions(_)
             | DisplayList(_)

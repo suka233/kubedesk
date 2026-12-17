@@ -38,6 +38,8 @@ pub(crate) struct Settings {
     pub cast_trusted_direct: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub cast_trusted_devices: BTreeMap<String, [u8; 32]>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub second_screen: BTreeMap<String, crate::second_screen::Preference>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

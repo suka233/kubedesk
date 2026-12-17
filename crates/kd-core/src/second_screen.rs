@@ -1,0 +1,1006 @@
+//! Dedicated second-screen sessions and authenticated companion casts.
+
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use kd_capture::DisplayInfo;
+use kd_proto::v1::{
+    self as wire, CloseReason, Permission, SecondScreenCompanion, SecondScreenMessage,
+    SecondScreenSetup, SecondScreenState, second_screen_message::Payload,
+};
+use kd_session::runtime::{
+    HostResources, HostSession, MigrationStatus, SECOND_SCREEN_PERMISSIONS, SecondScreenChannel,
+    SecondScreenHostControl, SessionEnd,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, watch};
+
+use crate::{Error, Node, PeerInfo, RemoteSession, Result, cast, race};
+
+pub use kd_proto::v1::{
+    CastScreen as Screen, SecondScreenSide as Side, SecondScreenStatus as Status,
+};
+pub use kd_session::runtime::SecondScreenLease as Lease;
+
+mod native;
+pub(crate) use native::Native;
+
+pub(crate) type BackendRef = Rc<dyn Backend>;
+
+/// Creates virtual displays on the desktop that supplies the session's capture and input.
+#[async_trait::async_trait(?Send)]
+pub trait Backend {
+    /// Reports whether the platform can create a lease.
+    fn availability(&self) -> Status;
+
+    /// Allocates a display after authentication, with its actual capture geometry.
+    async fn create(
+        &self,
+        screen: Screen,
+        side: Side,
+    ) -> std::result::Result<(Box<dyn Lease>, DisplayInfo), Status>;
+}
+
+/// Optional desktop services supplied by the hosting application.
+#[derive(Default)]
+pub struct HostOptions {
+    /// Overrides the platform's virtual display backend.
+    pub backend: Option<Rc<dyn Backend>>,
+    /// Picks the actual local display for an authenticated companion cast.
+    pub physical_screen: Option<PhysicalScreenProvider>,
+}
+
+/// Second-screen failure for presentation at the application boundary.
+pub fn status(error: &Error) -> Status {
+    match error {
+        Error::Session(kd_session::Error::SecondScreen(status)) => *status,
+        Error::Session(kd_session::Error::Cast(wire::CastStatus::PolicyDenied)) => {
+            Status::PolicyDenied
+        }
+        Error::Session(kd_session::Error::Cast(wire::CastStatus::Busy)) => Status::Busy,
+        Error::Session(kd_session::Error::Cast(wire::CastStatus::Unsupported)) => {
+            Status::Unsupported
+        }
+        _ => Status::Rejected,
+    }
+}
+
+pub(crate) fn failure(status: Status) -> Error {
+    kd_session::Error::SecondScreen(status).into()
+}
+
+/// Whether the local device is extending its desktop or presenting its peer's display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    /// Owns the virtual monitor.
+    Host,
+    /// Shows the virtual monitor.
+    Display,
+}
+
+/// Lifecycle of an authenticated, logical second-screen session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    /// Preparing capture and the viewing session.
+    Connecting,
+    /// The negotiated screen is available for viewing and input.
+    Live,
+    /// Waiting for a replacement path with the same authenticated peer.
+    Reconnecting,
+    /// Closed and released.
+    Ended,
+}
+
+#[derive(Clone, Debug)]
+struct Lifecycle {
+    phase: Phase,
+    reason: Option<String>,
+}
+
+/// Control and observation for one second screen.
+#[derive(Clone)]
+pub struct Session {
+    /// Stable ID through path recovery.
+    pub id: String,
+    /// Authenticated device and presentation label.
+    pub peer: PeerInfo,
+    /// Local role.
+    pub role: Role,
+    /// Physical display ID selected for an authenticated companion window, when applicable.
+    pub physical_display: Option<u32>,
+    configuration: watch::Receiver<SecondScreenState>,
+    lifecycle: watch::Receiver<Lifecycle>,
+    stop: watch::Sender<bool>,
+    side: Option<SecondScreenHostControl>,
+    screen: Option<watch::Sender<Option<Screen>>>,
+    node: std::sync::Weak<Node>,
+}
+
+impl Session {
+    /// Last applied mode and placement on the host.
+    pub fn configuration(&self) -> watch::Receiver<SecondScreenState> {
+        self.configuration.clone()
+    }
+
+    /// Current phase.
+    pub fn phase(&self) -> Phase {
+        self.lifecycle.borrow().phase
+    }
+
+    /// Terminal reason if this session ended.
+    pub fn end_reason(&self) -> Option<String> {
+        self.lifecycle.borrow().reason.clone()
+    }
+
+    /// Waits for a lifecycle change, including closure.
+    pub async fn changed(&mut self) -> bool {
+        self.lifecycle.changed().await.is_ok()
+    }
+
+    /// Reports changed physical dimensions from the local display window.
+    pub fn update_screen(&self, screen: Screen) -> Result<()> {
+        kd_session::runtime::validate_cast_screen(&screen)
+            .map_err(|_| failure(Status::Unsupported))?;
+        let updates = self
+            .screen
+            .as_ref()
+            .ok_or_else(|| failure(Status::Rejected))?;
+        updates.send_if_modified(|current| {
+            if *current == Some(screen) {
+                return false;
+            }
+            *current = Some(screen);
+            true
+        });
+        Ok(())
+    }
+
+    /// Changes the side of the host's primary monitor and remembers the new placement.
+    pub async fn set_side(&self, side: Side) -> Result<()> {
+        self.side
+            .as_ref()
+            .ok_or_else(|| failure(Status::Rejected))?
+            .set_side(side)
+            .await?;
+        if let Some(node) = self.node.upgrade() {
+            node.remember_second_screen(&self.peer, side, None)?;
+        }
+        Ok(())
+    }
+
+    /// Ends the logical session and waits for the host to release its display.
+    pub async fn stop(&self) {
+        self.stop.send_replace(true);
+        self.wait_ended().await;
+    }
+
+    /// Waits for both transport shutdown and display cleanup.
+    pub async fn wait_ended(&self) {
+        let _ = self
+            .lifecycle
+            .clone()
+            .wait_for(|state| state.phase == Phase::Ended)
+            .await;
+    }
+}
+
+/// Companion receiver's chosen physical display and current mode.
+#[derive(Clone, Copy)]
+pub struct PhysicalScreen {
+    /// Platform-local monitor identifier used to position the full-screen window.
+    pub id: u32,
+    /// Current mode of that same physical display.
+    pub screen: Screen,
+}
+
+/// Supplies a physical display for a companion session without using its virtual primary.
+pub type PhysicalScreenProvider = Rc<dyn Fn() -> Option<PhysicalScreen>>;
+
+/// A companion cast authorized by the original authenticated remote-control session.
+pub struct IncomingCompanion {
+    /// Normal viewing session with dedicated second-screen controls.
+    pub remote: RemoteSession,
+}
+
+struct Permit {
+    parent_id: String,
+    key: [u8; 32],
+    expires: tokio::time::Instant,
+    parent: SecondScreenChannel,
+    physical: PhysicalScreen,
+    side: Side,
+}
+
+impl Permit {
+    fn valid(&self) -> bool {
+        self.expires > tokio::time::Instant::now()
+            && *self.parent.ended().borrow() == SessionEnd::Open
+            && full_grants(&self.parent.permissions().borrow())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Registry {
+    pub(crate) sessions: watch::Sender<Vec<Session>>,
+    incoming: Mutex<Option<mpsc::UnboundedSender<IncomingCompanion>>>,
+    permits: Mutex<HashMap<[u8; 32], Permit>>,
+    companions: Mutex<HashMap<String, Companion>>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct Preference {
+    side: i32,
+    companion: bool,
+}
+
+impl Node {
+    /// Checks the platform, policy and local setting for a second-screen host.
+    pub fn second_screen_host_support(&self) -> Status {
+        if !self.cast_policy().second_screen {
+            return Status::PolicyDenied;
+        }
+        let status = Native::local(self).availability();
+        if status != Status::Success {
+            status
+        } else if !self.stored_host_security().allow_remote_virtual_displays {
+            Status::DisabledInSettings
+        } else {
+            Status::Success
+        }
+    }
+
+    /// Tracks host and display sessions created by this device.
+    pub fn second_screen_sessions(&self) -> watch::Receiver<Vec<Session>> {
+        self.second_screen.sessions.subscribe()
+    }
+
+    /// Subscribes the interactive UI to authenticated incoming companion sessions.
+    pub fn second_screen_companions(&self) -> mpsc::UnboundedReceiver<IncomingCompanion> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        *self
+            .second_screen
+            .incoming
+            .lock()
+            .expect("companion receiver poisoned") = Some(sender);
+        receiver
+    }
+
+    pub(crate) fn has_second_screen_receiver(&self) -> bool {
+        self.second_screen
+            .incoming
+            .lock()
+            .expect("companion receiver poisoned")
+            .as_ref()
+            .is_some_and(|sender| !sender.is_closed())
+    }
+
+    pub(crate) fn deliver_second_screen_companion(&self, remote: RemoteSession) -> Result<()> {
+        self.second_screen
+            .incoming
+            .lock()
+            .expect("companion receiver poisoned")
+            .as_ref()
+            .ok_or(Error::Closed)?
+            .send(IncomingCompanion { remote })
+            .map_err(|_| Error::Closed)
+    }
+
+    /// Returns the switch attached to an authenticated outgoing remote session.
+    pub fn second_screen_companion(&self, id: &str) -> Option<Companion> {
+        self.second_screen
+            .companions
+            .lock()
+            .expect("companion registry poisoned")
+            .get(id)
+            .cloned()
+    }
+
+    pub(crate) fn register_second_screen_companion(&self, id: &str, companion: Companion) {
+        let mut ended = companion.parent.ended();
+        let id = id.to_owned();
+        self.second_screen
+            .companions
+            .lock()
+            .expect("companion registry poisoned")
+            .insert(id.clone(), companion);
+        let node = self.own.clone();
+        tokio::task::spawn_local(async move {
+            let _ = ended.wait_for(|end| *end != SessionEnd::Open).await;
+            if let Some(node) = node.upgrade() {
+                node.second_screen
+                    .companions
+                    .lock()
+                    .expect("companion registry poisoned")
+                    .remove(&id);
+            }
+        });
+    }
+
+    /// Reads the placement and companion preference saved for this authenticated device.
+    pub fn second_screen_preference(&self, fingerprint: &str) -> (Side, bool) {
+        let state = self.state.lock().expect("state poisoned");
+        let preference = state
+            .settings
+            .second_screen
+            .get(fingerprint)
+            .copied()
+            .unwrap_or_default();
+        (
+            Side::try_from(preference.side).unwrap_or_default(),
+            preference.companion,
+        )
+    }
+
+    pub(crate) fn remember_second_screen(
+        &self,
+        peer: &PeerInfo,
+        side: Side,
+        companion: Option<bool>,
+    ) -> Result<()> {
+        self.state.update(|settings| {
+            let preference = settings
+                .second_screen
+                .entry(peer.fingerprint.clone())
+                .or_default();
+            preference.side = side as i32;
+            if let Some(companion) = companion {
+                preference.companion = companion;
+            }
+        })
+    }
+}
+
+pub(crate) fn full_grants(grants: &[Permission]) -> bool {
+    SECOND_SCREEN_PERMISSIONS
+        .iter()
+        .all(|grant| grants.contains(grant))
+}
+
+struct RunState {
+    lifecycle: watch::Sender<Lifecycle>,
+    stopped: watch::Receiver<bool>,
+    node: Arc<Node>,
+    id: String,
+}
+
+impl RunState {
+    fn phase(&self, phase: Phase) {
+        self.lifecycle.send_if_modified(|state| {
+            if state.phase == phase {
+                return false;
+            }
+            state.phase = phase;
+            true
+        });
+    }
+
+    fn finish(&self, reason: String) {
+        self.lifecycle.send_replace(Lifecycle {
+            phase: Phase::Ended,
+            reason: Some(reason),
+        });
+    }
+}
+
+impl Drop for RunState {
+    fn drop(&mut self) {
+        if self.lifecycle.borrow().phase != Phase::Ended {
+            self.finish("closed".into());
+        }
+        self.node
+            .second_screen
+            .sessions
+            .send_modify(|sessions| sessions.retain(|session| session.id != self.id));
+    }
+}
+
+impl Registry {
+    #[allow(clippy::too_many_arguments)]
+    fn start(
+        &self,
+        node: Arc<Node>,
+        id: String,
+        peer: PeerInfo,
+        configuration: watch::Receiver<SecondScreenState>,
+        side: Option<SecondScreenHostControl>,
+        screen: Option<watch::Sender<Option<Screen>>>,
+        physical_display: Option<u32>,
+    ) -> (Session, RunState) {
+        let (lifecycle, lifecycle_changes) = watch::channel(Lifecycle {
+            phase: Phase::Connecting,
+            reason: None,
+        });
+        let (stop, stopped) = watch::channel(false);
+        let session = Session {
+            id: id.clone(),
+            peer,
+            role: if side.is_some() {
+                Role::Host
+            } else {
+                Role::Display
+            },
+            physical_display,
+            configuration,
+            lifecycle: lifecycle_changes,
+            stop,
+            side,
+            screen,
+            node: Arc::downgrade(&node),
+        };
+        self.sessions
+            .send_modify(|sessions| sessions.push(session.clone()));
+        (
+            session,
+            RunState {
+                lifecycle,
+                stopped,
+                node,
+                id,
+            },
+        )
+    }
+}
+
+pub(crate) struct StopOnDrop<'a>(pub(crate) &'a Session);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.stop.send_replace(true);
+    }
+}
+
+async fn wait_stop(stopped: &mut watch::Receiver<bool>) {
+    let _ = stopped.wait_for(|stop| *stop).await;
+}
+
+async fn changed_path(path: &mut Option<watch::Receiver<MigrationStatus>>) -> bool {
+    if let Some(path) = path
+        && path.changed().await.is_ok()
+    {
+        return path.borrow_and_update().connected;
+    }
+    std::future::pending().await
+}
+
+pub(crate) async fn reject_host(session: &kd_session::runtime::SecureSession, status: Status) {
+    let result = wire::SessionMessage {
+        payload: Some(wire::session_message::Payload::SecondScreen(
+            SecondScreenMessage {
+                payload: Some(Payload::State(SecondScreenState {
+                    status: status as i32,
+                    ..Default::default()
+                })),
+            },
+        )),
+    };
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        session.control_sender().send_wait(result),
+    )
+    .await;
+    let _ = session.close(CloseReason::PermissionDenied).await;
+}
+
+pub(crate) struct StartHost {
+    pub(crate) candidate: race::Candidate,
+    pub(crate) id: String,
+    pub(crate) server_id: crate::paths::ServerSessionId,
+    pub(crate) resources: HostResources,
+    pub(crate) backend: BackendRef,
+    pub(crate) screen: Screen,
+    pub(crate) side: Side,
+    pub(crate) security: Option<watch::Receiver<crate::HostSecuritySettings>>,
+}
+
+impl StartHost {
+    pub(crate) async fn start(self, node: &Arc<Node>) -> Result<Session> {
+        let Self {
+            mut candidate,
+            id,
+            server_id,
+            resources,
+            backend,
+            screen,
+            side,
+            mut security,
+        } = self;
+        let peer = PeerInfo::from(candidate.session.info());
+        let ready = candidate.session.ready().ok_or(Error::Closed)?;
+        let policy = node.cast_policy();
+        let mut status = backend.availability();
+        if !policy.second_screen {
+            status = Status::PolicyDenied;
+        } else if !full_grants(&ready.permissions) {
+            status = Status::Rejected;
+        } else if status == Status::Success
+            && !security.as_ref().map_or_else(
+                || node.stored_host_security().allow_remote_virtual_displays,
+                |security| security.borrow().allow_remote_virtual_displays,
+            )
+        {
+            status = Status::DisabledInSettings;
+        }
+        if status != Status::Success {
+            reject_host(&candidate.session, status).await;
+            return Err(failure(status));
+        }
+        candidate.session.start_keepalive().await;
+        let channel = candidate
+            .session
+            .second_screen_channel()
+            .ok_or(Error::Closed)?;
+        let paths = crate::paths::start(
+            node,
+            &candidate.session,
+            std::mem::take(&mut candidate.probes),
+            candidate.mode,
+            &id,
+            server_id,
+        )
+        .await?;
+        let mut path = candidate
+            .session
+            .recovery_handle()
+            .and_then(|handle| handle.subscribe());
+        let created = tokio::select! {
+            result = backend.create(screen, side) => result,
+            _ = parent_ended(&channel) => return Err(Error::Closed),
+        };
+        let (lease, display) = match created {
+            Ok(created) => created,
+            Err(status) => {
+                reject_host(&candidate.session, status).await;
+                return Err(failure(status));
+            }
+        };
+        candidate
+            .session
+            .set_second_screen_cast_display(display.id.clone());
+        node.remember_second_screen(&peer, side, None)?;
+        let (host, handle, side_control) = HostSession::new_second_screen(
+            candidate.session,
+            resources,
+            Box::new(cast::SenderDelegate),
+            lease,
+            screen,
+            side,
+            display,
+        )?;
+        let update_lease = node.session_lease()?;
+        let (session, mut run) = node.second_screen.start(
+            node.clone(),
+            id,
+            peer,
+            side_control.state(),
+            Some(side_control),
+            None,
+            None,
+        );
+        tokio::task::spawn_local(async move {
+            let _paths = paths;
+            let _update_lease = update_lease;
+            let mut host = Box::pin(host.run());
+            run.phase(Phase::Live);
+            let mut policy_tick = tokio::time::interval(Duration::from_secs(1));
+            let closed = loop {
+                tokio::select! {
+                    result = &mut host => break Some(result),
+                    _ = wait_stop(&mut run.stopped) => break None,
+                    connected = changed_path(&mut path) =>
+                        run.phase(if connected { Phase::Live } else { Phase::Reconnecting }),
+                    _ = policy_tick.tick() => {
+                        let enabled = match &mut security {
+                            Some(security) => security.borrow_and_update().allow_remote_virtual_displays,
+                            None => run.node.stored_host_security().allow_remote_virtual_displays,
+                        };
+                        if !enabled || !run.node.cast_policy().second_screen {
+                            let _ = handle.close(CloseReason::EndedByPolicy).await;
+                            break None;
+                        }
+                    }
+                }
+            };
+            let result = match closed {
+                Some(result) => result,
+                None => {
+                    let _ = handle.close(CloseReason::Normal).await;
+                    host.await
+                }
+            };
+            run.finish(result.map_or_else(|error| error.to_string(), |end| end.code().into()));
+        });
+        Ok(session)
+    }
+}
+
+pub(crate) fn check_initial_state(state: SecondScreenState) -> Result<SecondScreenState> {
+    if state.status() != Status::Success {
+        return Err(failure(state.status()));
+    }
+    validate_state(state)
+}
+
+fn validate_state(state: SecondScreenState) -> Result<SecondScreenState> {
+    if Side::try_from(state.side).is_err()
+        || state.pixel_width == 0
+        || state.pixel_height == 0
+        || state.pixel_width > 32768
+        || state.pixel_height > 32768
+        || !state.scale.is_finite()
+        || !(0.25..=16.0).contains(&state.scale)
+    {
+        return Err(failure(Status::Rejected));
+    }
+    Ok(state)
+}
+
+pub(crate) fn watch_display(
+    node: Arc<Node>,
+    remote: &RemoteSession,
+    channel: SecondScreenChannel,
+    initial: SecondScreenState,
+    mut path: Option<watch::Receiver<MigrationStatus>>,
+    physical_display: Option<u32>,
+) -> Session {
+    let (configuration, modes) = watch::channel(initial);
+    let (update, mut screen) = watch::channel(None);
+    let viewer = remote.cast_viewer();
+    let (session, mut run) = node.second_screen.start(
+        node.clone(),
+        remote.session_id().into(),
+        remote.peer().clone(),
+        modes,
+        None,
+        Some(update),
+        physical_display,
+    );
+    tokio::task::spawn_local(async move {
+        run.phase(Phase::Live);
+        let ending = loop {
+            tokio::select! {
+                end = viewer.ended() => break end.code().into(),
+                _ = wait_stop(&mut run.stopped) => {
+                    let _ = viewer.close(CloseReason::Normal).await;
+                    break viewer.ended().await.code().into();
+                }
+                connected = changed_path(&mut path) =>
+                    run.phase(if connected { Phase::Live } else { Phase::Reconnecting }),
+                message = channel.recv() => match message {
+                    Ok(SecondScreenMessage { payload: Some(Payload::State(state)) }) => {
+                        if state.status() == Status::Success {
+                            match validate_state(state) {
+                                Ok(state) => { configuration.send_replace(state); }
+                                Err(_) => break "protocolError".into(),
+                            }
+                        }
+                    }
+                    Ok(_) => break "protocolError".into(),
+                    Err(_) => break viewer.ended().await.code().into(),
+                },
+                changed = screen.changed() => {
+                    if changed.is_err() { break "closed".into(); }
+                    let updated = *screen.borrow_and_update();
+                    if let Some(screen) = updated
+                        && channel.send(SecondScreenMessage { payload: Some(Payload::Screen(screen)) }).await.is_err()
+                    {
+                        break viewer.ended().await.code().into();
+                    }
+                }
+            }
+        };
+        let _ = viewer.close(CloseReason::Normal).await;
+        run.finish(ending);
+    });
+    session
+}
+
+pub(crate) async fn parent_ended(parent: &SecondScreenChannel) {
+    let mut ended = parent.ended();
+    let mut permissions = parent.permissions();
+    tokio::select! {
+        _ = ended.wait_for(|end| *end != SessionEnd::Open) => {}
+        _ = permissions.wait_for(|grants| !full_grants(grants)) => {}
+    }
+}
+
+struct PermitOwner<'a> {
+    node: &'a Node,
+    id: String,
+}
+
+impl Drop for PermitOwner<'_> {
+    fn drop(&mut self) {
+        self.node
+            .second_screen
+            .permits
+            .lock()
+            .expect("companion permits poisoned")
+            .retain(|_, permit| permit.parent_id != self.id);
+    }
+}
+
+pub(crate) async fn receive_companion(
+    node: &Node,
+    channel: SecondScreenChannel,
+    peer: PeerInfo,
+    physical: PhysicalScreenProvider,
+    id: String,
+) {
+    let owner = PermitOwner { node, id };
+    loop {
+        let message = channel.recv().await;
+        let Ok(SecondScreenMessage {
+            payload: Some(Payload::Companion(request)),
+        }) = message
+        else {
+            return;
+        };
+        let status = match (
+            request.token.as_slice().try_into(),
+            Side::try_from(request.side),
+        ) {
+            (Ok(token), Ok(side))
+                if node.cast_policy().second_screen
+                    && node.has_second_screen_receiver()
+                    && full_grants(&channel.permissions().borrow()) =>
+            {
+                if let Some(physical) = physical() {
+                    let mut permits = node
+                        .second_screen
+                        .permits
+                        .lock()
+                        .expect("companion permits poisoned");
+                    permits.retain(|_, permit| permit.valid());
+                    if permits.values().any(|permit| permit.key == peer.public_key) {
+                        Status::Busy
+                    } else {
+                        permits.insert(
+                            token,
+                            Permit {
+                                parent_id: owner.id.clone(),
+                                key: peer.public_key,
+                                expires: tokio::time::Instant::now() + Duration::from_secs(20),
+                                parent: channel.clone(),
+                                physical,
+                                side,
+                            },
+                        );
+                        Status::Success
+                    }
+                } else {
+                    Status::Unsupported
+                }
+            }
+            _ => Status::Rejected,
+        };
+        if channel
+            .send(SecondScreenMessage {
+                payload: Some(Payload::CompanionStatus(status as i32)),
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+pub(crate) fn redeem_companion(
+    node: &Node,
+    setup: &SecondScreenSetup,
+    peer: &PeerInfo,
+) -> Option<(PhysicalScreen, SecondScreenChannel)> {
+    let token: [u8; 32] = setup.parent_token.as_slice().try_into().ok()?;
+    let mut permits = node
+        .second_screen
+        .permits
+        .lock()
+        .expect("companion permits poisoned");
+    let permit = permits.get(&token)?;
+    if permit.key != peer.public_key || permit.side as i32 != setup.side || !permit.valid() {
+        return None;
+    }
+    permits
+        .remove(&token)
+        .map(|permit| (permit.physical, permit.parent))
+}
+
+pub(crate) async fn request_companion(parent: &SecondScreenChannel, side: Side) -> Result<Vec<u8>> {
+    if !full_grants(&parent.permissions().borrow()) {
+        return Err(failure(Status::Rejected));
+    }
+    let mut token = vec![0; 32];
+    getrandom::getrandom(&mut token).map_err(|_| failure(Status::Rejected))?;
+    parent
+        .send(SecondScreenMessage {
+            payload: Some(Payload::Companion(SecondScreenCompanion {
+                token: token.clone(),
+                side: side as i32,
+            })),
+        })
+        .await?;
+    let message = tokio::time::timeout(Duration::from_secs(10), parent.recv())
+        .await
+        .map_err(|_| kd_session::Error::Timeout)??;
+    match message.payload {
+        Some(Payload::CompanionStatus(status)) => {
+            match Status::try_from(status).unwrap_or(Status::Rejected) {
+                Status::Success => Ok(token),
+                status => Err(failure(status)),
+            }
+        }
+        _ => Err(failure(Status::Rejected)),
+    }
+}
+
+/// Companion switch associated with an authenticated parent remote-control session.
+#[derive(Clone)]
+pub struct Companion {
+    node: std::sync::Weak<Node>,
+    peer: PeerInfo,
+    parent: SecondScreenChannel,
+    route: cast::Route,
+    active: Arc<tokio::sync::Mutex<Option<Session>>>,
+    enabled: watch::Sender<bool>,
+}
+
+impl Companion {
+    pub(crate) fn new(
+        node: Arc<Node>,
+        peer: PeerInfo,
+        parent: SecondScreenChannel,
+        route: cast::Route,
+    ) -> Self {
+        Self {
+            node: Arc::downgrade(&node),
+            peer,
+            parent,
+            route,
+            active: Default::default(),
+            enabled: watch::channel(false).0,
+        }
+    }
+
+    /// Reports whether the local system can extend its desktop onto this peer.
+    pub fn available(&self) -> bool {
+        full_grants(&self.parent.permissions().borrow())
+            && *self.parent.ended().borrow() == SessionEnd::Open
+            && self
+                .node
+                .upgrade()
+                .is_some_and(|node| node.second_screen_host_support() == Status::Success)
+    }
+
+    /// Reports switch changes, including when the linked display ends.
+    pub fn changes(&self) -> watch::Receiver<bool> {
+        self.enabled.subscribe()
+    }
+
+    /// Starts an authorized companion cast, changes its placement or ends it.
+    pub async fn set(&self, on: bool, side: Option<Side>) -> Result<()> {
+        self.set_inner(on, side, None).await
+    }
+
+    /// Uses application-owned display and capture resources to start the companion.
+    pub async fn set_with_sender(
+        &self,
+        on: bool,
+        side: Option<Side>,
+        sender: &cast::Sender,
+    ) -> Result<()> {
+        self.set_inner(on, side, Some(sender)).await
+    }
+
+    async fn set_inner(
+        &self,
+        on: bool,
+        side: Option<Side>,
+        sender: Option<&cast::Sender>,
+    ) -> Result<()> {
+        let node = self.node.upgrade().ok_or(Error::Closed)?;
+        let mut active = self.active.lock().await;
+        let (remembered, _) = node.second_screen_preference(&self.peer.fingerprint);
+        let side = side.unwrap_or(remembered);
+        if !on {
+            node.remember_second_screen(&self.peer, side, Some(false))?;
+            if let Some(session) = active.take() {
+                session.stop().await;
+            }
+            self.enabled.send_replace(false);
+            return Ok(());
+        }
+        if let Some(session) = active
+            .as_ref()
+            .filter(|session| session.phase() != Phase::Ended)
+        {
+            session.set_side(side).await?;
+            return node.remember_second_screen(&self.peer, side, Some(true));
+        }
+        let native_sender;
+        let sender = match sender {
+            Some(sender) => sender,
+            None => {
+                let status = node.second_screen_host_support();
+                if status != Status::Success {
+                    return Err(failure(status));
+                }
+                native_sender = cast::Sender::new(&node)?;
+                &native_sender
+            }
+        };
+        let session = tokio::select! {
+            session = async {
+                let token = request_companion(&self.parent, side).await?;
+                sender.start_second_screen_cast(self.route.clone(), Some(side), None, token, || {}).await
+            } => session?,
+            _ = parent_ended(&self.parent) => return Err(failure(Status::Rejected)),
+        };
+        if let Err(error) = node.remember_second_screen(&session.peer, side, Some(true)) {
+            session.stop().await;
+            return Err(error);
+        }
+        *active = Some(session.clone());
+        self.enabled.send_replace(true);
+        let companion = self.clone();
+        tokio::task::spawn_local(async move {
+            tokio::select! {
+                _ = parent_ended(&companion.parent) => session.stop().await,
+                _ = session.wait_ended() => {}
+            }
+            let mut active = companion.active.lock().await;
+            if active
+                .as_ref()
+                .is_some_and(|current| current.id == session.id)
+            {
+                *active = None;
+                companion.enabled.send_replace(false);
+            }
+        });
+        Ok(())
+    }
+
+    pub(crate) fn restore_preference(&self) {
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
+        let (side, remembered) = node.second_screen_preference(&self.peer.fingerprint);
+        if remembered && self.available() {
+            let companion = self.clone();
+            tokio::task::spawn_local(async move {
+                if let Err(error) = companion.set(true, Some(side)).await {
+                    tracing::debug!(%error, "could not restore the companion display");
+                }
+            });
+        }
+    }
+}
+
+pub(crate) fn physical_screen() -> Option<PhysicalScreen> {
+    #[cfg(target_os = "macos")]
+    {
+        let (id, display) = kd_capture::macos_physical_display().ok()?;
+        Some(PhysicalScreen {
+            id,
+            screen: Screen {
+                pixel_width: display.width,
+                pixel_height: display.height,
+                scale: display.scale_factor,
+                refresh_hz: 60.0,
+                platform: wire::Platform::Macos as i32,
+                touch: false,
+            },
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+#[cfg(all(test, feature = "screen", feature = "input"))]
+mod tests;

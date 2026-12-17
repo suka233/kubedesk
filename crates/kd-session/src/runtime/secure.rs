@@ -16,8 +16,8 @@ use kd_crypto::{
 use kd_proto::{
     NegotiatedCapabilities,
     v1::{
-        Close, CloseReason, ControlSwitch, Feature, Permission, Ping, Pong, SessionMessage,
-        VideoClockReply, session_message::Payload,
+        Close, CloseReason, ControlSwitch, Feature, Permission, Ping, Pong, SecondScreenMessage,
+        SessionMessage, VideoClockReply, session_message::Payload,
     },
 };
 use kd_transport::{BoxRecvStream, BoxSendStream, Link, LinkMetrics, QuicPathStats};
@@ -109,6 +109,11 @@ pub struct SessionReady {
     pub(super) video_codecs: Vec<kd_proto::v1::Codec>,
     /// Selected source and approved receiving screen for a cast.
     pub cast: Option<super::CastSession>,
+    /// A dedicated display-initiated second screen.
+    pub second_screen: Option<kd_proto::v1::SecondScreenSetup>,
+    /// The ordinary host can accept a companion cast authorized by this session.
+    pub peer_second_screen_companion: bool,
+    pub(super) second_screen_control: bool,
 }
 
 impl SessionReady {
@@ -970,6 +975,10 @@ pub struct SecureSession {
     grants: watch::Sender<Vec<Permission>>,
     windows_epoch: AtomicU64,
     switch: Option<(mpsc::Sender<ControlSwitch>, SwitchChannel)>,
+    second_screen: Option<(
+        mpsc::Sender<SecondScreenMessage>,
+        super::SecondScreenChannel,
+    )>,
 }
 
 enum ControlReceive {
@@ -1516,6 +1525,7 @@ impl SecureSession {
             tasks,
             events,
             switch: None,
+            second_screen: None,
         })
     }
 
@@ -1645,6 +1655,30 @@ impl SecureSession {
         });
         samples
     }
+    /// Waits for the dedicated host's startup result before starting the viewer driver.
+    pub async fn recv_second_screen_startup(&self) -> Result<kd_proto::v1::SecondScreenState> {
+        use kd_proto::v1::second_screen_message::Payload as ScreenPayload;
+        if self.second_screen.is_none() {
+            return Err(Error::Protocol("second screen control was not negotiated"));
+        }
+        self.start_keepalive().await;
+        let mut receiver = self.control_receive.lock().await;
+        let ControlReceive::Running { incoming, .. } = &mut *receiver else {
+            return Err(Error::Closed);
+        };
+        let envelope = tokio::time::timeout(Duration::from_secs(30), incoming.recv())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .ok_or(Error::Closed)??;
+        match envelope.payload {
+            Some(Payload::SecondScreen(SecondScreenMessage {
+                payload: Some(ScreenPayload::State(state)),
+            })) => Ok(state),
+            Some(Payload::Close(_)) => Err(Error::Closed),
+            _ => Err(Error::Protocol("expected second screen startup result")),
+        }
+    }
+
     /// Receives Control without losing partial bytes if cancelled by `select!`.
     pub async fn recv_control(&self) -> Result<SessionMessage> {
         let mut receiver = self.control_receive.lock().await;
@@ -1659,6 +1693,15 @@ impl SecureSession {
                 (Some((incoming, _)), Some(Payload::ControlSwitch(value))) => {
                     let _ = incoming.try_send(value);
                 }
+                (_, Some(Payload::SecondScreen(value))) => {
+                    let (incoming, _) = self
+                        .second_screen
+                        .as_ref()
+                        .ok_or(Error::Protocol("second screen control was not negotiated"))?;
+                    incoming
+                        .try_send(value)
+                        .map_err(|_| Error::Protocol("second screen control queue full"))?;
+                }
                 (_, payload) => return Ok(SessionMessage { payload }),
             }
         }
@@ -1668,6 +1711,22 @@ impl SecureSession {
     pub fn switch_channel(&self) -> Option<SwitchChannel> {
         self.switch.as_ref().map(|(_, channel)| channel.clone())
     }
+    /// Companion or dedicated display signalling, when negotiated.
+    pub fn second_screen_channel(&self) -> Option<super::SecondScreenChannel> {
+        self.second_screen
+            .as_ref()
+            .map(|(_, channel)| channel.clone())
+    }
+
+    /// Binds an authorized deferred cast to the virtual display prepared for it.
+    pub fn set_second_screen_cast_display(&mut self, display_id: String) {
+        if let Some(cast) = self.ready.as_mut().and_then(|ready| ready.cast.as_mut())
+            && cast.request.second_screen.is_some()
+        {
+            cast.request.display_id = Some(display_id);
+        }
+    }
+
     /// Current authenticated close or abnormal disconnect.
     pub fn end(&self) -> SessionEnd {
         self.lifetime.end.borrow().clone()
@@ -2052,6 +2111,18 @@ impl SecureSession {
             self.lifetime
                 .media_host
                 .store(self.info.role == Role::Device, Ordering::Relaxed);
+        }
+        if ready.second_screen_control {
+            let (incoming, receive) = mpsc::channel(8);
+            self.second_screen = Some((
+                incoming,
+                super::SecondScreenChannel {
+                    send: self.control_sender(),
+                    receive: Arc::new(tokio::sync::Mutex::new(receive)),
+                    end: self.ended(),
+                    grants: self.permission_changes(),
+                },
+            ));
         }
         if ready.negotiated.features.contains(&Feature::ControlSwitch) {
             let (incoming, receive) = mpsc::channel(8);
