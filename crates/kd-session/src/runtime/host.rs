@@ -3803,10 +3803,24 @@ fn inject(
                 injector.mouse_move_relative(event.display_id, event.dx, event.dy)?;
             }
         }
-        Some(Payload::MouseButton(event)) => {
+        Some(Payload::TextInput(event)) => {
+            if event.text.len() > 64 * 1024 {
+                return Err(Error::Protocol("text input exceeds limit"));
+            }
+            injector.text(&event.text)?;
+        }
+        Some(payload) => return inject_kvm_input(injector, payload),
+    }
+    Ok(())
+}
+
+/// Applies the same key, button and wheel validation used by remote control.
+pub fn inject_kvm_input(injector: &mut dyn InputInjector, payload: Payload) -> Result<()> {
+    match payload {
+        Payload::MouseButton(event) => {
             injector.mouse_button(mouse_button(event.button())?, down(event.state)?)?;
         }
-        Some(Payload::MouseWheel(event)) => {
+        Payload::MouseWheel(event) => {
             if !event.delta_x.is_finite()
                 || !event.delta_y.is_finite()
                 || event.delta_x.abs() > 100_000.0
@@ -3838,17 +3852,12 @@ fn inject(
                 injector.mouse_wheel(event.delta_x, -event.delta_y, unit)?;
             }
         }
-        Some(Payload::KeyEvent(event)) => {
+        Payload::KeyEvent(event) => {
             if let Some((key, down)) = Key::parse(&event)? {
                 key.inject(injector, down)?;
             }
         }
-        Some(Payload::TextInput(event)) => {
-            if event.text.len() > 64 * 1024 {
-                return Err(Error::Protocol("text input exceeds limit"));
-            }
-            injector.text(&event.text)?;
-        }
+        Payload::InputRelease(_) => injector.release_all()?,
         _ => return Err(Error::Protocol("unexpected input payload")),
     }
     Ok(())

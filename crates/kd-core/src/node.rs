@@ -38,6 +38,7 @@ use crate::{
     state::{PeerStore, Peers, SharedState, State},
 };
 
+pub(crate) const KVM_TOKEN: [u8; 16] = *b"KvmDirectSession";
 pub(crate) const OFFLINE_TOKEN: [u8; 16] = [0; 16];
 const ROUTE_MAGIC: &[u8; 4] = b"KDN1";
 
@@ -53,6 +54,7 @@ pub(crate) struct Route {
 pub(crate) struct Routes {
     pub map: Mutex<HashMap<[u8; 16], Route>>,
     pub changed: Notify,
+    pub kvm: Mutex<Option<mpsc::Sender<QuicLink>>>,
 }
 
 pub(crate) struct RouteGuard {
@@ -88,6 +90,7 @@ impl Drop for HostedSession {
 /// A persistent device identity with a shared UDP endpoint when direct traffic is enabled.
 /// Host tasks run on the LocalSet that calls `host`, preserving platform thread affinity.
 pub struct Node {
+    pub(crate) kvm: crate::kvm::Slot,
     update_gate: Mutex<Option<Arc<crate::UpdateGate>>>,
     pub(crate) settings_lock: Mutex<crate::host_security::SettingsLock>,
     pub(crate) identity: Arc<DeviceIdentity>,
@@ -218,6 +221,7 @@ impl Node {
                 })
             });
             Self {
+                kvm: crate::kvm::Slot::new(node.clone()),
                 update_gate: Mutex::new(None),
                 settings_lock: Mutex::new(Default::default()),
                 identity: Arc::new(identity),
@@ -1014,6 +1018,13 @@ async fn route_incoming(
             return Err(Error::Closed);
         }
         direct
+    } else if token == KVM_TOKEN {
+        routes
+            .kvm
+            .lock()
+            .expect("KVM route poisoned")
+            .clone()
+            .ok_or(Error::Closed)?
     } else {
         loop {
             let changed = routes.changed.notified();

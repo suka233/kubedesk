@@ -39,6 +39,13 @@ abstract final class KdErrorCode {
   /// The peer user declined the request.
   static const rejected = 'rejected';
 
+  static const kvmNeedsDirect = 'kvmNeedsDirect';
+  static const kvmPermissionMissing = 'kvmPermissionMissing';
+  static const kvmRejected = 'kvmRejected';
+  static const kvmUnsupported = 'kvmUnsupported';
+  static const kvmPolicyDenied = 'kvmPolicyDenied';
+  static const kvmGroupFull = 'kvmGroupFull';
+
   /// The service cannot share the Wayland sign-in screen.
   static const linuxWaylandSignIn = 'linux_wayland_sign_in';
 

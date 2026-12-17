@@ -79,7 +79,7 @@ async fn choose_jobs<'a>(
     incoming: &mut mpsc::Receiver<QuicLink>,
     jobs: &mut FuturesUnordered<CandidateJob<'a>>,
 ) -> Result<Candidate> {
-    choose(node, attempt, incoming, jobs, &mut None).await
+    choose(node, attempt, incoming, jobs, &mut None, false).await
 }
 
 struct Lab {
@@ -265,6 +265,7 @@ impl Lab {
                     source_ip: None,
                     probes: Vec::new(),
                     mode: ConnectionPath::Auto,
+                    kvm: false,
                 })
             }
         );
@@ -296,7 +297,8 @@ async fn elect(
                 &attempt,
                 &mut controller_rx,
                 &mut controllers,
-                &mut relay
+                &mut relay,
+                false,
             ),
             async {
                 while let Some(result) = devices.next().await {
@@ -704,7 +706,7 @@ async fn measurement_uses_the_lowest_round_trip_and_does_not_select_the_path() {
     assert!((delays[1]..delays[2]).contains(&rtt), "{rtt:?}");
     let mut device = device;
     let (controller, host) = tokio::join!(
-        select(&measured.candidate.session, OVERLAY),
+        select(&measured.candidate.session, OVERLAY, false),
         await_selection(&mut device)
     );
     controller.unwrap();

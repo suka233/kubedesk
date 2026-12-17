@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'assistance.dart';
 import 'errors.dart';
+import 'kvm.dart';
 import 'models.dart';
 import 'qr.dart';
 import 'session.dart';
@@ -41,6 +42,8 @@ abstract class KubeDeskClient {
   static late KubeDeskClient instance;
 
   Future<void> start({required String dataDir});
+
+  KvmApi get kvm;
 
   // Server and identity ----------------------------------------------------
 

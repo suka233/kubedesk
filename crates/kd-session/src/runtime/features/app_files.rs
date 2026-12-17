@@ -317,7 +317,7 @@ impl FileContentProvider for AppViewRemoteFiles {
                 ..Default::default()
             };
             let result = clipboard::pull_data(
-                &context,
+                &context.session,
                 read,
                 size,
                 tx.clone(),

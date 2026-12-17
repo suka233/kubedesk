@@ -297,6 +297,7 @@ impl Node {
             path: info.path,
             probes: Vec::new(),
             mode: ConnectionPath::Auto,
+            kvm: false,
         };
         let target = SwitchTarget {
             route,

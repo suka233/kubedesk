@@ -1676,7 +1676,8 @@ impl SecureSession {
     pub fn ended(&self) -> watch::Receiver<SessionEnd> {
         self.lifetime.end.subscribe()
     }
-    pub(super) async fn physical_link_closed(&self) {
+    /// Waits for the current physical transport to close, even during session recovery.
+    pub async fn physical_link_closed(&self) {
         if let Some(migration) = &self.lifetime.migration {
             migration.physical_closed().await;
         } else {

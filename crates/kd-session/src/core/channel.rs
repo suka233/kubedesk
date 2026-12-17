@@ -281,6 +281,7 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | AuthApprovalPending(_)
             | AuthResult(_)
             | ControlSwitch(_)
+            | Kvm(_)
             | Permissions(_)
             | DisplayList(_)
             | SelectDisplay(_)

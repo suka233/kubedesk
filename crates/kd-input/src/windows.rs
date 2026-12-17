@@ -379,7 +379,7 @@ fn keyboard(scan: u16, vk: u16, flags: u32) -> INPUT {
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::capture::INJECTED_TAG as usize,
             },
         },
     }
@@ -424,7 +424,7 @@ fn mouse(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
                 mouseData: data,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::capture::INJECTED_TAG as usize,
             },
         },
     }

@@ -133,6 +133,8 @@ message SessionMessage {
     AppViewResult app_view_multi_result = 872;
     AppViewWindowVisibility app_view_window_visibility = 873;
     AppViewStagePointer app_view_stage_pointer = 874;
+
+    KvmPacket kvm = 940;
   }
 }
 
@@ -192,6 +194,107 @@ message Hello {
   bool app_view_window_choice = 884;
   // Supports one shared stage video stream for a seamless application.
   bool app_view_stage = 885;
+  // Opts into an input-only keyboard and mouse sharing session.
+  bool kvm = 940;
+}
+
+enum KvmEdge {
+  KVM_EDGE_UNSPECIFIED = 0;
+  KVM_EDGE_LEFT = 940;
+  KVM_EDGE_RIGHT = 941;
+  KVM_EDGE_TOP = 942;
+  KVM_EDGE_BOTTOM = 943;
+}
+
+message KvmScreen {
+  uint64 display_id = 940;
+  uint32 width = 941;
+  uint32 height = 942;
+  double x = 943;
+  double y = 944;
+}
+
+message KvmMember {
+  string device_id = 940;
+  string name = 941;
+  Platform platform = 942;
+  bytes public_key = 943;
+  repeated KvmScreen screens = 944;
+}
+
+message KvmGroup {
+  bytes id = 940;
+  uint64 revision = 941;
+  bytes editor_key = 942;
+  repeated KvmMember members = 943;
+  repeated bytes removed_keys = 944;
+  bytes founder_key = 945;
+  repeated KvmAdmission admissions = 946;
+}
+
+message KvmAdmission {
+  bytes introducer_key = 940;
+  bytes member_key = 941;
+  bytes invite_signature = 942;
+  bytes join_signature = 943;
+}
+
+message KvmPosition {
+  uint64 display_id = 940;
+  KvmEdge edge = 941;
+  // Fraction of the entire edge, measured top-to-bottom or left-to-right.
+  double fraction = 942;
+}
+
+message KvmEnter {
+  KvmPosition source = 940;
+  KvmPosition destination = 941;
+  // The KeyModifier bit mask for keys held at the source.
+  uint32 modifiers = 942;
+  bool swap_ctrl_command = 943;
+}
+
+message KvmLeave {
+  KvmPosition source = 940;
+  KvmPosition destination = 941;
+}
+
+message KvmKey {
+  KeyEvent key = 940;
+  uint32 scan_code = 941;
+  uint32 virtual_key = 942;
+}
+
+message KvmPair {
+  KvmMember member = 940;
+  // Empty on reconnect. A first pairing invitation proposes this group ID.
+  bytes invite_group = 941;
+  bytes invite_signature = 942;
+}
+
+message KvmAck {
+  bool accepted = 940;
+  bytes join_signature = 941;
+}
+
+// Used inside the authenticated direct session. Transfer-scoped messages have
+// a nonzero transfer ID. Group and pairing messages have transfer ID zero.
+message KvmPacket {
+  uint64 transfer_id = 940;
+  oneof action {
+    KvmAck open = 941;
+    KvmPair pair = 942;
+    KvmGroup group = 943;
+    KvmEnter enter = 944;
+    KvmLeave leave = 945;
+    KvmAck ack = 946;
+    KvmAck heartbeat = 947;
+    RelativeMouseMove motion = 948;
+    KvmKey key = 949;
+    MouseButton button = 950;
+    MouseWheel wheel = 951;
+    InputRelease release = 952;
+  }
 }
 
 message Presence {
