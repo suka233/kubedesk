@@ -42,7 +42,7 @@ use crate::{
     mapping::{self, ScanPrefix},
 };
 
-fn os_error(operation: &'static str) -> InputError {
+pub(crate) fn os_error(operation: &'static str) -> InputError {
     InputError::Os {
         operation,
         source: std::io::Error::last_os_error(),

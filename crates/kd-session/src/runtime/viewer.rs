@@ -34,6 +34,7 @@ mod keyboard;
 mod presentation;
 use presentation::DisplayFrames;
 pub use presentation::{DisplayPresentationReceiver, PresentationFrame, VideoPresentation};
+pub use presentation::{SurfaceDecodeError, SurfaceDecoder, SurfaceDecoderFactory};
 mod video;
 
 /// Owned decoded pixels and presentation metadata. Slow consumers receive the latest frame.
@@ -335,6 +336,30 @@ impl GameModeControl {
     }
 }
 
+/// Ordered pen input for a dedicated display with a native pen host.
+#[derive(Clone)]
+pub struct SecondScreenPen(ViewerHandle);
+
+impl std::fmt::Debug for SecondScreenPen {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SecondScreenPen")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SecondScreenPen {
+    /// Sends one pen sample on the authorized input stream.
+    pub async fn send(&self, event: wire::PenEvent) -> Result<()> {
+        self.0.send_input(Payload::PenEvent(event)).await
+    }
+
+    /// Releases the pen and any other held pointer or keys.
+    pub async fn release(&self) -> Result<()> {
+        self.0.release_input().await
+    }
+}
+
 impl ViewerHandle {
     /// Game controls for this viewer connection.
     pub fn game_mode_control(&self) -> GameModeControl {
@@ -496,12 +521,16 @@ impl ViewerHandle {
         {
             return Err(Error::Unsupported("relative mouse"));
         }
+        if matches!(event, Payload::PenEvent(_)) && !self.supports_second_screen_pen() {
+            return Err(Error::Unsupported("second screen pen"));
+        }
         core::validate_channel(ChannelKind::Input, &message(event.clone()))?;
         let epoch = self.input_epoch()?;
         let nonblocking = matches!(
             event,
             Payload::MouseMove(_) | Payload::RelativeMouseMove(_) | Payload::MouseWheel(_)
-        ) || matches!(&event, Payload::AppViewPointer(pointer) if !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_))))
+        ) || matches!(&event, Payload::PenEvent(pen) if matches!(pen.phase(), wire::PenPhase::Move | wire::PenPhase::Hover))
+            || matches!(&event, Payload::AppViewPointer(pointer) if !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_))))
             || matches!(&event, Payload::AppViewStagePointer(stage)
                 if stage.pointer.as_ref().is_some_and(|pointer|
                     !matches!(pointer.action, Some(wire::app_view_pointer::Action::Button(_)))));
@@ -824,7 +853,23 @@ impl ViewerHandle {
             let mut diagnostics = session.take_diagnostics();
             diagnostics.game_mode_control = Some(self.game_mode_control());
             diagnostics.video_presentation = Some(self.presentation.clone());
+            diagnostics.second_screen_pen = self
+                .supports_second_screen_pen()
+                .then(|| SecondScreenPen(self.clone()));
             diagnostics
+        })
+    }
+
+    fn supports_second_screen_pen(&self) -> bool {
+        self.session.upgrade().is_some_and(|session| {
+            session.ready().is_some_and(|ready| {
+                ready.negotiated.second_screen_pen
+                    && (ready.second_screen.is_some()
+                        || ready
+                            .cast
+                            .as_ref()
+                            .is_some_and(|cast| cast.request.second_screen.is_some()))
+            })
         })
     }
     /// Subsequent session and cursor events.
@@ -968,6 +1013,7 @@ pub struct ViewerSession {
     codec_before_game: Option<Option<wire::Codec>>,
     frames: watch::Sender<Option<Arc<PresentationFrame>>>,
     decode_target: Arc<std::sync::Mutex<kd_codec::DecodeTarget>>,
+    surface_target: presentation::SurfaceTarget,
     link_status: watch::Sender<super::LinkStatus>,
     input_status: watch::Sender<wire::HostInputStatus>,
     input_source: watch::Sender<Option<wire::InputSource>>,
@@ -1103,6 +1149,7 @@ impl ViewerSession {
         let keyboard = keyboard::Keyboard::new(super::media::local_platform(), ready.peer_platform);
         let (frames, observed_frames) = watch::channel(None);
         let decode_target = Arc::default();
+        let surface_target = presentation::SurfaceTarget::default();
         let windows_sessions = ready
             .negotiated
             .features
@@ -1136,6 +1183,7 @@ impl ViewerSession {
                 primary: observed_frames.clone(),
                 displays: observed_display_frames,
                 target: Arc::clone(&decode_target),
+                surface_target: surface_target.clone(),
             },
             decoded_frames: decoded_frames.clone(),
             decoder_resources: decoder_resources.active.subscribe(),
@@ -1192,6 +1240,7 @@ impl ViewerSession {
                 codec_before_game: None,
                 frames,
                 decode_target,
+                surface_target,
                 link_status,
                 input_status,
                 input_source,
@@ -1930,13 +1979,14 @@ impl ViewerSession {
                             let selection = self.selected.subscribe();
                             let hidden = hidden_video.subscribe();
                             let target = self.decode_target.clone();
+                            let surface_target = self.surface_target.clone();
                             let diagnostic_frames = self.decoded_frames.clone();
                             let decoder_resources = self.decoder_resources.clone();
                             #[cfg(feature = "recording")]
                             let recording = self.recording.clone();
                             let worker = self.workers.spawn(async move {
                                 let _keepalive = channel_sender;
-                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, (&incoming, diagnostic_frames, target, decoder_resources), (selection, hidden), #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
+                                if let Err(error) = video::receive((channel, receiver), &session, &video_codecs, (&incoming, diagnostic_frames, target, surface_target, decoder_resources), (selection, hidden), #[cfg(feature = "recording")] recording, video::StreamDecoder::create).await
                                     && !matches!(error, Error::ChannelReplaced | Error::EmptyChannel) { let _ = incoming.send(Inbound::Error(error)).await; }
                                 let _ = incoming.send(Inbound::VideoEnded(channel)).await;
                             });

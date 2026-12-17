@@ -76,6 +76,24 @@ typedef struct KdTextureSurfaceCallbacks {
 } KdTextureSurfaceCallbacks;
 typedef bool (*KdFlutterSetTextureSurfaceCallbacks)(const KdTextureSurfaceCallbacks*);
 
+enum {
+  KD_MOBILE_H264 = 1,
+  KD_MOBILE_VP9 = 3,
+  KD_MOBILE_VP8 = 4,
+};
+
+// One mobile decoder bound to a registered texture. Calls run on a codec
+// worker. decode takes a borrowed access unit (null to poll) and returns 1
+// after publishing a frame, 0 if pending, -2 on input pressure, or -1 on failure.
+typedef struct KdMobileDecoderCallbacks {
+  uint32_t abi_version;
+  size_t struct_size;
+  void* (*open)(int64_t texture_id, uint32_t format, uint32_t width, uint32_t height);
+  int32_t (*decode)(void* decoder, const uint8_t* bytes, size_t length, int64_t pts, int64_t* presented_pts);
+  void (*close)(void* decoder);
+} KdMobileDecoderCallbacks;
+typedef bool (*KdFlutterSetMobileDecoderCallbacks)(const KdMobileDecoderCallbacks*);
+
 typedef bool (*KdFlutterInitialize)(const KdTextureCallbacks* callbacks);
 typedef void (*KdFlutterPoll)(void);
 typedef void (*KdFlutterShutdown)(void);

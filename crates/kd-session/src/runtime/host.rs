@@ -40,6 +40,7 @@ mod input_method;
 mod latency;
 mod match_window;
 mod match_window_slot;
+mod pen;
 mod screen_lock;
 mod second_screen;
 use second_screen::SecondScreenHost;
@@ -1040,6 +1041,7 @@ pub struct HostSession {
     delegate: Box<dyn HostDelegate>,
     cast_video: Option<super::CastVideo>,
     second_screen: Option<SecondScreenHost>,
+    pen: Rc<RefCell<Option<pen::PenInput>>>,
     displays: DisplayMap,
     commands: mpsc::Receiver<HostCommand>,
     stats: watch::Sender<CongestionSample>,
@@ -1162,6 +1164,7 @@ impl HostSession {
                 delegate,
                 cast_video: None,
                 second_screen: None,
+                pen: Rc::default(),
                 displays,
                 commands: incoming,
                 stats,
@@ -1258,6 +1261,7 @@ impl HostSession {
     ) {
         let input = Rc::downgrade(&self.resources.input);
         let app_view_input = Rc::downgrade(&self.app_view_input);
+        let pen = Rc::downgrade(&self.pen);
         self.collaboration
             .as_mut()
             .expect("collaboration initialized")
@@ -1266,6 +1270,11 @@ impl HostSession {
                 self.displays.clone(),
                 grants,
                 Rc::new(move || {
+                    if let Some(pen) = pen.upgrade()
+                        && let Some(pen) = pen.borrow_mut().as_mut()
+                    {
+                        pen.release();
+                    }
                     if let (Some(input), Some(app_view_input)) =
                         (input.upgrade(), app_view_input.upgrade())
                     {
@@ -1286,6 +1295,9 @@ impl HostSession {
     }
 
     fn release_input(&self) -> kd_input::Result<()> {
+        if let Some(pen) = self.pen.borrow_mut().as_mut() {
+            pen.release();
+        }
         let released = self
             .app_view_input
             .borrow_mut()
@@ -2094,6 +2106,17 @@ impl HostSession {
         let ready = self.session.ready().expect("authenticated");
         let game_mode_negotiated = ready.negotiated.game_mode;
         let decode_feedback = ready.negotiated.video_decode_feedback;
+        let cast_rate = self
+            .cast_video
+            .as_ref()
+            .filter(|_| {
+                game_mode_negotiated
+                    && matches!(
+                        ready.peer_platform,
+                        wire::Platform::Android | wire::Platform::Ios
+                    )
+            })
+            .map(super::CastVideo::rate_request);
         let relative_mouse_negotiated = ready.negotiated.relative_mouse;
         let supports_video_codec_switch = ready.supports_video_codec_switch();
         let presence = collaboration::negotiated(&ready.negotiated);
@@ -2519,7 +2542,14 @@ impl HostSession {
                     }
                     if let Some(id) = selected.filter(|id| self.displays.get(*id).is_some())
                         && grants.contains(&Permission::View) {
-                        capture = Some(self.select_display(id, &mut outputs, &congestion).await?);
+                        match self.select_display(id, &mut outputs, &congestion).await {
+                            Ok(next) => capture = Some(next),
+                            Err(Error::Capture(error)) => {
+                                tracing::debug!(%error, display_id = id, "waiting for resized display capture");
+                                retry_display = Some(id);
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
                 _ = match_slot.changed(), if match_negotiated => {
@@ -2721,6 +2751,9 @@ impl HostSession {
                         Some(Payload::QualityRequest(request)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
                             congestion.quality(&request, game_mode_negotiated)?;
+                            if let Some(rate) = &cast_rate {
+                                rate.store(congestion.sample().fps, std::sync::atomic::Ordering::Relaxed);
+                            }
                             for active in capture.iter_mut().chain(&mut concurrent) {
                                 active.congestion.copy_quality(&congestion);
                             }
@@ -2734,6 +2767,13 @@ impl HostSession {
                         }
                         Some(Payload::VideoFeedback(feedback)) => {
                             if grants.contains(&Permission::View) && !agent_session {
+                                if let Some(rate) = &cast_rate
+                                    && decode_feedback
+                                    && self.displays.get(feedback.display_id).is_some()
+                                    && congestion.observe_decode_feedback(feedback.decode_delay_us)
+                                {
+                                    rate.store(congestion.sample().fps, std::sync::atomic::Ordering::Relaxed);
+                                }
                                 if let Some(preferred) = feedback.preferred_codec && supports_video_codec_switch {
                                     if let Ok(preferred) = wire::Codec::try_from(preferred) {
                                         if preferred == wire::Codec::Unspecified {
@@ -2847,6 +2887,9 @@ impl HostSession {
                         Ok(_) if self.features.as_ref().is_some_and(|features| features.input_suspended()) => {}
                         Ok(_) if desktop_locked && scoped_input => {}
                         Ok(input) if input_granted => {
+                            if matches!(input.payload, Some(Payload::PenEvent(_))) && self.pen.borrow().is_none() {
+                                continue;
+                            }
                             if matches!(input.payload, Some(Payload::RelativeMouseMove(_) | Payload::PositionlessInput(_)))
                                 && (!relative_mouse_negotiated || !game_mode_negotiated || scoped_input) {
                                 continue;
@@ -3296,6 +3339,12 @@ impl HostSession {
                     if let Some(rtt) = path_rtt { congestion.sample.rtt = rtt; }
                     let bandwidth = self.session.metrics().estimated_bandwidth;
                     let quic = self.session.quic_path_stats();
+                    if let Some(rate) = &cast_rate
+                        && rate.load(std::sync::atomic::Ordering::Relaxed) != 0
+                    {
+                        let sample = congestion.observe_sample(0, path_rtt, bandwidth, quic, Duration::ZERO);
+                        rate.store(sample.fps, std::sync::atomic::Ordering::Relaxed);
+                    }
                     let mut timings = Vec::with_capacity(concurrent.len() + usize::from(capture.is_some()));
                     for active in capture.iter_mut().chain(&mut concurrent) {
                         let queue = outputs[&active.id].sender.queue_depth();
@@ -3713,6 +3762,17 @@ impl HostSession {
         if let Some(Payload::AppViewPointer(pointer)) = input.payload {
             return self.inject_window_pointer(pointer, 0, injector, cursor, can_view, received_at);
         }
+        if let Some(Payload::PenEvent(event)) = input.payload {
+            if can_view && let Some(pen) = self.pen.borrow_mut().as_mut() {
+                return pen.inject(injector, &self.displays, event);
+            }
+            return Ok(());
+        }
+        if matches!(input.payload, Some(Payload::InputRelease(_)))
+            && let Some(pen) = self.pen.borrow_mut().as_mut()
+        {
+            pen.release();
+        }
         if let Some(Payload::AppViewStagePointer(stage)) = input.payload {
             return if let Some(pointer) = stage.pointer {
                 self.inject_window_pointer(
@@ -3778,6 +3838,7 @@ fn is_takeover_press(input: &wire::SessionMessage) -> bool {
     use wire::positionless_input::Action;
 
     match &input.payload {
+        Some(Payload::PenEvent(event)) => event.phase() == wire::PenPhase::Down,
         Some(
             Payload::MouseButton(event)
             | Payload::PositionlessInput(wire::PositionlessInput {

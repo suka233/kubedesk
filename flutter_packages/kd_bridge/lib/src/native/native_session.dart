@@ -47,6 +47,12 @@ DirectRoute? nativeDirectRoute(Object? value) => switch (value) {
   _ => null,
 };
 
+class _PenMotion {
+  _PenMotion(this.sample);
+
+  PenSample sample;
+}
+
 /// Tracks the session texture and the per-display textures shared by its views.
 class NativeRemoteSession
     implements
@@ -64,9 +70,10 @@ class NativeRemoteSession
         SessionCursorFollowAccess,
         SessionInputMethodAccess,
         SessionGameModeAccess,
+        SecondScreenPenAccess,
         SessionVideoCodecAccess,
         SessionDisplayTextureRetention,
-        SessionFramePresentation,
+        SessionFrameGeometry,
         DesktopClipboardAccess,
         MatchWindowAccess,
         AppViewAccess,
@@ -78,6 +85,7 @@ class NativeRemoteSession
     this.info, {
     required bool viewOnly,
     bool deferDisplaySelection = false,
+    this.supportsPen = false,
     required KeyboardMode keyboardMode,
     Future<void> Function({required String sessionId, required String payload})? assistanceCall,
   }) : _id = info.sessionId,
@@ -109,6 +117,44 @@ class NativeRemoteSession
   }
 
   final _companionChanges = StreamController<bool>.broadcast();
+  @override
+  final bool supportsPen;
+  _PenMotion? _pendingPenMotion;
+
+  @override
+  void sendPen(PenSample sample) {
+    if (!supportsPen || !_acceptsInput) return;
+    final movement = sample.phase == PenPhase.move || sample.phase == PenPhase.hover;
+    final queued = _pendingPenMotion;
+    if (movement && queued?.sample.phase == sample.phase) {
+      queued!.sample = sample;
+      return;
+    }
+    // A contact transition closes the motion slot. A subsequent hover or move
+    // cannot overwrite a sample waiting on the other side of that transition.
+    final pending = movement ? _PenMotion(sample) : null;
+    _pendingPenMotion = pending;
+    _observeInput(
+      _orderedCommand('pen', () {
+        if (identical(_pendingPenMotion, pending)) _pendingPenMotion = null;
+        final latest = pending?.sample ?? sample;
+        return nativeCall(
+          () => rust.sessionCommand(
+            sessionId: sessionId,
+            command: rust.SessionCommand(
+              kind: 'pen',
+              x: latest.position.dx,
+              y: latest.position.dy,
+              code: latest.phase.index + 1,
+              down: false,
+              text: jsonEncode([latest.pressure, latest.tiltX, latest.tiltY]),
+            ),
+          ),
+        );
+      }, windowsEpoch: _windowsEpoch),
+    );
+  }
+
   bool _companionAvailable = false;
   bool _companionEnabled = false;
 
@@ -131,10 +177,12 @@ class NativeRemoteSession
 
   @override
   Future<void> setPeerAlsoSecondScreen(bool on, {SecondScreenSide? side}) async {
-    final state = await callSecondScreen(
-      'companion',
-      {'id': sessionId, 'enabled': on, 'side': side?.name},
-    ) as Map<String, dynamic>;
+    final state =
+        await callSecondScreen(
+              'companion',
+              {'id': sessionId, 'enabled': on, 'side': side?.name},
+            )
+            as Map<String, dynamic>;
     _updateCompanion(state);
   }
 
@@ -374,6 +422,7 @@ class NativeRemoteSession
   late bool _canAddVirtualDisplay;
   Map<int, int> _displayTextures = const {};
   final _presentedDisplays = <int, int>{};
+  ui.Size? _presentedFrameSize;
   final _framePresentationEvents = StreamController<void>.broadcast();
   bool? _reportsFramePresentation;
   final _displaySubscriptions = StreamController<List<int>>.broadcast();
@@ -410,6 +459,9 @@ class NativeRemoteSession
 
   @override
   Stream<void> get framePresentationChanges => _framePresentationEvents.stream;
+
+  @override
+  ui.Size? get presentedFrameSize => _presentedFrameSize;
 
   @override
   Stream<Map<int, int>> get displayTextureChanges => _displayTextureEvents.stream;
@@ -801,8 +853,7 @@ class NativeRemoteSession
     int? momentumPhase,
     String? windowsEpoch,
   }) {
-    const closed = KdError('closed', 'The remote session has closed');
-    if (_state.isClosed) return Future.error(closed);
+    _pendingPenMotion = null;
     Future<void> send() => nativeCall(
       () => rust.sessionCommand(
         sessionId: sessionId,
@@ -818,6 +869,16 @@ class NativeRemoteSession
         ),
       ),
     );
+    return _orderedCommand(kind, send, windowsEpoch: windowsEpoch);
+  }
+
+  Future<void> _orderedCommand(
+    String kind,
+    Future<void> Function() send, {
+    String? windowsEpoch,
+  }) {
+    const closed = KdError('closed', 'The remote session has closed');
+    if (_state.isClosed) return Future.error(closed);
     // A pending input can be waiting for the same link that close must stop.
     if (kind == 'close') return send();
     final matchSensitive = switch (kind) {
@@ -836,6 +897,14 @@ class NativeRemoteSession
     return next;
   }
 
+  bool get _acceptsInput =>
+      !_viewOnly &&
+      _closing == null &&
+      !_state.isClosed &&
+      !_assistanceState.waitingRestart &&
+      !_requestingElevation &&
+      _windowsDesktopReady;
+
   void _input(
     String kind, {
     double x = 0,
@@ -846,15 +915,8 @@ class NativeRemoteSession
     int? scrollPhase,
     int? momentumPhase,
   }) {
-    if (_viewOnly ||
-        _closing != null ||
-        _state.isClosed ||
-        _assistanceState.waitingRestart ||
-        _requestingElevation ||
-        !_windowsDesktopReady) {
-      return;
-    }
-    unawaited(
+    if (!_acceptsInput) return;
+    _observeInput(
       command(
         kind,
         x: x,
@@ -865,7 +927,13 @@ class NativeRemoteSession
         scrollPhase: scrollPhase,
         momentumPhase: momentumPhase,
         windowsEpoch: _windowsEpoch,
-      ).catchError((Object error) async {
+      ),
+    );
+  }
+
+  void _observeInput(Future<void> input) {
+    unawaited(
+      input.catchError((Object error) async {
         if (_closing != null || _state.isClosed) return;
         // A failed key-up must never be silently ignored while the link stays live.
         if (error is KdError &&
@@ -986,6 +1054,7 @@ class NativeRemoteSession
         _syncInputSettings();
         _syncVideoCodecs();
         _presentedDisplays.clear();
+        _presentedFrameSize = null;
         _setDisplayTextures(const {});
         _appStageFrames.clear();
         _appStageFrameEvents.add(null);
@@ -1028,6 +1097,11 @@ class NativeRemoteSession
         }
         _reportsFramePresentation = true;
         _presentedDisplays[data['texture_id'] as int] = data['display_id'] as int;
+        if (data['width'] case final int width when width > 0 && data['texture_id'] == textureId) {
+          if (data['height'] case final int height when height > 0) {
+            _presentedFrameSize = ui.Size(width.toDouble(), height.toDouble());
+          }
+        }
         _framePresentationEvents.add(null);
       case 'app_stage_frame':
         final data = jsonDecode(event.text) as Map<String, dynamic>;

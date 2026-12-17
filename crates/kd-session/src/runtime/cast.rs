@@ -278,9 +278,9 @@ fn cast_media(hello: &mut Hello) {
             .retain(|&value| value == Feature::TextInput as i32);
     }
     hello.video_timing = false;
-    hello.video_decode_feedback = false;
+    hello.video_decode_feedback &= hello.mobile_display_latency;
     hello.relative_mouse = false;
-    hello.game_mode = false;
+    hello.game_mode = hello.mobile_display_latency;
 }
 
 fn cast_ready(
@@ -303,7 +303,11 @@ fn cast_ready(
         capabilities,
         session_health: peer.session_health,
         video_timing: peer.video_timing,
+        video_decode_feedback: peer.video_decode_feedback,
         game_mode: peer.game_mode,
+        second_screen: peer.second_screen,
+        second_screen_pen: peer.second_screen_pen,
+        mobile_display_latency: peer.mobile_display_latency,
         ..Default::default()
     };
     let second_screen = request.second_screen.is_some();
@@ -311,6 +315,18 @@ fn cast_ready(
         super::second_screen_media(&mut peer);
     } else {
         cast_media(&mut peer);
+    }
+    if !second_screen
+        && !matches!(
+            match role {
+                Role::Controller => local.platform(),
+                Role::Device => peer.platform(),
+            },
+            wire::Platform::Android | wire::Platform::Ios
+        )
+    {
+        peer.game_mode = false;
+        peer.video_decode_feedback = false;
     }
     let negotiated = negotiate_hello(role, local, &peer)?;
     if negotiated.codec.is_none() || !negotiated.channels.contains(&ChannelKind::Video) {
@@ -445,6 +461,10 @@ impl SecureSession {
                             session_health: true,
                             video_timing: result.second_screen_game_mode,
                             game_mode: result.second_screen_game_mode,
+                            video_decode_feedback: result.mobile_display_latency,
+                            mobile_display_latency: result.mobile_display_latency,
+                            second_screen: request.second_screen.is_some(),
+                            second_screen_pen: result.second_screen_pen,
                             capabilities: result.viewer,
                             ..Default::default()
                         };
@@ -489,6 +509,7 @@ impl SecureSession {
             return Err(Error::Cast(CastStatus::Unsupported));
         }
         let mut viewer = media::viewer_hello(&[Permission::View]);
+        viewer.second_screen = second_screen;
         if second_screen {
             super::second_screen_media(&mut viewer);
         } else {
@@ -550,6 +571,8 @@ impl SecureSession {
             .send_wait(message(Payload::CastResult(CastResult {
                 status: CastStatus::Accepted as i32,
                 second_screen_game_mode: second_screen && viewer.game_mode,
+                second_screen_pen: second_screen && viewer.second_screen_pen,
+                mobile_display_latency: viewer.mobile_display_latency,
                 screen: Some(screen),
                 viewer: viewer.capabilities,
                 granted_permissions: ready

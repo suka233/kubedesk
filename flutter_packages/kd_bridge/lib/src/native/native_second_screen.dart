@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show FlutterView, PlatformDispatcher;
+import 'dart:ui' show FlutterView, PlatformDispatcher, Size;
 
 import '../api/cast.dart';
 import '../api/client.dart';
@@ -27,15 +27,25 @@ Future<dynamic> callSecondScreen(String action, [Map<String, Object?> args = con
     );
 
 CastScreen? secondScreenMetrics([FlutterView? view]) {
-  final display = (view ?? PlatformDispatcher.instance.views.firstOrNull)?.display;
-  if (display == null || display.size.isEmpty || !display.devicePixelRatio.isFinite) return null;
+  final window = view ?? PlatformDispatcher.instance.views.firstOrNull;
+  if (window == null) return null;
+  final display = window.display;
+  final mobile = Platform.isAndroid || Platform.isIOS;
+  final size = mobile
+      ? Size(
+          window.physicalSize.width - window.padding.left - window.padding.right,
+          window.physicalSize.height - window.padding.top - window.padding.bottom,
+        )
+      : display.size;
+  final scale = mobile ? window.devicePixelRatio : display.devicePixelRatio;
+  if (size.isEmpty || !size.isFinite || !scale.isFinite) return null;
   return CastScreen(
-    pixelWidth: display.size.width.round(),
-    pixelHeight: display.size.height.round(),
-    scale: display.devicePixelRatio,
+    pixelWidth: size.width.round(),
+    pixelHeight: size.height.round(),
+    scale: scale,
     refreshHz: display.refreshRate.isFinite ? display.refreshRate : 0,
     platform: Platform.operatingSystem,
-    touch: Platform.isAndroid || Platform.isIOS,
+    touch: mobile,
   );
 }
 

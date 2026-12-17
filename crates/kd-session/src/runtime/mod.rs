@@ -134,7 +134,8 @@ pub use video_timing::{
 pub use viewer::{
     AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewStageLayout,
     AppViewState, CursorSnapshot, DisplayFrameReceiver, DisplayPresentationReceiver, FrameReceiver,
-    GameModeControl, MatchWindowState, PresentationFrame, PresentedFrame, SessionStats,
+    GameModeControl, MatchWindowState, PresentationFrame, PresentedFrame, SecondScreenPen,
+    SessionStats, SurfaceDecodeError, SurfaceDecoder, SurfaceDecoderFactory,
     VideoCodecSwitchResult, VideoPresentation, ViewerHandle, ViewerSession,
 };
 #[cfg(feature = "workspace")]

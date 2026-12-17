@@ -10,6 +10,7 @@ let package = Package(
         name: "kd_texture",
         dependencies: [.product(name: "FlutterFramework", package: "FlutterFramework")],
         publicHeadersPath: "include",
-        linkerSettings: [.linkedFramework("CoreVideo"), .linkedFramework("UIKit")]
+        linkerSettings: [.linkedFramework("CoreVideo"), .linkedFramework("CoreMedia"),
+                         .linkedFramework("VideoToolbox"), .linkedFramework("UIKit")]
     )]
 )

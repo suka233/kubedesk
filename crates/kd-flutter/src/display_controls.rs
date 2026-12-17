@@ -1138,6 +1138,18 @@ impl Output {
                 let native = None;
                 let submission = match native {
                     Some(submission) => Ok(submission),
+                    None if next.frame.surface_submitted() => {
+                        mark_submitted(&next.frame, timing.as_ref());
+                        Ok(Submission {
+                            path: if cfg!(target_os = "ios") {
+                                "videotoolbox"
+                            } else {
+                                "mediacodec_surface"
+                            },
+                            conversion_ms: 0.0,
+                            submit_ms: 0.0,
+                        })
+                    }
                     None => {
                         let submission = submit_cpu(
                             texture_id,
@@ -1217,6 +1229,8 @@ impl Output {
                 let old_geometry = presented_geometry.replace(geometry);
                 if old_geometry.map(|(display_id, _, _)| display_id) != Some(display_id)
                     || new_match
+                    || (cfg!(any(target_os = "android", target_os = "ios"))
+                        && old_geometry != Some(geometry))
                 {
                     tracing::info!(target: "kd_codec", event = "first_frame", %session_id,
                         display_id, texture_id, generation, pts_us = next.frame.pts_us,

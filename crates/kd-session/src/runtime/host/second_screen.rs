@@ -86,6 +86,13 @@ impl HostSession {
             super::DisplayMap::from_capturer(resources.capturer.as_ref())?.input_geometries(),
         )?;
         let (mut host, handle) = Self::new(session, resources, delegate)?;
+        if host
+            .session
+            .ready()
+            .is_some_and(|ready| ready.negotiated.second_screen_pen)
+        {
+            *host.pen.borrow_mut() = Some(super::pen::PenInput::native());
+        }
         host.second_screen = Some(SecondScreenHost {
             lease,
             screen,
@@ -216,9 +223,9 @@ impl Capturer for SecondScreenCapture {
         let display = self.inventory.borrow().clone();
         let live = self
             .inner
-            .displays()?
-            .into_iter()
-            .find(|info| info.id == display.id);
+            .displays()
+            .ok()
+            .and_then(|displays| displays.into_iter().find(|info| info.id == display.id));
         Ok(vec![match live {
             Some(live) if live.width == display.width && live.height == display.height => {
                 DisplayInfo {

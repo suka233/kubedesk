@@ -17,6 +17,11 @@ abstract interface class SessionFramePresentation {
   Stream<void> get framePresentationChanges;
 }
 
+/// Pixel size of the picture currently submitted to the texture.
+abstract interface class SessionFrameGeometry implements SessionFramePresentation {
+  ui.Size? get presentedFrameSize;
+}
+
 /// Optional workspace feature exposed by native and mock sessions.
 abstract interface class SessionWorkspaceAccess {
   SessionWorkspace? get workspace;

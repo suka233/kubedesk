@@ -11,6 +11,10 @@ use kd_sdk::unstable_internal::internal::kd_codec::{DecodedSurface, NativeDecode
 
 use crate::api::BridgeError;
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[path = "mobile_texture.rs"]
+pub(crate) mod mobile;
+
 /// Native plugin callbacks. Registration and removal run on the platform thread;
 /// submission may run on a conversion worker. Submission copies before returning.
 #[repr(C)]

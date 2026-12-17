@@ -10,6 +10,6 @@ Pod::Spec.new do |s|
   s.public_header_files = 'kd_texture/Sources/kd_texture/include/*.h'
   s.dependency 'Flutter'
   s.platform = :ios, '13.0'
-  s.frameworks = 'CoreVideo', 'UIKit'
+  s.frameworks = 'CoreVideo', 'CoreMedia', 'VideoToolbox', 'UIKit'
   s.pod_target_xcconfig = { 'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17' }
 end

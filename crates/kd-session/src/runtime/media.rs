@@ -528,6 +528,10 @@ fn host_hello_for(platform: Platform, codecs: &[CodecKind]) -> Hello {
             platform,
             Platform::Windows | Platform::Macos | Platform::Linux
         );
+    hello.mobile_display_latency = hello.video_timing && platform != Platform::Ios;
+    hello.second_screen_pen = platform == Platform::Windows
+        && cfg!(feature = "input")
+        && kd_input::native_pen_available();
     if matches!(platform, Platform::Macos | Platform::Windows) {
         advertise_cursor_follow(&mut hello);
     }
@@ -673,6 +677,8 @@ fn viewer_hello_for(
         Platform::Windows | Platform::Macos | Platform::Linux
     );
     hello.game_mode = video && desktop && !decoders().is_empty();
+    hello.mobile_display_latency = !desktop && hello.video_decode_feedback;
+    hello.second_screen_pen = !desktop && cfg!(feature = "input");
     hello.relative_mouse = cfg!(feature = "input")
         && matches!(platform, Platform::Windows | Platform::Macos)
         && requested.contains(&Permission::Input);

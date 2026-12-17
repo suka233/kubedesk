@@ -110,6 +110,11 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
     negotiated.relative_mouse = controller.relative_mouse
         && device.relative_mouse
         && negotiated.channels.contains(&ChannelKind::Input);
+    negotiated.second_screen_pen = controller.second_screen
+        && device.second_screen
+        && controller.second_screen_pen
+        && device.second_screen_pen
+        && negotiated.channels.contains(&ChannelKind::Input);
     if controller.app_view && device.app_view && negotiated.channels.contains(&ChannelKind::Video) {
         negotiated.features.push(Feature::AppView);
         negotiated.app_view_multi = controller.app_view_multi
