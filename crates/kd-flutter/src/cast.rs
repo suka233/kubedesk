@@ -389,6 +389,7 @@ fn receiver_json(desk: Option<&KubeDesk>) -> Value {
     let invite = node.and_then(kd_core::Node::cast_invite);
     json!({
         "receiving": node.is_some_and(kd_core::Node::cast_receiving),
+        "send_allowed": node.is_none_or(kd_core::Node::cast_sending_allowed),
         "trusted_direct": node.is_some_and(kd_core::Node::cast_trusted_direct),
         "code": invite.as_ref().map(|(code, _)| code.as_str()),
         "qr_payload": invite.as_ref().map(|(_, url)| url.as_str()),
@@ -597,8 +598,8 @@ async fn start(
         Ok((route, code, generation)) => tokio::select! {
             biased;
             _ = stopped.wait_for(|stop| *stop) => Err(error(Status::Rejected)),
-            result = tokio::time::timeout(Duration::from_secs(110), sender.start(route, options, code.as_ref().map(|value| value.as_str()), generation, || {
-                send_state(&id, "waitingApproval", None);
+            result = tokio::time::timeout(Duration::from_secs(110), sender.start(route, options, code.as_ref().map(|value| value.as_str()), generation, |sas| {
+                send_state(&id, "waitingApproval", None, Some(sas));
             })) => result.map_err(|_| error(Status::Unreachable)).and_then(|result| result.map_err(|cause| error(core::status(&cause)))),
         },
         Err(cause) => Err(error(core::status(&cause))),
@@ -615,28 +616,33 @@ async fn start(
                 },
             })
             .to_string()));
-            send_state(&id, "live", None);
+            send_state(&id, "live", None, None);
             tokio::select! {
+                biased;
                 reason = outgoing.wait_closed() => reason,
                 _ = stopped.wait_for(|stop| *stop) => { outgoing.stop().await; "local".into() },
             }
         }
         Err(error) => {
-            let reason = error.code.clone();
+            let reason = if *stopped.borrow() {
+                "local".into()
+            } else {
+                error.code.clone()
+            };
             let _ = reply.send(Err(error));
             reason
         }
     };
     sending.borrow_mut().remove(&id);
-    send_state(&id, "ended", Some(&reason));
+    send_state(&id, "ended", Some(&reason), None);
 }
 
 #[cfg(not(target_os = "ios"))]
-fn send_state(id: &str, phase: &str, reason: Option<&str>) {
+fn send_state(id: &str, phase: &str, reason: Option<&str>, sas: Option<&str>) {
     emit(NativeEvent {
         kind: "cast_sending".into(),
         operation_id: id.into(),
-        text: json!({ "phase": phase, "reason": reason }).to_string(),
+        text: json!({ "phase": phase, "reason": reason, "sas": sas }).to_string(),
         ..Default::default()
     });
 }
@@ -646,6 +652,7 @@ pub(super) fn error(status: Status) -> BridgeError {
         Status::CodeWrong => ("castCodeWrong", "The cast code is incorrect"),
         Status::CodeExpired => ("castCodeExpired", "The cast code has expired"),
         Status::Rejected => ("castRejected", "The cast request was declined"),
+        Status::Replaced => ("replaced", "Another cast replaced this one"),
         Status::Busy => ("castBusy", "The device is unavailable to receive a cast"),
         Status::Unsupported => ("castUnsupported", "Casting this source is unsupported"),
         Status::PolicyDenied => ("castPolicyDenied", "The current policy blocks casting"),
@@ -757,7 +764,10 @@ pub(super) async fn register_receiver(
         }
         let mut keys = BTreeSet::new();
         let mut buttons = BTreeSet::new();
-        if cfg!(any(target_os = "android", target_os = "ios")) && session.game_mode().supported {
+        if cfg!(any(target_os = "android", target_os = "ios"))
+            && dedicated.is_none()
+            && session.game_mode().supported
+        {
             let _ = session.set_game_mode(true, 60).await;
         }
         let reply = loop {
@@ -819,13 +829,19 @@ pub(super) async fn register_receiver(
                 }
             }
         };
+        let local = reply.is_some();
+        let reason = if local {
+            "local"
+        } else {
+            session.close_reason().unwrap_or("remote")
+        };
         let _ = session.close().await;
         output.close().await;
         sessions.borrow_mut().remove(&id);
         emit(NativeEvent {
             kind: "closed".into(),
             session_id: id,
-            text: session.close_reason().unwrap_or("remote").into(),
+            text: reason.into(),
             ..Default::default()
         });
         if let Some(reply) = reply {

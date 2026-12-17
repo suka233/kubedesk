@@ -232,8 +232,8 @@ impl Root {
                         let session = tokio::select! {
                             biased;
                             _ = stopped.wait_for(|stop| *stop) => return Err(cancelled()),
-                            result = sender.start_second_screen(route, side, code.as_deref().map(String::as_str), || {
-                                publish_waiting(&id);
+                            result = sender.start_second_screen(route, side, code.as_deref().map(String::as_str), |sas| {
+                                publish_waiting(&id, sas);
                             }) => result.map_err(cause)?,
                         };
                         Ok(session_json(&session).to_string())
@@ -461,7 +461,8 @@ fn physical_screen(_display: u32) -> Result<core::Screen, BridgeError> {
     {
         let display = kd_core::internal::kd_capture::macos_physical_display_by_id(_display)
             .map_err(|_| error(Status::Unsupported))?;
-        Ok(display_screen(&display))
+        let refresh_hz = kd_core::internal::kd_capture::macos_display_refresh_hz(_display);
+        Ok(display_screen(&display, refresh_hz))
     }
     #[cfg(not(target_os = "macos"))]
     Err(error(Status::Unsupported))
@@ -510,7 +511,11 @@ pub(super) async fn resolve_screen(
             })
             .or_else(|| inventory.iter().find(|display| !display.is_virtual))
         {
-            return Ok(display_screen(display));
+            let refresh_hz = provided.as_ref().map_or(0.0, |screen| screen.refresh_hz);
+            let screen = display_screen(display, refresh_hz);
+            kd_core::internal::kd_session::runtime::validate_cast_screen(&screen)
+                .map_err(|_| error(Status::Unsupported))?;
+            return Ok(screen);
         }
     }
     let provided = provided.ok_or_else(|| error(Status::Unsupported))?;
@@ -527,21 +532,25 @@ pub(super) async fn resolve_screen(
     Ok(screen)
 }
 
-fn display_screen(display: &kd_core::internal::kd_capture::DisplayInfo) -> core::Screen {
+fn display_screen(
+    display: &kd_core::internal::kd_capture::DisplayInfo,
+    refresh_hz: f64,
+) -> core::Screen {
     core::Screen {
         pixel_width: display.width,
         pixel_height: display.height,
         scale: display.scale_factor,
-        refresh_hz: 60.0,
+        refresh_hz,
         platform: cast::local_platform() as i32,
         touch: false,
     }
 }
 
-fn publish_waiting(id: &str) {
+fn publish_waiting(id: &str, sas: &str) {
     emit(NativeEvent {
         kind: "waitingApproval".into(),
         operation_id: id.into(),
+        text: sas.into(),
         ..Default::default()
     });
 }

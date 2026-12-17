@@ -104,6 +104,7 @@ fn friendly_monitor_names() -> HashMap<String, String> {
 
 struct Display {
     info: DisplayInfo,
+    supports_144_hz: bool,
     adapter: IDXGIAdapter1,
     output: IDXGIOutput,
     rotation: Rotation,
@@ -230,6 +231,12 @@ fn enumerate() -> Result<Vec<Display>> {
             } else {
                 device_id
             };
+            // EDID manufacturer and product IDs of the indirect driver's four connectors.
+            let supports_144_hz = id.split('#').nth(1).is_some_and(|model| {
+                ["KDX0001", "KDX0002", "KDX0003", "KDX0004"]
+                    .iter()
+                    .any(|known| model.eq_ignore_ascii_case(known))
+            });
             let scale_factor = monitor_scale(description.Monitor);
             let rotation = match description.Rotation {
                 DXGI_MODE_ROTATION_ROTATE90 => Rotation::Clockwise90,
@@ -252,6 +259,7 @@ fn enumerate() -> Result<Vec<Display>> {
                     is_primary: position_pixels == Point::default(),
                     is_virtual: false,
                 },
+                supports_144_hz,
                 adapter: adapter.clone(),
                 output,
                 rotation,
@@ -401,9 +409,16 @@ fn run(
             return;
         }
     };
+    // The virtual display driver can advertise a 144 Hz mode. Keep the
+    // ordinary capture limit when the selected output is below that rate.
+    let fps_limit = if initial.display.supports_144_hz {
+        144
+    } else {
+        120
+    };
     let mut duplication = Some(initial);
     let _ = ready.send(Ok(()));
-    let mut fps = options.target_fps.min(120);
+    let mut fps = options.target_fps.min(fps_limit);
     let mut interval = Duration::from_secs(1) / fps;
     let mut deadline = Instant::now();
     let mut native_failed = false;
@@ -427,8 +442,8 @@ fn run(
         }
         let demand = sender.demand();
         let target = match demand.target_fps {
-            0 => options.target_fps.min(120),
-            fps => fps.min(120),
+            0 => options.target_fps.min(fps_limit),
+            fps => fps.min(fps_limit),
         };
         let now = Instant::now();
         if target != fps {

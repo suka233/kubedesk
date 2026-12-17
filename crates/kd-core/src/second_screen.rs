@@ -26,6 +26,14 @@ pub use kd_proto::v1::{
 };
 pub use kd_session::runtime::SecondScreenLease as Lease;
 
+/// Highest virtual display rate that fits the reported refresh, with a 60 Hz fallback.
+pub fn select_refresh_hz(refresh_hz: f64) -> u32 {
+    [144, 120]
+        .into_iter()
+        .find(|&mode| f64::from(mode) <= refresh_hz)
+        .unwrap_or(60)
+}
+
 mod native;
 pub(crate) use native::Native;
 
@@ -184,6 +192,7 @@ impl Session {
             pixel_width: mode.pixel_width,
             pixel_height: mode.pixel_height,
             scale: mode.scale,
+            refresh_hz: mode.refresh_hz,
             phase: self.phase(),
             end_reason: self.end_reason(),
             physical_display: self.physical_display,
@@ -273,6 +282,9 @@ pub struct Summary {
     pub pixel_width: u32,
     /// Capture height in physical pixels.
     pub pixel_height: u32,
+    /// Applied virtual display refresh in Hz. Zero means the peer did not report it.
+    #[serde(default)]
+    pub refresh_hz: u32,
     /// Display scale reported by the host.
     pub scale: f64,
     /// Current connection or cleanup phase.
@@ -616,6 +628,7 @@ pub(crate) struct StartHost {
     pub(crate) screen: Screen,
     pub(crate) side: Side,
     pub(crate) security: Option<watch::Receiver<crate::HostSecuritySettings>>,
+    pub(crate) requires_cast_send: bool,
 }
 
 impl StartHost {
@@ -629,12 +642,19 @@ impl StartHost {
             screen,
             side,
             mut security,
+            requires_cast_send,
         } = self;
         let peer = PeerInfo::from(candidate.session.info());
         let ready = candidate.session.ready().ok_or(Error::Closed)?;
-        let policy = node.cast_policy();
+        let mut policy = node.cast_policy.subscribe();
+        let remote_control = security.is_some();
+        let allowed = move |policy: &crate::EffectiveHostPolicy| {
+            policy.second_screen
+                && (!requires_cast_send || policy.cast_send)
+                && (!remote_control || full_grants(&policy.permissions))
+        };
         let mut status = backend.availability();
-        if !policy.second_screen {
+        if !allowed(&policy.borrow()) {
             status = Status::PolicyDenied;
         } else if !full_grants(&ready.permissions) {
             status = Status::Rejected;
@@ -666,6 +686,8 @@ impl StartHost {
         .await?;
         let mut path = candidate.session.migration_status();
         let created = tokio::select! {
+            biased;
+            _ = policy.wait_for(|policy| !allowed(policy)) => Err(Status::PolicyDenied),
             result = backend.create_for(&id, screen, side) => result,
             _ = parent_ended(&channel) => return Err(Error::Closed),
         };
@@ -705,10 +727,15 @@ impl StartHost {
             let mut host = Box::pin(host.run());
             run.phase(Phase::Live);
             let mut policy_tick = tokio::time::interval(Duration::from_secs(1));
-            let closed = loop {
+            let close_reason = loop {
                 tokio::select! {
-                    result = &mut host => break Some(result),
-                    _ = wait_stop(&mut run.stopped) => break None,
+                    biased;
+                    result = &mut host => {
+                        run.finish(result.map_or_else(|error| error.to_string(), |end| end.code().into()));
+                        return;
+                    }
+                    _ = policy.wait_for(|policy| !allowed(policy)) => break CloseReason::EndedByPolicy,
+                    _ = wait_stop(&mut run.stopped) => break CloseReason::Normal,
                     connected = changed_path(&mut path) =>
                         run.phase(if connected { Phase::Live } else { Phase::Reconnecting }),
                     _ = policy_tick.tick() => {
@@ -719,21 +746,19 @@ impl StartHost {
                                 |backend| backend.availability() == Status::Success,
                             ),
                         };
-                        if !enabled || !run.node.cast_policy().second_screen {
-                            let _ = handle.close(CloseReason::EndedByPolicy).await;
-                            break None;
+                        if !enabled {
+                            break CloseReason::EndedByPolicy;
                         }
                     }
                 }
             };
-            let result = match closed {
-                Some(result) => result,
-                None => {
-                    let _ = handle.close(CloseReason::Normal).await;
-                    host.await
-                }
-            };
-            run.finish(result.map_or_else(|error| error.to_string(), |end| end.code().into()));
+            let _ = handle.close(close_reason).await;
+            let _ = host.await;
+            run.finish(
+                kd_session::runtime::SessionEnd::Closed(close_reason)
+                    .code()
+                    .into(),
+            );
         });
         Ok(session)
     }
@@ -754,6 +779,7 @@ fn validate_state(state: SecondScreenState) -> Result<SecondScreenState> {
         || state.pixel_height > 32768
         || !state.scale.is_finite()
         || !(0.25..=16.0).contains(&state.scale)
+        || state.refresh_hz > 144
     {
         return Err(failure(Status::Rejected));
     }
@@ -769,6 +795,7 @@ pub(crate) fn watch_display(
     physical_display: Option<u32>,
 ) -> Session {
     let (configuration, modes) = watch::channel(initial);
+    let mut policy = node.cast_policy.subscribe();
     let (update, mut screen) = watch::channel(None);
     let viewer = remote.cast_viewer();
     let (session, mut run) = node.second_screen.start(
@@ -782,9 +809,23 @@ pub(crate) fn watch_display(
     );
     tokio::task::spawn_local(async move {
         run.phase(Phase::Live);
+        let game = viewer.game_mode_control();
+        let mut refresh = if initial.refresh_hz == 0 {
+            60
+        } else {
+            initial.refresh_hz
+        };
+        if game.status().supported {
+            let _ = game.set(true, refresh).await;
+        }
         let ending = loop {
             tokio::select! {
                 end = viewer.ended() => break end.code().into(),
+                _ = policy.wait_for(|policy| !policy.second_screen) => {
+                    let _ = viewer.close(CloseReason::EndedByPolicy).await;
+                    let _ = viewer.ended().await;
+                    break "ended_by_policy".into();
+                }
                 _ = wait_stop(&mut run.stopped) => {
                     let _ = viewer.close(CloseReason::Normal).await;
                     break viewer.ended().await.code().into();
@@ -795,7 +836,16 @@ pub(crate) fn watch_display(
                     Ok(SecondScreenMessage { payload: Some(Payload::State(state)) }) => {
                         if state.status() == Status::Success {
                             match validate_state(state) {
-                                Ok(state) => { configuration.send_replace(state); }
+                                Ok(state) => {
+                                    configuration.send_replace(state);
+                                    if state.refresh_hz != 0 && state.refresh_hz != refresh {
+                                        let game_status = game.status();
+                                        if game_status.enabled && game_status.target_fps == refresh {
+                                            let _ = game.set(true, state.refresh_hz).await;
+                                        }
+                                        refresh = state.refresh_hz;
+                                    }
+                                }
                                 Err(_) => break "protocolError".into(),
                             }
                         }
@@ -1065,7 +1115,7 @@ impl Companion {
         let session = tokio::select! {
             session = async {
                 let token = request_companion(&self.parent, side).await?;
-                sender.start_second_screen_cast(self.route.clone(), Some(side), None, token, || {}).await
+                sender.start_second_screen_cast(self.route.clone(), Some(side), None, token, |_| {}).await
             } => session?,
             _ = parent_ended(&self.parent) => return Err(failure(Status::Rejected)),
         };
@@ -1119,7 +1169,7 @@ pub(crate) fn physical_screen() -> Option<PhysicalScreen> {
                 pixel_width: display.width,
                 pixel_height: display.height,
                 scale: display.scale_factor,
-                refresh_hz: 60.0,
+                refresh_hz: kd_capture::macos_display_refresh_hz(id),
                 platform: wire::Platform::Macos as i32,
                 touch: false,
             },

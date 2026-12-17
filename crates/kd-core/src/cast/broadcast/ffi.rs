@@ -59,7 +59,7 @@ impl From<Screen> for ReceiverScreen {
 #[derive(Serialize)]
 struct Snapshot {
     phase: &'static str,
-    reason: Option<&'static str>,
+    reason: Option<String>,
     screen: Option<ReceiverScreen>,
 }
 
@@ -70,13 +70,19 @@ struct LiveState {
 }
 
 impl LiveState {
-    fn publish(&self, phase: &'static str, reason: Option<&'static str>, screen: Option<Screen>) {
+    fn publish(&self, phase: &'static str, reason: Option<&str>, screen: Option<Screen>) {
         let mut state = self.snapshot.lock().expect("broadcast snapshot");
         state.phase = phase;
-        state.reason = reason;
+        state.reason = reason.map(str::to_owned);
         if let Some(screen) = screen {
             state.screen = Some(screen.into());
         }
+    }
+
+    fn waiting_for_approval(&self, sas: &str) {
+        // The extension forwards the existing snapshot fields to the app. This
+        // field carries the SAS only for the waiting phase.
+        self.publish("waitingApproval", Some(sas), None);
     }
 }
 
@@ -194,7 +200,13 @@ async fn run(
         is_virtual: false,
     };
     let resources = crate::resources::video_only_resources(Box::new(SelectedDisplay(display)));
-    let Ok(outgoing) = connected.serve(resources, video.clone(), sender.collaboration, None) else {
+    let Ok(outgoing) = connected.serve(
+        resources,
+        video.clone(),
+        sender.collaboration,
+        None,
+        sender.node.cast_policy.subscribe(),
+    ) else {
         return "castUnreachable";
     };
 
@@ -203,7 +215,9 @@ async fn run(
     let ready = tokio::select! {
         biased;
         _ = stopped.wait_for(|&stop| stop) => {
-            let _ = timeout(Duration::from_millis(550), outgoing.stop()).await;
+            // The FFI wait can finish first. Keep the worker alive through the
+            // authenticated Close exchange and its own transport timeout.
+            outgoing.stop().await;
             return "local";
         }
         reason = outgoing.wait_closed() => return close_reason(&reason),
@@ -216,7 +230,7 @@ async fn run(
     tokio::select! {
         reason = outgoing.wait_closed() => close_reason(&reason),
         _ = stopped.wait_for(|&stop| stop) => {
-            let _ = timeout(Duration::from_millis(550), outgoing.stop()).await;
+            outgoing.stop().await;
             "local"
         }
     }
@@ -225,6 +239,14 @@ async fn run(
 fn close_reason(reason: &str) -> &'static str {
     match reason {
         "normal" | "host_shutdown" | "disconnected_by_host" => "normal",
+        "replaced" => "replaced",
+        "network" => "network",
+        "protocol_error" => "protocol_error",
+        "auth_failed" => "auth_failed",
+        "permission_denied" => "permission_denied",
+        "idle_timeout" => "idle_timeout",
+        "internal_error" => "internal_error",
+        "windows_session_ended" => "windows_session_ended",
         "ended_by_policy" => "castPolicyDenied",
         _ => "castUnreachable",
     }
@@ -278,8 +300,8 @@ async fn connect(
             hello,
             request,
             code.as_deref().map(String::as_str),
-            || {
-                state.publish("waitingApproval", None, None);
+            |sas| {
+                state.waiting_for_approval(sas);
             },
         )
         .await?;
@@ -427,7 +449,8 @@ pub extern "C" fn kd_broadcast_audio(
     false
 }
 
-/// Cancels connection setup or closes the live cast, then releases the handle.
+/// Cancels setup or requests an authenticated close, then releases the handle.
+/// The worker may finish closing after this call returns.
 ///
 /// # Safety
 /// The handle came from start and must not be used by any other call after stop.

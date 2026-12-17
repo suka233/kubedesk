@@ -487,7 +487,7 @@ pub fn macos_work_areas() -> Result<Vec<Rect>> {
 #[cfg(all(feature = "native", target_os = "macos"))]
 pub use macos::virtual_display::{
     DisplayArrangement, ExtendedDisplay, VirtualDisplay, VirtualDisplayScope,
-    macos_physical_display, macos_physical_display_by_id,
+    macos_display_refresh_hz, macos_physical_display, macos_physical_display_by_id,
 };
 
 #[cfg(all(target_os = "macos", feature = "native"))]

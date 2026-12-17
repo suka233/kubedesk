@@ -1,4 +1,5 @@
 import 'client.dart';
+import 'errors.dart';
 import 'session.dart';
 
 enum CastReach { lan, server }
@@ -78,14 +79,14 @@ class CastReceiverState {
 }
 
 class IncomingCast {
-  const IncomingCast({
+  IncomingCast({
     required this.sessionId,
     required this.fromId,
     required this.fromName,
     required this.sourceName,
     required this.controlAllowed,
     required this.session,
-  });
+  }) : firstFrame = _firstFrame(session);
 
   final String sessionId;
   final String fromId;
@@ -93,6 +94,20 @@ class IncomingCast {
   final String sourceName;
   final bool controlAllowed;
   final RemoteSession session;
+
+  /// Completes when the first frame is ready to show, or with false if playback closes first.
+  final Future<bool> firstFrame;
+
+  static Future<bool> _firstFrame(RemoteSession viewer) async {
+    if (viewer case final SessionFramePresentation presentation) {
+      if (presentation.hasPresentedFrame() == true) return true;
+      return presentation.framePresentationChanges.any(
+        (_) => presentation.hasPresentedFrame() == true,
+      );
+    }
+    if (viewer.latestFrame != null) return true;
+    return await viewer.frames?.isEmpty == false;
+  }
 
   Future<void> stop() => session.close();
 }
@@ -107,13 +122,67 @@ enum CastSendingPhase {
   waitingBroadcast,
 }
 
+/// Why a cast stopped or failed to start.
+enum CastEndReason {
+  localStop,
+  remoteStop,
+  replaced,
+  network,
+  rejected,
+  codeWrong,
+  codeExpired,
+  busy,
+  unsupported,
+  policyDenied,
+  unreachable,
+  appClosed,
+  protocolError,
+  authenticationFailed,
+  permissionDenied,
+  idleTimeout,
+  internalError,
+  windowsSessionEnded,
+  unknown,
+}
+
 class CastSendingState {
-  const CastSendingState(this.phase, {this.reason});
+  const CastSendingState(this.phase, {this.reason, this.sas});
 
   final CastSendingPhase phase;
 
-  /// Connection error code or session close reason, when ended.
+  /// Legacy connection error code or session close reason. Prefer [endReason].
   final String? reason;
+
+  /// Six digits to compare with the receiving device during local approval.
+  final String? sas;
+
+  /// The terminal cause, available in the ended phase.
+  CastEndReason? get endReason => phase != CastSendingPhase.ended
+      ? null
+      : switch (reason) {
+          'local' || KdErrorCode.cancelled => CastEndReason.localStop,
+          'normal' ||
+          'remote' ||
+          'disconnected_by_host' ||
+          'host_shutdown' => CastEndReason.remoteStop,
+          'replaced' => CastEndReason.replaced,
+          'network' => CastEndReason.network,
+          KdErrorCode.castRejected => CastEndReason.rejected,
+          KdErrorCode.castCodeWrong => CastEndReason.codeWrong,
+          KdErrorCode.castCodeExpired => CastEndReason.codeExpired,
+          KdErrorCode.castBusy => CastEndReason.busy,
+          KdErrorCode.castUnsupported => CastEndReason.unsupported,
+          KdErrorCode.castPolicyDenied || KdErrorCode.endedByPolicy => CastEndReason.policyDenied,
+          KdErrorCode.castUnreachable => CastEndReason.unreachable,
+          KdErrorCode.nearAppClosed => CastEndReason.appClosed,
+          'protocol_error' => CastEndReason.protocolError,
+          'auth_failed' => CastEndReason.authenticationFailed,
+          'permission_denied' => CastEndReason.permissionDenied,
+          'idle_timeout' => CastEndReason.idleTimeout,
+          'internal_error' => CastEndReason.internalError,
+          'windows_session_ended' => CastEndReason.windowsSessionEnded,
+          _ => CastEndReason.unknown,
+        };
 }
 
 class CastScreen {
@@ -177,5 +246,9 @@ abstract class CastApi {
   /// On iOS, presents the same prepared state as [startCast].
   ClientAttempt<CastSending> startCastFromQr(String payload, CastOptions options);
   Stream<List<CastSending>> get sending;
+
+  /// The current sending list, including attempts still connecting or awaiting approval.
+  List<CastSending> get currentSending;
+
   Future<void> stopSending();
 }

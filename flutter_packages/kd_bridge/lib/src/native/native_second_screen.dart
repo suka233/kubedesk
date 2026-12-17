@@ -224,12 +224,16 @@ class NativeSecondScreen extends SecondScreenApi {
   }
 
   void stage(String id, SessionStateKind stage, [String sas = '']) {
-    if (!_pending.containsKey(id)) return;
+    final pending = _pending[id];
+    if (pending == null) return;
     final request = _requests[id];
     request?.onStage?.call(stage);
-    if (sas.isNotEmpty) request?.onSas?.call(sas);
+    if (sas.isNotEmpty) {
+      pending.approvalSas = sas;
+      request?.onSas?.call(sas);
+    }
     if (stage == SessionStateKind.waitingApproval) {
-      _pending[id]?.transition(SecondScreenPhase.waitingApproval);
+      pending.transition(SecondScreenPhase.waitingApproval);
       _publish();
     }
   }
@@ -273,6 +277,10 @@ class NativeSecondScreen extends SecondScreenApi {
       ..width = data['pixel_width'] as int
       ..height = data['pixel_height'] as int
       ..scale = (data['scale'] as num).toDouble()
+      ..refreshHz = switch (data['refresh_hz']) {
+        final int rate when rate > 0 => rate,
+        _ => null,
+      }
       ..physicalDisplay = data['physical_display'] as int?;
     if (viewer != null) state.viewer = viewer;
     if (phase != SecondScreenPhase.connecting || state.phase == SecondScreenPhase.connecting) {

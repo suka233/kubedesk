@@ -117,6 +117,15 @@ pub struct SessionReady {
 }
 
 impl SessionReady {
+    /// Whether this session carries a dedicated second screen.
+    pub fn is_second_screen(&self) -> bool {
+        self.second_screen.is_some()
+            || self
+                .cast
+                .as_ref()
+                .is_some_and(|cast| cast.request.second_screen.is_some())
+    }
+
     pub(super) fn supports_video_codec_switch(&self) -> bool {
         !self.video_codecs.is_empty()
             && self
@@ -164,6 +173,7 @@ impl SessionEnd {
             Self::Closed(CloseReason::HostShutdown) => "host_shutdown",
             Self::Closed(CloseReason::EndedByPolicy) => "ended_by_policy",
             Self::Closed(CloseReason::WindowsSessionEnded) => "windows_session_ended",
+            Self::Closed(CloseReason::CastReplaced) => "replaced",
             Self::Disconnected(_) => "network",
         }
     }
@@ -187,6 +197,7 @@ mod end_tests {
             (CloseReason::HostShutdown, "host_shutdown"),
             (CloseReason::EndedByPolicy, "ended_by_policy"),
             (CloseReason::WindowsSessionEnded, "windows_session_ended"),
+            (CloseReason::CastReplaced, "replaced"),
         ] {
             assert_eq!(SessionEnd::Closed(reason).code(), code);
         }

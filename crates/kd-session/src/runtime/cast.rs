@@ -50,7 +50,7 @@ pub trait CastReceiver {
     /// Determines which authorization factor is required.
     fn authorize(&self, request: &CastRequest) -> Result<CastAuthorization>;
     /// Shows the local consent request, including whether it replaces an active cast.
-    async fn confirm(&self, request: &CastRequest) -> bool;
+    async fn confirm(&self, request: &CastRequest) -> Result<bool>;
     /// Claims the single receiving slot. A raced auto-accept returns Busy and prompts again.
     async fn accept(&self, can_replace: bool) -> Result<CastScreen>;
 }
@@ -363,13 +363,13 @@ fn cast_ready(
 }
 
 impl SecureSession {
-    /// Starts a cast after path selection, retaining the original Noise and routing roles.
+    /// Starts a cast after path selection, reporting its SAS if local approval is required.
     pub async fn authenticate_cast_sender(
         &mut self,
         mut hello: Hello,
-        request: CastRequest,
+        mut request: CastRequest,
         code: Option<&str>,
-        waiting: impl Fn(),
+        waiting: impl Fn(&str),
     ) -> Result<SessionReady> {
         if self.info().role != Role::Controller || self.ready().is_some() {
             return Err(Error::Protocol("invalid cast initiator state"));
@@ -378,6 +378,7 @@ impl SecureSession {
             return Err(Error::Cast(CastStatus::Rejected));
         }
         validate_request(&request)?;
+        request.cast_replaced_close = true;
         hello.cast = true;
         hello.second_screen = request.second_screen.is_some();
         if hello.second_screen {
@@ -445,7 +446,7 @@ impl SecureSession {
                         if !prompted && (1..=45).contains(&pending.timeout_seconds) =>
                     {
                         prompted = true;
-                        waiting();
+                        waiting(&self.info().sas);
                     }
                     Some(Payload::CastResult(result)) => {
                         let status = result.status();
@@ -499,9 +500,14 @@ impl SecureSession {
                 Ok(ready)
             }
             Err(error) => {
+                let by_policy = *self.peer_close().borrow() == Some(CloseReason::EndedByPolicy);
                 let _ = self.close(CloseReason::AuthFailed).await;
                 self.shutdown().await;
-                Err(error)
+                Err(if by_policy {
+                    Error::Cast(CastStatus::PolicyDenied)
+                } else {
+                    error
+                })
             }
         }
     }
@@ -616,7 +622,7 @@ impl SecureSession {
             }
             _ = self.physical_link_closed() => return Err(Error::Disconnected),
             decision = tokio::time::timeout(APPROVAL_TIMEOUT, delegate.confirm(request)) => {
-                if !matches!(decision, Ok(true)) {
+                if !decision.unwrap_or(Ok(false))? {
                     return Err(Error::Cast(CastStatus::Rejected));
                 }
             }

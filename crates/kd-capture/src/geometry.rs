@@ -206,7 +206,10 @@ pub enum DisplaySide {
     Bottom,
 }
 
-#[cfg(any(all(feature = "native", any(target_os = "macos", target_os = "windows")), test))]
+#[cfg(any(
+    all(feature = "native", any(target_os = "macos", target_os = "windows")),
+    test
+))]
 impl DisplaySide {
     /// Places a display along the primary's edge, clearing other displays in its path.
     pub(crate) fn origin(

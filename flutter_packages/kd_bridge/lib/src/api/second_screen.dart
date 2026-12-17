@@ -64,6 +64,8 @@ class SecondScreenSession {
     required this._stop,
     this.session,
     this.endReason,
+    this.sas,
+    this.refreshHz,
     this.physicalDisplayId,
     this._updateScreen,
     this._pinWindow,
@@ -78,10 +80,16 @@ class SecondScreenSession {
   final int pixelWidth;
   final int pixelHeight;
   final double scale;
+
+  /// Refresh rate applied to the virtual monitor, when reported by the host.
+  final int? refreshHz;
   final Stream<SecondScreenPhase> phase;
   final SecondScreenPhase currentPhase;
   final String? endReason;
   final RemoteSession? session;
+
+  /// Six digits to compare with the other device while waiting for its approval.
+  final String? sas;
 
   /// An assigned physical monitor for a companion window, if one is required.
   final int? physicalDisplayId;

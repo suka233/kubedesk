@@ -248,8 +248,9 @@ impl Classes {
             let settings = settings.ok_or_else(failure)?;
             let _: () = msg_send![&*settings, setHiDPI: u32::from(mode.hi_dpi)];
             let allocated: objc2::rc::Allocated<AnyObject> = msg_send![self.mode, alloc];
+            let refresh = f64::from(mode.refresh_hz.unwrap_or(60));
             let mode: Option<Retained<AnyObject>> =
-                msg_send![allocated, initWithWidth: width, height: height, refreshRate: 60.0f64];
+                msg_send![allocated, initWithWidth: width, height: height, refreshRate: refresh];
             let modes = NSArray::from_retained_slice(&[mode.ok_or_else(failure)?]);
             let _: () = msg_send![&*settings, setModes: &*modes];
             let applied: Bool = msg_send![display, applySettings: &*settings];
@@ -274,11 +275,16 @@ fn physical_size(limit: (u32, u32), mode: Mode) -> CGSize {
 pub(super) struct Mode {
     pub(super) pixels: (u32, u32),
     hi_dpi: bool,
+    refresh_hz: Option<u32>,
 }
 
 impl Mode {
     fn requested(pixels: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
-        let mut mode = Self { pixels, hi_dpi };
+        let mut mode = Self {
+            pixels,
+            hi_dpi,
+            refresh_hz: None,
+        };
         if hi_dpi && !mode.meets_hidpi_minimum() {
             tracing::info!(requested = %mode, "using 1x below the macOS virtual display HiDPI minimum");
             mode.hi_dpi = false;
@@ -354,6 +360,7 @@ impl Mode {
                 (height as u32).checked_mul(scale)?,
             ),
             hi_dpi,
+            refresh_hz: None,
         })
     }
 
@@ -687,8 +694,7 @@ impl VirtualDisplay {
                 match display {
                     Ok((display, limit, mode)) => {
                         let id = display.registration.0;
-                        if kind.can_retry_identity()
-                            && read_mode(id, requested.hi_dpi) == Some(requested)
+                        if kind.can_retry_identity() && read_mode(id, requested) == Some(requested)
                         {
                             if kind == Kind::AppView {
                                 if preferred != display.product_identity {
@@ -840,7 +846,7 @@ impl VirtualDisplay {
             Creation::Replacement(identity),
         )
         .and_then(|display| {
-            if read_mode(display.id(), requested.hi_dpi) == Some(requested) {
+            if read_mode(display.id(), requested) == Some(requested) {
                 Ok(display)
             } else {
                 Err(CaptureError::Platform(format!(
@@ -852,7 +858,7 @@ impl VirtualDisplay {
     }
 
     fn resize_in_place(&mut self, requested: Mode) -> Result<bool> {
-        if read_mode(self.id, requested.hi_dpi) != Some(requested) {
+        if read_mode(self.id, requested) != Some(requested) {
             let (reply, applied) = mpsc::sync_channel(1);
             self.commands
                 .send(Command::Resize(requested, reply))
@@ -1112,9 +1118,14 @@ fn log_identity_retry(kind: Kind, requested: Mode, identity: ProductIdentity) {
     tracing::info!(%requested, product_id, "retrying macOS virtual display mode with the other product identity");
 }
 
-fn read_mode(id: u32, hi_dpi: bool) -> Option<Mode> {
-    Mode::from_bounds(CGDisplayBounds(id), hi_dpi)
-        .filter(|_| active_display_ids().is_ok_and(|ids| ids.contains(&id)))
+fn read_mode(id: u32, requested: Mode) -> Option<Mode> {
+    let mut actual = Mode::from_bounds(CGDisplayBounds(id), requested.hi_dpi)
+        .filter(|_| active_display_ids().is_ok_and(|ids| ids.contains(&id)))?;
+    if requested.refresh_hz.is_some() {
+        let hz = macos_display_refresh_hz(id);
+        actual.refresh_hz = Some(if hz > 0.0 { hz.round() as u32 } else { 60 });
+    }
+    Some(actual)
 }
 
 fn wait_for_mode(id: u32, requested: Mode, try_other_identity_early: bool) -> Result<Mode> {
@@ -1122,7 +1133,7 @@ fn wait_for_mode(id: u32, requested: Mode, try_other_identity_early: bool) -> Re
     let deadline = Instant::now() + READY_TIMEOUT;
     let mut substituted = None;
     loop {
-        let actual = read_mode(id, requested.hi_dpi);
+        let actual = read_mode(id, requested);
         if actual == Some(requested) {
             return Ok(requested);
         }
@@ -1202,6 +1213,11 @@ pub fn macos_physical_display_by_id(id: u32) -> Result<DisplayInfo> {
     display_info(id)
 }
 
+/// Refresh rate of the current Quartz mode, or zero if it is unavailable.
+pub fn macos_display_refresh_hz(id: u32) -> f64 {
+    CGDisplayCopyDisplayMode(id).map_or(0.0, |mode| CGDisplayMode::refresh_rate(Some(&mode)))
+}
+
 /// Extended monitor whose mode and position can be updated independently of the primary.
 pub struct ExtendedDisplay {
     display: VirtualDisplay,
@@ -1215,9 +1231,12 @@ impl ExtendedDisplay {
         limit: (u32, u32),
         hi_dpi: bool,
         side: crate::DisplaySide,
+        refresh_hz: u32,
     ) -> Result<Self> {
+        let mut mode = Mode::requested(size, limit, hi_dpi)?;
+        mode.refresh_hz = Some(refresh_hz);
         let before = DisplayArrangement::capture()?;
-        let display = VirtualDisplay::create(scope, Kind::Extended, size, limit, hi_dpi)?;
+        let display = VirtualDisplay::spawn(scope, Kind::Extended, mode, limit, Creation::Initial)?;
         if let Err(error) = before.position_extension(display.id(), side) {
             drop(display);
             if let Err(restore) = before.restore_app_view_layout() {
@@ -1235,12 +1254,15 @@ impl ExtendedDisplay {
         limit: (u32, u32),
         hi_dpi: bool,
         side: crate::DisplaySide,
+        refresh_hz: u32,
     ) -> Result<DisplayInfo> {
         let before = DisplayArrangement::capture()?;
         let old_mode = self.display.requested;
-        let requested = Mode::requested(size, limit, hi_dpi)?;
+        let mut requested = Mode::requested(size, limit, hi_dpi)?;
+        requested.refresh_hz = Some(refresh_hz);
         if requested.hi_dpi != old_mode.hi_dpi || !requested.fits(self.display.limit) {
-            let replacement = Self::create(self.display.scope, size, limit, hi_dpi, side)?;
+            let replacement =
+                Self::create(self.display.scope, size, limit, hi_dpi, side, refresh_hz)?;
             let previous = std::mem::replace(self, replacement);
             drop(previous);
             DisplayArrangement::capture()?.position_extension(self.display.id(), side)?;
@@ -1265,6 +1287,16 @@ impl ExtendedDisplay {
     /// Capture geometry in the extended desktop.
     pub fn info(&self) -> Result<DisplayInfo> {
         self.display.info()
+    }
+
+    /// Refresh rate Quartz applied to the extended display, defaulting to 60 when unknown.
+    pub fn refresh_hz(&self) -> u32 {
+        let hz = macos_display_refresh_hz(self.display.id());
+        if hz.is_finite() && hz > 0.0 {
+            hz.round().clamp(1.0, 144.0) as u32
+        } else {
+            60
+        }
     }
 }
 
