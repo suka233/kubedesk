@@ -58,6 +58,9 @@ mod service_tests;
 #[path = "windows_elevation.rs"]
 mod windows_elevation;
 
+#[path = "cast.rs"]
+pub(crate) mod cast;
+
 type Reply<T> = oneshot::Sender<Result<T, BridgeError>>;
 type ViewerCommand = (SessionCommand, Reply<()>, u64);
 type SessionSender = mpsc::Sender<ViewerCommand>;
@@ -608,6 +611,7 @@ pub(crate) fn permission_names(grants: &[kd_sdk::Permission]) -> Vec<String> {
 #[derive(Default)]
 struct Root {
     desk: Option<KubeDesk>,
+    casting: cast::Casting,
     account: Option<(String, kd_sdk::account::AccountClient)>,
     account_events: Option<tokio::sync::watch::Receiver<Option<kd_sdk::account::AccountUser>>>,
     account_pending: Rc<std::cell::Cell<usize>>,
@@ -987,6 +991,7 @@ impl Root {
             || !self.sessions.borrow().is_empty()
             || !self.attempts.borrow().is_empty()
             || self.account_pending.get() != 0
+            || self.casting.active_sends()
         {
             return Err(BridgeError::new(
                 "busy",
@@ -1845,6 +1850,10 @@ impl Root {
         request: assistance::AssistanceRequest,
         reply: Reply<String>,
     ) {
+        if let Some(cast) = request.cast {
+            self.cast_call(cast, reply).await;
+            return;
+        }
         if request.kind == "voice" {
             self.voice(request, reply);
             return;
@@ -2306,6 +2315,7 @@ impl Root {
                     self.check_elevation().await;
                 },
                 _ = service_tick.tick(), if self.desk.is_some() => {
+                    self.casting.refresh_trust(self.account.as_ref().map(|(_, account)| account.clone()));
                     if network_check.is_empty() && self.desk.as_ref().is_some_and(|desk| desk.core_node().server_address().is_some()) {
                         network_check.spawn_blocking(read_interfaces.clone());
                     }
@@ -2360,6 +2370,21 @@ impl Root {
                 },
                 command = commands.recv() => match command { Some(command) => self.command(command).await, None => break },
                 event = async { match &mut self.host { Some(host) => host.next_event().await, None => std::future::pending().await } } => self.host_event(event),
+                update = self.casting.next() => match update {
+                    cast::Update::State => self.casting.publish_state(),
+                    cast::Update::Host(event) => match *event {
+                        HostEvent::ConnectionRequest(_) | HostEvent::ConnectionRequestClosed { .. } => self.host_event(Ok(*event)),
+                        HostEvent::Online => {
+                            if let Some(desk) = &self.desk { let _ = desk.core_node().refresh_cast_discovery(); }
+                            self.casting.publish_state();
+                        }
+                        _ => {}
+                    },
+                    cast::Update::Incoming(incoming) => {
+                        let sessions = self.sessions.clone();
+                        tokio::task::spawn_local(async move { let _ = cast::register(*incoming, sessions).await; });
+                    }
+                },
                 event = async { match &mut self.host_collaboration { Some(observer) => observer.next().await, None => std::future::pending().await } }, if has_host => {
                     if let Some((kind, value)) = event { crate::collaboration::host_event(kind, value); }
                     else { self.host_collaboration = None; }
@@ -2674,6 +2699,7 @@ impl Root {
         let account_server_changed = self.app_server != server || self.app_pin != pin;
         self.cancel_startup().await;
         self.controller.shutdown().await;
+        self.casting.reset().await;
         if let Some(mut host) = self.host.take() {
             host.stop().await?;
         }
@@ -2757,6 +2783,8 @@ impl Root {
         // Retain the local node when registration fails so direct viewing and
         // a later settings retry remain available.
         self.desk = Some(desk.clone());
+        self.casting.bind(&desk);
+        self.casting.publish_state();
         self.info = Some(info.clone());
         tracing::info!(
             stage = "client_local",
@@ -2927,6 +2955,9 @@ impl Root {
     }
 
     async fn start_app_host(&mut self) -> Result<ClientInfo, BridgeError> {
+        if self.casting.listener.is_some() {
+            self.casting.reset().await;
+        }
         self.controller.shutdown().await;
         #[cfg(any(windows, test))]
         {
@@ -3388,6 +3419,17 @@ impl Root {
                 }
             }
             Command::Approve(id, allow, permissions, reply) => {
+                if let Some(listener) = &self.casting.listener
+                    && listener.approval_permissions(id).is_some()
+                {
+                    let granted = permissions.contains(&"view".to_owned());
+                    let _ = reply.send(if listener.approve(id, allow && granted) {
+                        Ok(())
+                    } else {
+                        Err(cast::error(kd_core::cast::Status::CodeExpired))
+                    });
+                    return;
+                }
                 if let Some(service) = &mut self.service {
                     let _ = reply.send(service.approve(id, allow, permissions).await);
                     return;
@@ -3593,6 +3635,7 @@ impl Root {
                 let _ = reply.send(result);
             }
             Command::Stop(reply) => {
+                self.casting.reset().await;
                 self.abandon_switches();
                 let mut viewer_closes = self.close_viewers();
                 self.cancel_startup().await;
@@ -3642,6 +3685,7 @@ impl Root {
     }
 
     async fn close_update_sessions(&mut self) -> Result<(), BridgeError> {
+        self.casting.reset().await;
         self.abandon_switches();
         let mut viewer_closes = self.close_viewers();
         if let Some(host) = &self.host {
@@ -3667,7 +3711,11 @@ impl Root {
                 }
             }
             Ok(HostEvent::ConnectionRequest(request)) => emit(NativeEvent {
-                kind: "incoming".into(),
+                kind: if request.cast.is_some() { "cast_offer" } else { "incoming" }.into(),
+                text: request.cast.as_ref().map_or_else(String::new, |offer| serde_json::json!({
+                    "source_name": offer.request.source_name, "with_audio": offer.request.with_audio,
+                    "allow_control": offer.request.allow_control, "replaces_current": offer.replaces_current,
+                }).to_string()),
                 incoming: Some(IncomingInfo {
                     request_id: request.request_id,
                     controller_id: request.peer.id,
@@ -5437,7 +5485,6 @@ async fn execute(
     buttons: &mut BTreeSet<u32>,
     view_only: &mut bool,
 ) -> Result<(), BridgeError> {
-    use kd_sdk::InputEvent;
     if command.kind == "release" {
         return release(session, keys, buttons).await;
     }
@@ -5469,6 +5516,74 @@ async fn execute(
         session.switch_remote_input_source().await?;
         return Ok(());
     }
+    if let Some(input) = controller_input(&command, *display, keys, buttons)? {
+        if !*view_only {
+            session.send_input(input).await?;
+        }
+        return Ok(());
+    }
+    match command.kind.as_str() {
+        "chat" => {
+            session.send_chat(command.text).await?;
+        }
+        "display" => {
+            let id = command
+                .text
+                .parse()
+                .map_err(|_| BridgeError::new("invalid_argument", "Invalid display ID"))?;
+            release(session, keys, buttons).await?;
+            session.select_display(id).await?;
+            *display = session
+                .subscribed_displays()
+                .first()
+                .copied()
+                .unwrap_or_default();
+        }
+        "quality" => {
+            let (preset, fps, bitrate) = match command.text.as_str() {
+                "auto" => (kd_sdk::QualityPreset::Unspecified, 0, 0),
+                "speed" => (kd_sdk::QualityPreset::Low, 0, 0),
+                "balanced" => (kd_sdk::QualityPreset::Balanced, 0, 0),
+                "quality" => (kd_sdk::QualityPreset::High, 0, 0),
+                "custom"
+                    if (1.0..=240.0).contains(&command.x)
+                        && (1.0..=100000.0).contains(&command.y) =>
+                {
+                    (
+                        kd_sdk::QualityPreset::Unspecified,
+                        command.x as u32,
+                        command.y as u64 * 1000,
+                    )
+                }
+                _ => {
+                    return Err(BridgeError::new(
+                        "invalid_argument",
+                        "Invalid quality preset",
+                    ));
+                }
+            };
+            session
+                .request_quality(kd_sdk::QualityRequest {
+                    preset: preset as i32,
+                    target_fps: fps,
+                    max_bitrate_bps: bitrate,
+                    automatic: command.text == "auto",
+                    game_mode: false,
+                })
+                .await?;
+        }
+        _ => return Err(BridgeError::unsupported(&command.kind)),
+    }
+    Ok(())
+}
+
+fn controller_input(
+    command: &SessionCommand,
+    display: u64,
+    keys: &mut BTreeSet<String>,
+    buttons: &mut BTreeSet<u32>,
+) -> Result<Option<kd_sdk::InputEvent>, BridgeError> {
+    use kd_sdk::InputEvent;
     let input = match command.kind.as_str() {
         "move" => {
             if !command.x.is_finite() || !command.y.is_finite() {
@@ -5478,7 +5593,7 @@ async fn execute(
                 ));
             }
             Some(InputEvent::MouseMove {
-                display_id: command.text.parse().unwrap_or(*display),
+                display_id: command.text.parse().unwrap_or(display),
                 x: command.x.round() as i32,
                 y: command.y.round() as i32,
             })
@@ -5548,67 +5663,10 @@ async fn execute(
                 down: command.down,
             })
         }
-        "text" => Some(InputEvent::Text(command.text)),
-        "chat" => {
-            session.send_chat(command.text).await?;
-            None
-        }
-        "display" => {
-            let id = command
-                .text
-                .parse()
-                .map_err(|_| BridgeError::new("invalid_argument", "Invalid display ID"))?;
-            release(session, keys, buttons).await?;
-            session.select_display(id).await?;
-            *display = session
-                .subscribed_displays()
-                .first()
-                .copied()
-                .unwrap_or_default();
-            None
-        }
-        "quality" => {
-            let (preset, fps, bitrate) = match command.text.as_str() {
-                "auto" => (kd_sdk::QualityPreset::Unspecified, 0, 0),
-                "speed" => (kd_sdk::QualityPreset::Low, 0, 0),
-                "balanced" => (kd_sdk::QualityPreset::Balanced, 0, 0),
-                "quality" => (kd_sdk::QualityPreset::High, 0, 0),
-                "custom"
-                    if (1.0..=240.0).contains(&command.x)
-                        && (1.0..=100000.0).contains(&command.y) =>
-                {
-                    (
-                        kd_sdk::QualityPreset::Unspecified,
-                        command.x as u32,
-                        command.y as u64 * 1000,
-                    )
-                }
-                _ => {
-                    return Err(BridgeError::new(
-                        "invalid_argument",
-                        "Invalid quality preset",
-                    ));
-                }
-            };
-            session
-                .request_quality(kd_sdk::QualityRequest {
-                    preset: preset as i32,
-                    target_fps: fps,
-                    max_bitrate_bps: bitrate,
-                    automatic: command.text == "auto",
-                    game_mode: false,
-                })
-                .await?;
-            None
-        }
-        _ => return Err(BridgeError::unsupported(&command.kind)),
+        "text" => Some(InputEvent::Text(command.text.clone())),
+        _ => None,
     };
-    if let Some(input) = input
-        && !*view_only
-    {
-        session.send_input(input).await?;
-    }
-    Ok(())
+    Ok(input)
 }
 
 fn emit_input_source(id: &str, source: Option<&kd_sdk::InputSource>) {

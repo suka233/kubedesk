@@ -14,6 +14,9 @@ pub enum Error {
     DesktopUnavailable(kd_proto::v1::DesktopUnavailable),
     #[error("unsupported capability: {0}")]
     Unsupported(&'static str),
+    /// A cast negotiation or authorization finished without opening media.
+    #[error("cast failed: {0:?}")]
+    Cast(kd_proto::v1::CastStatus),
     #[error("operation is not permitted")]
     PermissionDenied,
     /// The affected operation is reserved to the current collaborative operator.

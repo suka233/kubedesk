@@ -133,6 +133,25 @@ class _ScanPageState extends State<ScanPage>
       _notice = null;
     });
     try {
+      final uri = Uri.tryParse(text);
+      if (widget.intent != ScanIntent.login && uri?.scheme == 'kubedesk' && uri?.host == 'cast') {
+        final cast = KubeDeskClient.instance.cast;
+        final displays = await cast.sources();
+        final source = displays
+            .where((source) => source.kind == CastSourceKind.display)
+            .firstOrNull;
+        if (!mounted) return;
+        if (source == null) throw const KdError(KdErrorCode.castUnsupported);
+        await _backend.stop();
+        try {
+          await cast.startCastFromQr(text, CastOptions(source: source)).result;
+        } on Object {
+          if (mounted) unawaited(_backend.start());
+          rethrow;
+        }
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
       final action = await KubeDeskClient.instance.resolveQr(text);
       if (!mounted) return;
       unawaited(HapticFeedback.mediumImpact());

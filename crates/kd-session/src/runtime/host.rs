@@ -1035,6 +1035,7 @@ pub struct HostSession {
     collaboration: Option<Membership>,
     collaboration_desktop: Option<u64>,
     delegate: Box<dyn HostDelegate>,
+    cast_video: Option<super::CastVideo>,
     displays: DisplayMap,
     commands: mpsc::Receiver<HostCommand>,
     stats: watch::Sender<CongestionSample>,
@@ -1114,7 +1115,8 @@ impl HostSession {
             return Err(Error::Protocol("not a host session"));
         }
         let video_codec = ready.negotiated.codec;
-        if let Some(codec) = video_codec
+        if ready.cast.is_none()
+            && let Some(codec) = video_codec
             && !resources.encoders.available().contains(&codec_kind(codec)?)
         {
             return Err(Error::Protocol("negotiated encoder unavailable"));
@@ -1154,6 +1156,7 @@ impl HostSession {
                 collaboration: None,
                 collaboration_desktop: Some(0),
                 delegate,
+                cast_video: None,
                 displays,
                 commands: incoming,
                 stats,
@@ -1204,6 +1207,12 @@ impl HostSession {
             ready.peer_participant_platform,
             kind,
         ));
+        self
+    }
+
+    /// Uses the cast producer for the only display in this session's inventory.
+    pub fn with_cast_video(mut self, video: super::CastVideo) -> Self {
+        self.cast_video = Some(video);
         self
     }
 
@@ -1331,6 +1340,10 @@ impl HostSession {
             && let Some(commands) = self.workspace_commands.upgrade()
         {
             features.workspace_host(commands);
+        }
+        #[cfg(feature = "audio")]
+        if let Some(video) = &self.cast_video {
+            features.set_cast_audio(video.audio());
         }
         features.annotation_displays(&self.displays);
         self.features = Some(features);
@@ -2120,6 +2133,7 @@ impl HostSession {
         let (input_tx, mut input_rx) = mpsc::channel(16);
         let mut next_input = 0u64;
         let mut active_input = None;
+        let mut cast_selected = false;
         let mut queued_input = None;
         let mut input_epoch = 0;
         let (presence_tx, mut presence_rx) = mpsc::channel::<collaboration::HostCall>(16);
@@ -2498,6 +2512,21 @@ impl HostSession {
                         None => {},
                         Some(Payload::Close(_)) => return Ok(()),
                         Some(Payload::Pong(_)) => {},
+                        Some(Payload::SelectDisplay(select)) if self.cast_video.is_some() => {
+                            if self.displays.get(select.display_id).is_none() || !grants.contains(&Permission::View) {
+                                return Err(Error::PermissionDenied);
+                            }
+                            if !cast_selected {
+                                cast_selected = true;
+                                let session = self.session.clone();
+                                let video = self.cast_video.as_ref().expect("cast video").clone();
+                                self.input_readers.spawn(async move {
+                                    if video.serve(&session).await.is_err() && session.end() == SessionEnd::Open {
+                                        let _ = session.close(CloseReason::InternalError).await;
+                                    }
+                                });
+                            }
+                        }
                         Some(Payload::SelectDisplay(select)) => {
                             if !grants.contains(&Permission::View) || agent_session { return Err(Error::PermissionDenied); }
                             if applying_match || (!multi_match && (matching || self.matched_display.is_some())) { continue; }
@@ -2649,6 +2678,11 @@ impl HostSession {
                         Some(Payload::AppViewCaret(_) | Payload::AppViewFiles(_)) if !app_view_input_details => {}
                         Some(Payload::SelectWindowsSession(request)) => self.select_windows_session(request, &grants).await?,
                         Some(Payload::KeyframeRequest(request)) => {
+                            if let Some(video) = &self.cast_video
+                                && self.displays.get(request.display_id).is_some()
+                            {
+                                video.request_keyframe();
+                            }
                             if let Some(active) = capture.iter_mut().chain(&mut concurrent).find(|capture| capture.id == request.display_id) {
                                 active.request_keyframe();
                             }

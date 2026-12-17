@@ -34,6 +34,10 @@ pub(crate) struct Settings {
     pub wake_devices: BTreeMap<String, Vec<[u8; 6]>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_zoom: BTreeMap<String, BTreeMap<String, i32>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cast_trusted_direct: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub cast_trusted_devices: BTreeMap<String, [u8; 32]>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

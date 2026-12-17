@@ -27,10 +27,12 @@ class IncomingRequestPage extends StatefulWidget {
     super.key,
     required this.request,
     required this.onClose,
+    this.cast,
     this.now = DateTime.now,
   });
 
   final IncomingRequest request;
+  final CastOffer? cast;
   final VoidCallback onClose;
 
   /// Clock used for the countdown; tests inject their own.
@@ -152,9 +154,17 @@ class _IncomingRequestPageState extends State<IncomingRequestPage> {
                           const SizedBox(width: KdTokens.s16),
                           Expanded(
                             child: Text(
-                              l.hostRequestHeadline(
-                                deviceDisplayName(l, name: r.controllerName, id: r.controllerId),
-                              ),
+                              widget.cast != null
+                                  ? (Localizations.localeOf(context).languageCode == 'zh'
+                                        ? '${widget.cast!.fromName} 请求投屏 · ${widget.cast!.sourceName}'
+                                        : '${widget.cast!.fromName} wants to cast ${widget.cast!.sourceName}')
+                                  : l.hostRequestHeadline(
+                                      deviceDisplayName(
+                                        l,
+                                        name: r.controllerName,
+                                        id: r.controllerId,
+                                      ),
+                                    ),
                               style: text.titleLarge!.copyWith(fontSize: 19),
                               maxLines: 3,
                               overflow: TextOverflow.ellipsis,

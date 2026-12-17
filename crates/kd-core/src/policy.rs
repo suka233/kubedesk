@@ -51,6 +51,10 @@ pub struct EffectivePolicy {
     pub idle_disconnect_minutes: u32,
     /// Original server value for display.
     pub server_idle_disconnect_minutes: u32,
+    /// Whether the local device may send casts.
+    pub cast_send: bool,
+    /// Whether the local device may receive casts.
+    pub cast_receive: bool,
 }
 impl HostPolicy {
     /// Resolves untrusted server policy without expanding local limits.
@@ -68,6 +72,8 @@ impl EffectivePolicy {
             recording_required: local.recording_required,
             idle_disconnect_minutes: local.idle_disconnect_minutes,
             server_idle_disconnect_minutes: 0,
+            cast_send: true,
+            cast_receive: true,
         }
     }
     pub(crate) fn server(json: &str, local: &HostPolicy) -> serde_json::Result<Self> {
@@ -77,7 +83,7 @@ impl EffectivePolicy {
             require_approval: bool,
             allow_unattended: bool,
             permissions: ServerPermissions,
-            #[serde(default = "default_fraud_warnings")]
+            #[serde(default = "default_true")]
             fraud_warnings: bool,
             #[serde(default)]
             recording: String,
@@ -86,6 +92,10 @@ impl EffectivePolicy {
         }
         #[derive(Deserialize)]
         struct ServerPermissions {
+            #[serde(default = "default_true")]
+            cast_send: bool,
+            #[serde(default = "default_true")]
+            cast_receive: bool,
             view: bool,
             input: bool,
             #[serde(default)]
@@ -151,11 +161,13 @@ impl EffectivePolicy {
                 server.idle_disconnect_minutes,
             ),
             server_idle_disconnect_minutes: server.idle_disconnect_minutes,
+            cast_send: server.permissions.cast_send,
+            cast_receive: server.permissions.cast_receive,
         })
     }
 }
 
-fn default_fraud_warnings() -> bool {
+fn default_true() -> bool {
     true
 }
 

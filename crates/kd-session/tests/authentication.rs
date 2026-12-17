@@ -344,3 +344,86 @@ async fn incompatible_hello_is_refused_before_permissions_are_published() {
     assert!(pair.host.ready().is_none());
     assert!(pair.viewer.ready().is_none());
 }
+
+struct CastUnavailable;
+#[async_trait::async_trait(?Send)]
+impl kd_session::runtime::CastReceiver for CastUnavailable {
+    fn authorize(
+        &self,
+        _: &kd_proto::v1::CastRequest,
+    ) -> kd_session::Result<kd_session::runtime::CastAuthorization> {
+        panic!("an ordinary viewer must not enter cast authorization")
+    }
+
+    async fn confirm(&self, _: &kd_proto::v1::CastRequest) -> bool {
+        panic!("an ordinary viewer cannot offer a cast")
+    }
+
+    async fn accept(&self, _: bool) -> kd_session::Result<kd_proto::v1::CastScreen> {
+        panic!("an ordinary viewer cannot claim the cast slot")
+    }
+}
+
+#[tokio::test]
+async fn cast_sender_requires_the_receivers_capability_before_sending_new_messages() {
+    use kd_proto::v1::{
+        CastRequest, CastSourceKind, CastStatus, CloseReason, session_message::Payload,
+    };
+
+    let mut pair = pair(MemoryOptions::default()).await;
+    let legacy = async {
+        let hello = pair.host.recv_control().await.unwrap();
+        assert!(matches!(hello.payload, Some(Payload::Hello(hello)) if hello.cast));
+        pair.host
+            .control_sender()
+            .send_wait(kd_proto::v1::SessionMessage {
+                payload: Some(Payload::Hello(host_hello(&RegistryEncoderFactory))),
+            })
+            .await
+            .unwrap();
+        let result = pair.host.recv_control().await;
+        assert!(
+            matches!(result, Ok(message) if matches!(message.payload, Some(Payload::Close(close)) if close.reason() == CloseReason::AuthFailed))
+        );
+    };
+    let request = CastRequest {
+        source_kind: CastSourceKind::Display as i32,
+        display_id: Some("display-one".into()),
+        source_name: "Example display".into(),
+        ..Default::default()
+    };
+    let (_, result) = tokio::join!(
+        legacy,
+        pair.viewer.authenticate_cast_sender(
+            host_hello(&RegistryEncoderFactory),
+            request,
+            None,
+            || panic!("legacy host cannot prompt for casts"),
+        )
+    );
+    assert!(matches!(result, Err(Error::Cast(CastStatus::Unsupported))));
+    assert!(pair.viewer.ready().is_none());
+}
+
+#[tokio::test]
+async fn legacy_viewer_authenticates_normally_when_the_host_supports_cast() {
+    let mut pair = pair(MemoryOptions::default()).await;
+    let host_ui = HostUi::default();
+    let view_ui = ViewerUi::default();
+    let (host, viewer) = tokio::join!(
+        pair.host.authenticate_host_with_cast(
+            host_hello(&RegistryEncoderFactory),
+            policy(false),
+            &host_ui,
+            Some(&CastUnavailable),
+        ),
+        pair.viewer.authenticate_viewer(
+            viewer_hello(&[Permission::View]),
+            &view_ui,
+            &mut pair.viewer_cache
+        )
+    );
+    assert!(host.unwrap().cast.is_none());
+    assert!(viewer.unwrap().cast.is_none());
+    close_pair(&mut pair).await;
+}

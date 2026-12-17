@@ -107,6 +107,8 @@ pub struct SessionReady {
     pub recording_required: bool,
     pub negotiated: NegotiatedCapabilities,
     pub(super) video_codecs: Vec<kd_proto::v1::Codec>,
+    /// Selected source and approved receiving screen for a cast.
+    pub cast: Option<super::CastSession>,
 }
 
 impl SessionReady {
@@ -285,6 +287,7 @@ struct Lifetime {
     activity: Mutex<super::health::ActivityThrottle>,
     active_at: Mutex<tokio::time::Instant>,
     role: Role,
+    media_host: AtomicBool,
 }
 
 impl Lifetime {
@@ -292,7 +295,7 @@ impl Lifetime {
         *self.received.lock().expect("receive clock poisoned") = tokio::time::Instant::now();
     }
     fn activity(&self, message: &SessionMessage, outgoing: bool) {
-        if self.role != Role::Device {
+        if !self.media_host.load(Ordering::Relaxed) {
             return;
         }
         if super::health::idle_activity(message, &self.grants.borrow(), outgoing) {
@@ -314,7 +317,7 @@ impl Lifetime {
         }
     }
     fn mark_active(&self) {
-        if self.role == Role::Device {
+        if self.media_host.load(Ordering::Relaxed) {
             *self.active_at.lock().expect("activity clock poisoned") = tokio::time::Instant::now();
         }
     }
@@ -1426,6 +1429,7 @@ impl SecureSession {
             activity: Mutex::new(super::health::ActivityThrottle::default()),
             active_at: Mutex::new(tokio::time::Instant::now()),
             role,
+            media_host: AtomicBool::new(role == Role::Device),
         });
         let tasks = Arc::new(Tasks::new());
         let (control, control_receive) = make_channel(
@@ -2034,7 +2038,21 @@ impl SecureSession {
     pub(super) fn voice_epoch(&self) -> u64 {
         self.lifetime.voice_epoch.load(Ordering::Acquire)
     }
+    /// Returns the original Noise and path-election role.
+    pub fn transport_role(&self) -> Role {
+        self.lifetime.role
+    }
+
     pub(crate) fn publish_ready(&mut self, ready: SessionReady) {
+        if ready.cast.is_some() {
+            self.info.role = match self.info.role {
+                Role::Controller => Role::Device,
+                Role::Device => Role::Controller,
+            };
+            self.lifetime
+                .media_host
+                .store(self.info.role == Role::Device, Ordering::Relaxed);
+        }
         if ready.negotiated.features.contains(&Feature::ControlSwitch) {
             let (incoming, receive) = mpsc::channel(8);
             self.switch = Some((

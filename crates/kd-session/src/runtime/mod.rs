@@ -3,6 +3,11 @@
 mod activity;
 pub use activity::{RuntimeActivity, RuntimeOperation, in_runtime_operation};
 mod auth;
+mod cast;
+pub use cast::{
+    CastAuthorization, CastCodes, CastReceiver, CastSession, CastVideo, CastVideoSource,
+    validate_cast_screen,
+};
 mod codec_worker;
 mod collaboration;
 #[cfg(feature = "agent")]

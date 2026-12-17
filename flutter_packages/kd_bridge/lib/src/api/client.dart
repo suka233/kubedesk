@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'assistance.dart';
+import 'cast.dart';
 import 'errors.dart';
 import 'models.dart';
 import 'qr.dart';
@@ -39,6 +40,8 @@ class ClientAttempt<T> {
 
 abstract class KubeDeskClient {
   static late KubeDeskClient instance;
+
+  CastApi get cast;
 
   Future<void> start({required String dataDir});
 

@@ -15,6 +15,7 @@ doctest = false
 zeroize.workspace = true
 kd-agent = { path = "../kd-agent" }
 kd-sdk = { workspace = true, features = ["unstable-internal"] }
+kd-core.workspace = true
 flutter_rust_bridge.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
 futures.workspace = true

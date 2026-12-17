@@ -137,12 +137,12 @@ fn resources_for_layout(
 }
 
 #[cfg(not(target_os = "android"))]
-fn native_encoders() -> Box<dyn kd_session::runtime::EncoderFactory> {
+pub(crate) fn native_encoders() -> Box<dyn kd_session::runtime::EncoderFactory> {
     Box::new(RegistryEncoderFactory)
 }
 
 #[cfg(target_os = "android")]
-fn native_encoders() -> Box<dyn kd_session::runtime::EncoderFactory> {
+pub(crate) fn native_encoders() -> Box<dyn kd_session::runtime::EncoderFactory> {
     // The system encoder may be software in an emulator. Advertise this explicit
     // Android backend without claiming hardware acceleration or bundling a codec.
     struct AndroidEncoderFactory(Vec<kd_codec::CodecKind>);

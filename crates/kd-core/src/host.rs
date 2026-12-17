@@ -2,7 +2,7 @@
 mod activity;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     net::IpAddr,
     rc::Rc,
@@ -409,8 +409,6 @@ pub struct HostHandle {
     switch_tickets: Arc<Tickets>,
     switch_requires_console: bool,
     limits: Vec<Permission>,
-    #[cfg(feature = "assist")]
-    advertisement: Arc<Mutex<Option<crate::Advertisement>>>,
 }
 
 /// Server registration state for a host or controller.
@@ -704,15 +702,14 @@ impl HostHandle {
     /// Advertises only identity hints on the LAN, or withdraws the advertisement.
     #[cfg(feature = "assist")]
     pub fn set_lan_discovery(&self, enabled: bool) -> Result<()> {
-        update_advertisement(&self.node, &self.advertisement, enabled)
+        self.node.update_lan_advertisement(Some(enabled))
     }
 
     /// Sets the LAN advertisement without waiting for socket setup on the session thread.
     #[cfg(feature = "assist")]
     pub async fn set_lan_discovery_async(&self, enabled: bool) -> Result<()> {
         let node = self.node.clone();
-        let advertisement = self.advertisement.clone();
-        tokio::task::spawn_blocking(move || update_advertisement(&node, &advertisement, enabled))
+        tokio::task::spawn_blocking(move || node.update_lan_advertisement(Some(enabled)))
             .await
             .map_err(std::io::Error::other)?
     }
@@ -935,9 +932,11 @@ impl HostHandle {
         self.switch_responder.set_available(false);
         self.switch_tickets.clear();
         #[cfg(feature = "assist")]
-        self.advertisement
+        self.node
+            .lan
             .lock()
             .expect("discovery poisoned")
+            .advertisement
             .take();
         self.stopped.send_replace(true);
         let task = self.task.lock().expect("host task poisoned").take();
@@ -950,6 +949,13 @@ impl HostHandle {
 }
 impl Drop for HostHandle {
     fn drop(&mut self) {
+        #[cfg(feature = "assist")]
+        self.node
+            .lan
+            .lock()
+            .expect("discovery poisoned")
+            .advertisement
+            .take();
         self.switch_responder.set_available(false);
         self.switch_tickets.clear();
         self.stopped.send_replace(true);
@@ -1167,6 +1173,7 @@ impl Node {
         }
         let active = ActiveSessions::default();
         let approvals = Arc::new(Mutex::new(HashMap::new()));
+        *self.cast_policy.lock().expect("cast policy poisoned") = initial_policy.clone();
         let effective = watch::channel(initial_policy).0;
         let features = Arc::new(Mutex::new(HashMap::new()));
         let limits = config.policy.permissions.clone();
@@ -1298,8 +1305,6 @@ impl Node {
             switch_responder,
             switch_tickets,
             switch_requires_console,
-            #[cfg(feature = "assist")]
-            advertisement: Arc::new(Mutex::new(None)),
         };
         Ok((handle, initial_password))
     }
@@ -1336,22 +1341,33 @@ impl Node {
 }
 
 #[cfg(feature = "assist")]
-fn update_advertisement(
-    node: &Node,
-    advertisement: &Mutex<Option<crate::Advertisement>>,
+#[derive(Default)]
+pub(crate) struct LanAdvertisement {
     enabled: bool,
-) -> Result<()> {
-    let mut advertisement = advertisement.lock().expect("discovery poisoned");
-    advertisement.take();
-    if enabled && node.proxy().is_none() {
-        *advertisement = Some(kd_assist::lan::advertise(
-            &node.session_id(),
-            &node.name(),
-            &node.fingerprint(),
-            node.local_addr()?.port(),
-        )?);
+    advertisement: Option<crate::Advertisement>,
+}
+
+#[cfg(feature = "assist")]
+impl Node {
+    pub(crate) fn update_lan_advertisement(&self, enabled: Option<bool>) -> Result<()> {
+        let mut lan = self.lan.lock().expect("discovery poisoned");
+        if let Some(enabled) = enabled {
+            lan.enabled = enabled;
+        }
+        let accepts_casts = self.cast.receiving();
+        lan.advertisement.take();
+        if (lan.enabled || accepts_casts) && self.proxy().is_none() {
+            lan.advertisement = Some(kd_assist::lan::advertise_with_status(
+                &self.session_id(),
+                &self.name(),
+                &self.fingerprint(),
+                self.local_addr()?.port(),
+                crate::cast::platform_name(crate::node::platform()),
+                accepts_casts,
+            )?);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 struct Callbacks {
@@ -1418,6 +1434,55 @@ impl Callbacks {
                 || recent_fixed_password,
         );
         (mode, first_contact && matches!(mode, Approval::Prompt))
+    }
+
+    async fn prompt(
+        &self,
+        peer: &PeerInfo,
+        first_contact: bool,
+        permissions: Vec<Permission>,
+        cast: Option<crate::cast::OfferInfo>,
+    ) -> Option<Vec<Permission>> {
+        let id = NEXT_APPROVAL_REQUEST.fetch_add(1, Ordering::Relaxed);
+        let (reply, receive) = oneshot::channel();
+        let (lifetime_signal, lifetime) = watch::channel(());
+        let timeout = self
+            .node
+            .policy
+            .lock()
+            .expect("auth policy poisoned")
+            .approval_timeout
+            .min(std::time::Duration::from_secs(45));
+        self.approvals.lock().expect("approvals poisoned").insert(
+            id,
+            PendingDecision {
+                reply,
+                permissions: permissions.clone(),
+                deadline: tokio::time::Instant::now() + timeout,
+            },
+        );
+        let _pending = PendingApproval {
+            id,
+            shared: self,
+            _lifetime: lifetime_signal,
+        };
+        let _ = self
+            .events
+            .send(HostEvent::ConnectionRequest(ApprovalRequest {
+                request_id: id,
+                peer: peer.clone(),
+                first_contact,
+                requested_permissions: permissions,
+                online_participants: self.collaboration.participants(0),
+                expires_at: SystemTime::now() + timeout,
+                cast,
+                lifetime,
+            }));
+        tokio::time::timeout(timeout, receive)
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .flatten()
     }
 
     fn reject(&self, reason: HostRejectionReason, source: Option<IpAddr>) {
@@ -1498,6 +1563,7 @@ impl WindowsConnection {
             requested_permissions: permissions,
             online_participants: self.shared.collaboration.participants(candidate.key),
             expires_at: SystemTime::now() + timeout,
+            cast: None,
             lifetime,
         };
         let allow = tokio::time::timeout(timeout, self.provider.confirm(candidate, request))
@@ -1781,51 +1847,9 @@ impl HostDelegate for Delegate {
                 }
             }
             Approval::Prompt => {
-                let id = NEXT_APPROVAL_REQUEST.fetch_add(1, Ordering::Relaxed);
-                let (reply, receive) = oneshot::channel();
-                let (lifetime_signal, lifetime) = watch::channel(());
-                let timeout = self
-                    .shared
-                    .node
-                    .policy
-                    .lock()
-                    .expect("auth policy poisoned")
-                    .approval_timeout
-                    .min(std::time::Duration::from_secs(45));
                 self.shared
-                    .approvals
-                    .lock()
-                    .expect("approvals poisoned")
-                    .insert(
-                        id,
-                        PendingDecision {
-                            reply,
-                            permissions: requested.clone(),
-                            deadline: tokio::time::Instant::now() + timeout,
-                        },
-                    );
-                let _pending = PendingApproval {
-                    id,
-                    shared: &self.shared,
-                    _lifetime: lifetime_signal,
-                };
-                let _ = self
-                    .shared
-                    .events
-                    .send(HostEvent::ConnectionRequest(ApprovalRequest {
-                        request_id: id,
-                        peer: self.peer.clone(),
-                        first_contact,
-                        requested_permissions: requested.clone(),
-                        online_participants: self.shared.collaboration.participants(0),
-                        expires_at: SystemTime::now() + timeout,
-                        lifetime,
-                    }));
-                tokio::time::timeout(timeout, receive)
+                    .prompt(&self.peer, first_contact, requested.clone(), None)
                     .await
-                    .ok()
-                    .and_then(|result| result.ok())
-                    .flatten()
             }
         };
         if !matches!(mode, Approval::Deny)
@@ -2164,6 +2188,7 @@ pub(crate) async fn retry_registration<T>(
 }
 
 fn apply_policy(node: &Node, delegate: &Callbacks, effective: crate::policy::EffectivePolicy) {
+    *node.cast_policy.lock().expect("cast policy poisoned") = effective.clone();
     if *delegate.effective.borrow() == effective {
         return;
     }
@@ -2268,7 +2293,7 @@ async fn serve(
                 Ok(Event::PolicyUpdate(policy)) => {
                     let effective = match crate::policy::EffectivePolicy::server(&policy.policy_json, &delegate.local) {
                         Ok(policy) => policy,
-                        Err(error) => { let _ = delegate.events.send(HostEvent::Error(format!("invalid server policy: {error}"))); crate::policy::EffectivePolicy { permissions: Vec::new(), require_approval: true, allow_password_auth: false, fraud_warnings: true, recording_required: true, idle_disconnect_minutes: 1, server_idle_disconnect_minutes: 1 } }
+                        Err(error) => { let _ = delegate.events.send(HostEvent::Error(format!("invalid server policy: {error}"))); crate::policy::EffectivePolicy { permissions: Vec::new(), require_approval: true, allow_password_auth: false, fraud_warnings: true, recording_required: true, idle_disconnect_minutes: 1, server_idle_disconnect_minutes: 1, cast_send: false, cast_receive: false } }
                     };
                     apply_policy(&node, &delegate, effective);
                 }
@@ -2402,6 +2427,117 @@ async fn report_session_start(
         && let Err(error) = control.report_session(report).await
     {
         tracing::debug!(%error, "session start report unavailable after reconnect");
+    }
+}
+
+struct IncomingCastDelegate<'a> {
+    callbacks: &'a Callbacks,
+    peer: &'a PeerInfo,
+    session_id: &'a str,
+    epoch: u64,
+    server_identity: bool,
+    scoped: bool,
+    slot: RefCell<Option<crate::cast::CastReservation>>,
+    replacement: RefCell<Option<String>>,
+}
+
+#[async_trait(?Send)]
+impl kd_session::runtime::CastReceiver for IncomingCastDelegate<'_> {
+    fn authorize(
+        &self,
+        request: &kd_proto::v1::CastRequest,
+    ) -> kd_session::Result<kd_session::runtime::CastAuthorization> {
+        use kd_proto::v1::CastStatus;
+        use kd_session::runtime::CastAuthorization;
+        let node = &self.callbacks.node;
+        if self.scoped || !node.cast_policy().cast_receive {
+            return Err(kd_session::Error::Cast(CastStatus::PolicyDenied));
+        }
+        if !node.cast_receiving() || self.epoch != node.cast_epoch() {
+            return Err(kd_session::Error::Cast(if request.with_code {
+                CastStatus::CodeExpired
+            } else {
+                CastStatus::Busy
+            }));
+        }
+        Ok(if node.cast_current_id().is_some() {
+            CastAuthorization::Confirm
+        } else if request.with_code {
+            CastAuthorization::Code(node.cast.codes.clone())
+        } else if node.cast_trusts(self.peer, self.server_identity) {
+            CastAuthorization::Trusted
+        } else {
+            CastAuthorization::Confirm
+        })
+    }
+
+    async fn confirm(&self, request: &kd_proto::v1::CastRequest) -> bool {
+        let node = &self.callbacks.node;
+        let previous = node.cast_current_id();
+        let mut changes = node.cast_changes();
+        let decision = self.callbacks.prompt(
+            self.peer,
+            self.peer.first_use,
+            vec![Permission::View],
+            Some(crate::cast::OfferInfo {
+                request: request.clone(),
+                replaces_current: previous.is_some(),
+            }),
+        );
+        tokio::select! {
+            result = decision => {
+                if result.is_none_or(|grants| !grants.contains(&Permission::View)) || self.epoch != node.cast_epoch() {
+                    return false;
+                }
+                self.replacement.replace(previous);
+                true
+            }
+            _ = async {
+                while self.epoch == node.cast_epoch() {
+                    if changes.changed().await.is_err() { break; }
+                }
+            } => false,
+        }
+    }
+
+    async fn accept(&self, can_replace: bool) -> kd_session::Result<crate::cast::Screen> {
+        let node = &self.callbacks.node;
+        if !node.cast_policy().cast_receive {
+            return Err(kd_session::Error::Cast(
+                kd_proto::v1::CastStatus::PolicyDenied,
+            ));
+        }
+        let mut reservation = {
+            let replacement = self.replacement.borrow();
+            let previous = if can_replace {
+                replacement.as_deref()
+            } else {
+                None
+            };
+            node.reserve_cast(self.session_id, self.epoch, previous)?
+        };
+        let mut predecessor = reservation.predecessor.take();
+        let stopped = reservation.stopped.clone();
+        let screen = reservation.screen;
+        self.slot.replace(Some(reservation));
+        if let Some(previous) = &mut predecessor {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), previous.changed())
+                .await
+                .map_err(|_| kd_session::Error::Cast(kd_proto::v1::CastStatus::Busy))?;
+        }
+        if *stopped.borrow() {
+            return Err(kd_session::Error::Cast(kd_proto::v1::CastStatus::Busy));
+        }
+        if can_replace {
+            node.remember_cast_peer(self.peer);
+        }
+        Ok(screen)
+    }
+}
+
+impl Drop for IncomingCastDelegate<'_> {
+    fn drop(&mut self) {
+        self.callbacks.node.finish_cast(self.session_id);
     }
 }
 
@@ -2675,10 +2811,20 @@ async fn run_host(
         kd_session::runtime::advertise_app_view_input_details(&mut hello);
         kd_session::runtime::advertise_app_view_window_visibility(&mut hello);
     }
-    if let Err(error) = candidate.session.authenticate_host(hello, node.policy.clone(), &delegate).await {
+    let cast = IncomingCastDelegate {
+        callbacks: &callbacks,
+        peer: &delegate.peer,
+        session_id: &session_id,
+        epoch: node.cast_epoch(),
+        server_identity: invitation.is_some(),
+        scoped: scope_permissions.is_some(),
+        slot: RefCell::new(None),
+        replacement: RefCell::new(None),
+    };
+    if let Err(error) = candidate.session.authenticate_host_with_cast(hello, node.policy.clone(), &delegate, Some(&cast)).await {
         use kd_session::Error::{Authentication, PeerKeyChanged, PermissionDenied};
         let reason = match error {
-            kd_session::Error::Closed | kd_session::Error::Disconnected => return Ok(()),
+            kd_session::Error::Closed | kd_session::Error::Disconnected | kd_session::Error::Cast(_) => return Ok(()),
             Authentication(AuthStatus::Denied) | kd_session::Error::DesktopUnavailable(_) | PermissionDenied => HostRejectionReason::PermissionDenied,
             Authentication(AuthStatus::TimedOut) => HostRejectionReason::ApprovalTimeout,
             Authentication(_) | PeerKeyChanged { .. } => HostRejectionReason::AuthenticationFailed,
@@ -2687,6 +2833,30 @@ async fn run_host(
         callbacks.reject(reason, source_ip);
         return Ok(());
     }
+    if let Some(meta) = candidate.session.ready().and_then(|ready| ready.cast.clone()) {
+        let mut cast_stopped = cast.slot.borrow().as_ref().ok_or(Error::Closed)?.stopped.clone();
+        let rendezvous_id = invitation.as_ref().map_or_else(String::new, |incoming| incoming.session_id.clone());
+        let session = tokio::select! {
+            result = node.start_cast_viewer(candidate, scope, rendezvous_id) => result?,
+            _ = cast_stopped.changed() => return Ok(()),
+            _ = stopped.changed() => return Ok(()),
+        };
+        let view = session.cast_viewer();
+        node.deliver_cast(crate::cast::Incoming { request: meta.request, screen: meta.screen, session })?;
+        let mut policy = callbacks.effective.subscribe();
+        let reason = tokio::select! {
+            _ = view.ended() => return Ok(()),
+            _ = cast_stopped.changed() => kd_proto::v1::CloseReason::Normal,
+            _ = stopped.changed() => kd_proto::v1::CloseReason::HostShutdown,
+            reason = terminated(directive.clone()) => reason,
+            _ = policy.wait_for(|policy| !policy.cast_receive) => kd_proto::v1::CloseReason::EndedByPolicy,
+        };
+        let _ = view.close(reason).await;
+        let _ = view.ended().await;
+        return Ok(());
+    }
+    drop(cast);
+
     delegate.controller_platform.set(candidate.session.ready().expect("authenticated").peer_platform);
     if let Err(error) = node.peer_store(scope).commit_on_worker(
         &candidate.session.info().peer.id,

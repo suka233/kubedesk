@@ -475,6 +475,22 @@ impl Node {
         config: ConnectConfig,
         attempt: ViewerAttempt<'_>,
     ) -> Result<RemoteSession> {
+        let expected = attempt.switch.as_ref().map(|target| target.host_key);
+        let (candidate, session_id) = self
+            .server_candidate(target_id, config.path, &config.connect_code, expected)
+            .await?;
+        let scope = self.server.as_deref().unwrap_or_default();
+        self.start_viewer(candidate, scope, config, session_id, attempt)
+            .await
+    }
+
+    pub(crate) async fn server_candidate(
+        &self,
+        target_id: &str,
+        path: ConnectionPath,
+        connect_code: &str,
+        expected: Option<PublicIdentity>,
+    ) -> Result<(Candidate, String)> {
         kd_proto::validate_device_id(target_id)
             .map_err(|error| Error::Configuration(error.to_string()))?;
         let target_id = target_id.to_ascii_lowercase();
@@ -483,7 +499,7 @@ impl Node {
         let candidates = self.candidates_from_interfaces(&interfaces)?;
         self.register_viewer(&control, &candidates).await?;
         let plan = control
-            .connect_request_with_code(&target_id, candidates, config.connect_code.clone())
+            .connect_request_with_code(&target_id, candidates, connect_code.to_owned())
             .await?;
         let peer_key = PublicIdentity::from_bytes(
             plan.device_public_key
@@ -491,11 +507,11 @@ impl Node {
                 .try_into()
                 .map_err(|_| Error::Connection("invalid device key".into()))?,
         )?;
-        if let Some(target) = &attempt.switch
-            && target.host_key != peer_key
+        if let Some(expected) = expected
+            && expected != peer_key
         {
             return Err(Error::PeerKeyChanged {
-                cached: target.host_key.fingerprint(),
+                cached: expected.fingerprint(),
                 presented: peer_key.fingerprint(),
             });
         }
@@ -515,14 +531,13 @@ impl Node {
                 candidates: &plan.device_candidates,
                 interfaces: &interfaces,
                 control: &control,
-                path: config.path,
+                path,
                 scope,
                 session_id: &plan.session_id,
             },
         )
         .await?;
-        self.start_viewer(candidate, scope, config, plan.session_id, attempt)
-            .await
+        Ok((candidate, plan.session_id))
     }
 
     /// Connects without discovery, using the supplied key or Noise plus scoped TOFU.
@@ -566,6 +581,21 @@ impl Node {
                 "direct connections cannot require a relay".into(),
             ));
         }
+        let scope = format!("direct:{address}");
+        let candidate = self
+            .direct_candidate(address, expected_key, "", &scope)
+            .await?;
+        self.start_viewer(candidate, &scope, config, String::new(), attempt)
+            .await
+    }
+
+    pub(crate) async fn direct_candidate(
+        &self,
+        address: SocketAddr,
+        expected_key: Option<[u8; 32]>,
+        peer_id: &str,
+        scope: &str,
+    ) -> Result<Candidate> {
         let expected = expected_key.map(PublicIdentity::from_bytes).transpose()?;
         let endpoint = self.direct_endpoint()?;
         let interfaces = self.read_interface_snapshot().await;
@@ -576,21 +606,19 @@ impl Node {
         };
         let tls_key = PublicIdentity::from_bytes(link.peer_public_key())?;
         direct_prelude(&link, OFFLINE_TOKEN).await?;
-        let scope = format!("direct:{address}");
         let mut candidate = race::handshake(
             self,
             Box::new(link),
             Role::Controller,
-            "",
+            peer_id,
             Some(tls_key),
-            &scope,
+            scope,
             Some(&interfaces),
         )
         .await?;
         candidate.mode = ConnectionPath::DirectOnly;
         race::select_single(&candidate.session, candidate.path).await?;
-        self.start_viewer(candidate, &scope, config, String::new(), attempt)
-            .await
+        Ok(candidate)
     }
 
     fn start_viewer(
@@ -613,12 +641,6 @@ impl Node {
         session_id: String,
         attempt: ViewerAttempt<'_>,
     ) -> Result<RemoteSession> {
-        let rendezvous_id = (!session_id.is_empty()).then(|| session_id.clone());
-        let session_id = if session_id.is_empty() {
-            race::local_session_id(&candidate.session)
-        } else {
-            session_id
-        };
         for permission in &config.permissions {
             if !crate::available_permissions().contains(permission) {
                 return Err(kd_session::Error::Unsupported("requested permission").into());
@@ -629,6 +651,7 @@ impl Node {
             // Keep the prepared destination across authentication retries.
             let recording = config
                 .recording
+                .as_ref()
                 .map(kd_session::runtime::RecordingFile::create)
                 .transpose()?;
             *attempt.recording.borrow_mut() = recording;
@@ -636,12 +659,11 @@ impl Node {
         let callbacks = ViewerCallbacks {
             password: attempt.password,
             accept_new_key: config.accept_new_key,
-            delegate: config.delegate,
+            delegate: config.delegate.clone(),
             fixed_only: attempt.fixed_only,
             prefer_one_time: attempt.prefer_one_time,
             password_choice: &attempt.password_choice,
         };
-        let peer: PeerInfo = candidate.session.info().into();
         #[allow(unused_mut)]
         let mut hello = if cfg!(windows) || cfg!(all(target_os = "macos", feature = "screen")) {
             let permissions = config.permissions.clone();
@@ -744,6 +766,67 @@ impl Node {
             candidate.session.shutdown().await;
             return Err(kd_session::Error::PermissionDenied.into());
         }
+        self.start_viewer_runtime(candidate, scope, config, session_id, attempt)
+            .await
+    }
+
+    pub(crate) async fn start_cast_viewer(
+        self: &Arc<Self>,
+        candidate: Candidate,
+        scope: &str,
+        session_id: String,
+    ) -> Result<RemoteSession> {
+        let grants = &candidate
+            .session
+            .ready()
+            .expect("accepted cast")
+            .permissions;
+        let config = ConnectConfig {
+            permissions: grants.clone(),
+            view_only: !grants.contains(&Permission::Input),
+            ..Default::default()
+        };
+        let session = self
+            .start_viewer_runtime(
+                candidate,
+                scope,
+                config,
+                session_id,
+                ViewerAttempt::default(),
+            )
+            .await?;
+        #[cfg(feature = "audio")]
+        if session.permissions().contains(&Permission::Audio) {
+            // Connecting the viewer must also succeed when the local output is unavailable.
+            let features = session.features();
+            tokio::task::spawn_local(async move {
+                if let Err(error) = features.set_audio_enabled(true).await {
+                    tracing::debug!(%error, "cast playback unavailable");
+                }
+            });
+        }
+        Ok(session)
+    }
+
+    async fn start_viewer_runtime(
+        self: &Arc<Self>,
+        mut candidate: Candidate,
+        scope: &str,
+        config: ConnectConfig,
+        session_id: String,
+        attempt: ViewerAttempt<'_>,
+    ) -> Result<RemoteSession> {
+        let rendezvous_id = (!session_id.is_empty()).then(|| session_id.clone());
+        let session_id = if session_id.is_empty() {
+            race::local_session_id(&candidate.session)
+        } else {
+            session_id
+        };
+        let peer: PeerInfo = candidate.session.info().into();
+        let cast = candidate
+            .session
+            .ready()
+            .is_some_and(|ready| ready.cast.is_some());
         if let Err(error) = self
             .peer_store(scope)
             .commit_on_worker(
@@ -806,7 +889,7 @@ impl Node {
             app_clipboard: config.app_clipboard,
             #[cfg(feature = "audio")]
             voice: config.voice,
-            native_clipboard: true,
+            native_clipboard: !cast,
             #[cfg(feature = "workspace")]
             workspace_zoom: Some(Arc::new(zoom_preferences)),
             ..Default::default()
@@ -905,7 +988,8 @@ impl Node {
             switch,
         };
         #[cfg(feature = "assist")]
-        if attempt.switch.is_none()
+        if !cast
+            && attempt.switch.is_none()
             && session.windows_sessions().is_none_or(|windows| {
                 windows.borrow().status.phase() == WindowsSessionPhase::Active
             })
@@ -946,6 +1030,9 @@ fn windows_selection_error(selection: WindowsSessionSelection) -> Error {
 }
 
 impl RemoteSession {
+    pub(crate) fn cast_viewer(&self) -> kd_session::runtime::ViewerHandle {
+        self.viewer.clone()
+    }
     /// Whether this connection wrote or updated a locally saved fixed password.
     pub fn password_saved(&self) -> bool {
         self.password_saved

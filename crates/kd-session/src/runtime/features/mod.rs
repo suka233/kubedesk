@@ -9,6 +9,8 @@ pub(in crate::runtime) mod app_files;
 pub use app_files::AppViewRemoteFiles;
 #[cfg(feature = "audio")]
 mod audio;
+#[cfg(feature = "audio")]
+pub(super) use audio::SharedCastAudio;
 #[cfg(feature = "screen")]
 mod camera;
 #[cfg(feature = "screen")]
@@ -233,6 +235,8 @@ impl Drop for Tasks {
 }
 
 struct Context {
+    #[cfg(feature = "audio")]
+    cast_audio: std::sync::OnceLock<Arc<SharedCastAudio>>,
     annotation: Option<annotation::Controller>,
     annotation_host: Option<annotation::HostSession>,
     annotation_draw: bool,
@@ -746,6 +750,11 @@ pub(crate) struct Features {
     context: Arc<Context>,
 }
 impl Features {
+    #[cfg(feature = "audio")]
+    pub(super) fn set_cast_audio(&self, audio: Arc<SharedCastAudio>) {
+        let _ = self.context.cast_audio.set(audio);
+    }
+
     #[cfg(feature = "files")]
     pub(super) fn app_files(&self) -> FeatureHandle {
         FeatureHandle {
@@ -835,6 +844,8 @@ impl Features {
                 )
             });
         let context = Arc::new(Context {
+            #[cfg(feature = "audio")]
+            cast_audio: std::sync::OnceLock::new(),
             annotation: ((annotation_draw || shared_ink) && controller)
                 .then(|| annotation::Controller::new(annotation_draw, shared_ink)),
             annotation_host,

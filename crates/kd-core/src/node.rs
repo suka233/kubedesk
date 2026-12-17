@@ -88,6 +88,11 @@ impl Drop for HostedSession {
 /// A persistent device identity with a shared UDP endpoint when direct traffic is enabled.
 /// Host tasks run on the LocalSet that calls `host`, preserving platform thread affinity.
 pub struct Node {
+    pub(crate) own: Weak<Self>,
+    pub(crate) cast: crate::cast::Receiver,
+    pub(crate) cast_policy: Mutex<crate::policy::EffectivePolicy>,
+    #[cfg(feature = "assist")]
+    pub(crate) lan: Mutex<crate::host::LanAdvertisement>,
     update_gate: Mutex<Option<Arc<crate::UpdateGate>>>,
     pub(crate) settings_lock: Mutex<crate::host_security::SettingsLock>,
     pub(crate) identity: Arc<DeviceIdentity>,
@@ -218,6 +223,13 @@ impl Node {
                 })
             });
             Self {
+                own: node.clone(),
+                cast: crate::cast::Receiver::default(),
+                cast_policy: Mutex::new(crate::policy::EffectivePolicy::local(
+                    &crate::HostPolicy::default(),
+                )),
+                #[cfg(feature = "assist")]
+                lan: Mutex::new(crate::host::LanAdvertisement::default()),
                 update_gate: Mutex::new(None),
                 settings_lock: Mutex::new(Default::default()),
                 identity: Arc::new(identity),
@@ -646,7 +658,8 @@ impl Node {
         candidates: Option<&[AddressCandidate]>,
     ) -> Result<String> {
         let started = Instant::now();
-        let id = id.or_else(|| self.registered_id());
+        let previous_id = self.registered_id();
+        let id = id.or_else(|| previous_id.clone());
         let name = self.name();
         let candidates = match candidates {
             Some(candidates) => candidates.to_vec(),
@@ -669,6 +682,17 @@ impl Node {
         self.save_registration(id.clone())
             .await
             .inspect_err(|error| self.connection_failures.report("registration", error))?;
+        if self.cast_receiving() && previous_id.as_deref() != Some(id.as_str()) {
+            self.cast.codes.notify();
+            #[cfg(feature = "assist")]
+            if let Some(node) = self.own.upgrade() {
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) = node.refresh_cast_discovery() {
+                        tracing::debug!(%error, "cast discovery refresh failed");
+                    }
+                });
+            }
+        }
         tracing::info!(
             stage = "server_registered",
             transport = ?control.transport_kind(),
