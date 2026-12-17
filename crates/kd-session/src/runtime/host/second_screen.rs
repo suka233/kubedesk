@@ -11,6 +11,11 @@ use crate::{Error, Result};
 /// Exclusive lease for the virtual monitor owned by a logical session.
 #[async_trait::async_trait(?Send)]
 pub trait SecondScreenLease {
+    /// Refresh rate of the applied display mode.
+    fn refresh_hz(&self) -> u32 {
+        60
+    }
+
     /// Applies the new mode and placement, returning the live capture and input geometry.
     async fn configure(
         &mut self,
@@ -76,7 +81,8 @@ impl HostSession {
             .second_screen_channel()
             .ok_or(Error::Protocol("missing second screen control"))?;
         let (display, inventory) = watch::channel(display);
-        let (state, observed) = watch::channel(screen_state(&inventory.borrow(), side));
+        let (state, observed) =
+            watch::channel(screen_state(&inventory.borrow(), side, lease.refresh_hz()));
         let (change_side, requests) = mpsc::channel(8);
         resources.capturer = Box::new(SecondScreenCapture {
             inventory,
@@ -120,6 +126,10 @@ pub(super) struct Configuration {
 }
 
 impl SecondScreenHost {
+    pub(super) fn refresh_hz(&self) -> u32 {
+        self.state.borrow().refresh_hz
+    }
+
     pub(super) async fn publish(&self) -> Result<()> {
         let state = *self.state.borrow();
         self.channel
@@ -173,7 +183,8 @@ impl SecondScreenHost {
             Ok(display) => {
                 self.screen = screen;
                 self.side = side;
-                self.state.send_replace(screen_state(&display, side));
+                self.state
+                    .send_replace(screen_state(&display, side, self.lease.refresh_hz()));
                 self.display.send_replace(display);
                 self.publish().await?;
                 if let Some(reply) = reply {
@@ -203,13 +214,18 @@ impl SecondScreenHost {
     }
 }
 
-fn screen_state(display: &DisplayInfo, side: SecondScreenSide) -> SecondScreenState {
+fn screen_state(
+    display: &DisplayInfo,
+    side: SecondScreenSide,
+    refresh_hz: u32,
+) -> SecondScreenState {
     SecondScreenState {
         status: SecondScreenStatus::Success as i32,
         side: side as i32,
         pixel_width: display.width,
         pixel_height: display.height,
         scale: display.scale_factor,
+        refresh_hz,
     }
 }
 

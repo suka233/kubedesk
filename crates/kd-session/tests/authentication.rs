@@ -355,7 +355,7 @@ impl kd_session::runtime::CastReceiver for CastUnavailable {
         panic!("an ordinary viewer must not enter cast authorization")
     }
 
-    async fn confirm(&self, _: &kd_proto::v1::CastRequest) -> bool {
+    async fn confirm(&self, _: &kd_proto::v1::CastRequest) -> Result<bool, Error> {
         panic!("an ordinary viewer cannot offer a cast")
     }
 
@@ -398,7 +398,7 @@ async fn cast_sender_requires_the_receivers_capability_before_sending_new_messag
             host_hello(&RegistryEncoderFactory),
             request,
             None,
-            || panic!("legacy host cannot prompt for casts"),
+            |_| panic!("legacy host cannot prompt for casts"),
         )
     );
     assert!(matches!(result, Err(Error::Cast(CastStatus::Unsupported))));

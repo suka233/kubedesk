@@ -33,11 +33,23 @@ pub fn game_mode_bitrate_kbps(width: u32, height: u32) -> u32 {
     }
 }
 
-pub(super) fn validate_quality(request: &QualityRequest, supported: bool) -> Result<(u32, u64)> {
+pub(super) fn max_game_fps(second_screen: bool) -> u32 {
+    if second_screen { 144 } else { 120 }
+}
+
+pub(super) fn validate_quality(
+    request: &QualityRequest,
+    supported: bool,
+    second_screen: bool,
+) -> Result<(u32, u64)> {
     if request.game_mode && !supported {
         return Err(Error::Unsupported("game mode"));
     }
-    let max_fps = if request.game_mode { 120 } else { 60 };
+    let max_fps = if request.game_mode {
+        max_game_fps(second_screen)
+    } else {
+        60
+    };
     if request.target_fps > max_fps || request.max_bitrate_bps > 100_000_000 {
         return Err(Error::Protocol("quality target exceeds limits"));
     }

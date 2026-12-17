@@ -44,11 +44,19 @@ pub async fn forward_near_session(
     let mut network_close = network.peer_close();
     let mut desktop_close = desktop.peer_close();
     let mut workers = JoinSet::new();
+    let stop = async {
+        let reason = stop.await;
+        if reason == CloseReason::EndedByPolicy && matches!(channels, NearChannels::Cast) {
+            reason
+        } else {
+            super::health::compatible_close(reason, false)
+        }
+    };
     let (result, stopped) = tokio::select! {
         biased;
         _ = network_close.wait_for(Option::is_some) => (Ok(()), None),
         _ = desktop_close.wait_for(Option::is_some) => (Ok(()), None),
-        reason = stop => (Ok(()), Some(super::health::compatible_close(reason, false))),
+        reason = stop => (Ok(()), Some(reason)),
         result = forward(network, desktop, start, channels, ready, &mut workers) => (result, None),
     };
     // Stream and datagram operations can fail as soon as the originating link

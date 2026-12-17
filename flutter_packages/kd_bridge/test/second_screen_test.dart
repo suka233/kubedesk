@@ -18,11 +18,17 @@ void main() {
     final api = MockSecondScreen(const MockOptions(stepDelay: Duration(milliseconds: 1)));
     addTearDown(api.dispose);
     final phases = <SecondScreenPhase>[];
+    final codes = <String>[];
     final live = Completer<void>();
     final reconnecting = Completer<void>();
     final subscription = api.sessions.listen((sessions) {
       if (sessions.isEmpty) return;
       final phase = sessions.single.currentPhase;
+      if (phase == SecondScreenPhase.waitingApproval) {
+        codes.add(sessions.single.sas!);
+      } else {
+        expect(sessions.single.sas, isNull);
+      }
       phases.add(phase);
       if (phase == SecondScreenPhase.live && !live.isCompleted) live.complete();
       if (phase == SecondScreenPhase.reconnecting && !reconnecting.isCompleted) {
@@ -33,6 +39,7 @@ void main() {
     final session = await api.useAsSecondScreen(target, side: SecondScreenSide.top).result;
     expect(session.role, SecondScreenRole.host);
     expect(session.session, isNull);
+    expect(session.sas, isNull);
     await live.future;
     expect(
       phases,
@@ -54,6 +61,9 @@ void main() {
 
     final resumed = await api.useAsSecondScreen(target).result;
     expect(resumed.side, SecondScreenSide.left);
+    expect(codes, hasLength(2));
+    expect(codes, everyElement(matches(RegExp(r'^\d{6}$'))));
+    expect(codes.first, isNot(codes.last));
     await resumed.stop();
     final right = await api.useAsSecondScreen(target, side: SecondScreenSide.right).result;
     expect(right.side, SecondScreenSide.right);
@@ -79,12 +89,13 @@ void main() {
         pixelWidth: 1080,
         pixelHeight: 1920,
         scale: 2,
-        refreshHz: 60,
+        refreshHz: 120,
         platform: 'ios',
         touch: true,
       ),
     );
     expect((await api.sessions.first).single.pixelHeight, 1920);
+    expect((await api.sessions.first).single.refreshHz, 120);
     await display.session!.close();
     await api.sessions.firstWhere((sessions) => sessions.isEmpty);
   });

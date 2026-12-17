@@ -482,12 +482,20 @@ impl Actor {
         self.next_serial
     }
 
+    fn policy_allows(&self) -> bool {
+        self.allowed.load(Ordering::Acquire)
+            && self
+                .node
+                .upgrade()
+                .is_some_and(|node| node.cast_policy.borrow().kvm)
+    }
+
     fn enabled(&self) -> bool {
-        self.prefs.enabled && self.allowed.load(Ordering::Acquire)
+        self.prefs.enabled && self.policy_allows()
     }
 
     fn permitted(&self) -> Result<()> {
-        if !self.allowed.load(Ordering::Acquire) {
+        if !self.policy_allows() {
             return Err(Error::PolicyDenied);
         }
         if !self.prefs.enabled
@@ -504,6 +512,9 @@ impl Actor {
         mut sessions: mpsc::Receiver<(SecureSession, bool)>,
         mut links: mpsc::Receiver<QuicLink>,
     ) {
+        let Some(mut policy) = self.node.upgrade().map(|node| node.cast_policy.subscribe()) else {
+            return;
+        };
         self.refresh_desktop();
         self.publish();
         let mut network = self.net_in.take().expect("single actor run");
@@ -538,6 +549,11 @@ impl Actor {
                     Some(Command::TestClipboard(clipboard)) => { self.clipboard = Arc::new(tokio::sync::OnceCell::from(clipboard)); }
                     None => break,
                 },
+                change = policy.changed() => {
+                    if change.is_err() { break; }
+                    if !self.enabled() { self.disable(); }
+                    self.publish();
+                }
                 _ = tick.tick() => {
                     if self.node.strong_count() == 0 { break }
                     self.tick(Instant::now());
@@ -565,7 +581,7 @@ impl Actor {
                 Ok(())
             }
             Operation::SetEnabled { on } => {
-                if on && !self.allowed.load(Ordering::Acquire) {
+                if on && !self.policy_allows() {
                     Err(Error::PolicyDenied)
                 } else if on
                     && self

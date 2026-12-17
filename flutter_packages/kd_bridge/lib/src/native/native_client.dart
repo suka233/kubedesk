@@ -908,7 +908,7 @@ class NativeKubeDeskClient
         callbacks?.stage?.call(SessionStateKind.authenticating);
         if (event.text.isNotEmpty) callbacks?.sas?.call(event.text);
       case 'waitingApproval':
-        _secondScreen.stage(event.operationId, SessionStateKind.waitingApproval);
+        _secondScreen.stage(event.operationId, SessionStateKind.waitingApproval, event.text);
         _stages[event.operationId]?.stage?.call(SessionStateKind.waitingApproval);
       case 'incoming':
         final request = _NativeIncoming(event.incoming!);

@@ -30,9 +30,11 @@ class CastSendingController implements CastSending {
   @override
   Stream<CastSendingState> get state => castSnapshots(() => _current, _changes.stream);
 
-  void update(CastSendingPhase phase, {String? reason}) {
-    if (_current.phase == CastSendingPhase.ended || _current.phase == phase) return;
-    _current = CastSendingState(phase, reason: reason);
+  void update(CastSendingPhase phase, {String? reason, String? sas}) {
+    if (_current.phase == CastSendingPhase.ended) return;
+    if (phase != CastSendingPhase.waitingApproval) sas = null;
+    if (_current.phase == phase && _current.sas == sas) return;
+    _current = CastSendingState(phase, reason: reason, sas: sas);
     _changes.add(_current);
     if (phase == CastSendingPhase.ended) unawaited(_changes.close());
   }

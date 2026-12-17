@@ -134,7 +134,14 @@ impl Backend for Native {
                     kd_capture::VirtualDisplayScope::for_data_dir(&directory).map_err(status)?;
                 let display = NativeLease::create(scope, _screen, _side).map_err(status)?;
                 let info = display.info().map_err(status)?;
-                Ok((NativeLease(Some(display)), info))
+                let refresh_hz = display.refresh_hz();
+                Ok((
+                    NativeLease {
+                        display: Some(display),
+                        refresh_hz,
+                    },
+                    info,
+                ))
             })
             .await
             .map_err(|_| Status::Rejected)??;
@@ -146,7 +153,14 @@ impl Backend for Native {
             let (lease, info) = tokio::task::spawn_blocking(move || {
                 let display = NativeLease::create(desktop, _screen, _side).map_err(status)?;
                 let info = display.display().map_err(status)?;
-                Ok((NativeLease(Some(display)), info))
+                let refresh_hz = super::select_refresh_hz(_screen.refresh_hz);
+                Ok((
+                    NativeLease {
+                        display: Some(display),
+                        refresh_hz,
+                    },
+                    info,
+                ))
             })
             .await
             .map_err(|_| Status::Rejected)??;
@@ -171,7 +185,10 @@ type Display = kd_capture::windows::virtual_display::VirtualDisplay;
     feature = "screen",
     feature = "input"
 ))]
-struct NativeLease(Option<Display>);
+struct NativeLease {
+    display: Option<Display>,
+    refresh_hz: u32,
+}
 
 #[cfg(all(target_os = "macos", feature = "screen", feature = "input"))]
 impl NativeLease {
@@ -188,6 +205,7 @@ impl NativeLease {
             Self::LIMIT,
             screen.scale >= 1.75,
             side(placement),
+            super::select_refresh_hz(screen.refresh_hz),
         )
     }
 
@@ -201,6 +219,7 @@ impl NativeLease {
             Self::LIMIT,
             screen.scale >= 1.75,
             side(placement),
+            super::select_refresh_hz(screen.refresh_hz),
         )
     }
 }
@@ -217,7 +236,7 @@ impl NativeLease {
         Ok(kd_capture::windows::virtual_display::Mode {
             width,
             height,
-            hz: 60,
+            hz: super::select_refresh_hz(screen.refresh_hz),
         })
     }
 
@@ -265,20 +284,31 @@ impl NativeLease {
 ))]
 #[async_trait::async_trait(?Send)]
 impl Lease for NativeLease {
+    fn refresh_hz(&self) -> u32 {
+        self.refresh_hz
+    }
+
     async fn configure(&mut self, screen: Screen, side: Side) -> Result<DisplayInfo, Status> {
-        let mut display = self.0.take().ok_or(Status::Rejected)?;
-        let (display, result) = tokio::task::spawn_blocking(move || {
+        let mut display = self.display.take().ok_or(Status::Rejected)?;
+        let (display, result, refresh_hz) = tokio::task::spawn_blocking(move || {
             let result = Self::configure_display(&mut display, screen, side);
-            (display, result)
+            #[cfg(target_os = "macos")]
+            let refresh_hz = display.refresh_hz();
+            #[cfg(windows)]
+            let refresh_hz = super::select_refresh_hz(screen.refresh_hz);
+            (display, result, refresh_hz)
         })
         .await
         .map_err(|_| Status::Rejected)?;
-        self.0 = Some(display);
+        self.display = Some(display);
+        if result.is_ok() {
+            self.refresh_hz = refresh_hz;
+        }
         result.map_err(status)
     }
 
     async fn release(mut self: Box<Self>) {
-        if let Err(error) = tokio::task::spawn_blocking(move || drop(self.0.take())).await {
+        if let Err(error) = tokio::task::spawn_blocking(move || drop(self.display.take())).await {
             tracing::warn!(%error, "second screen release worker failed");
         }
     }
@@ -291,7 +321,7 @@ impl Lease for NativeLease {
 ))]
 impl Drop for NativeLease {
     fn drop(&mut self) {
-        if let Some(display) = self.0.take() {
+        if let Some(display) = self.display.take() {
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn_blocking(move || drop(display));
             } else {
@@ -332,5 +362,22 @@ mod tests {
             .unwrap(),
             (2388, 1668)
         );
+    }
+
+    #[test]
+    fn selects_the_highest_rate_at_or_below_the_receivers_refresh() {
+        for (reported, selected) in [
+            (0.0, 60),
+            (48.0, 60),
+            (59.94, 60),
+            (60.0, 60),
+            (119.88, 60),
+            (120.0, 120),
+            (143.99, 120),
+            (144.0, 144),
+            (240.0, 144),
+        ] {
+            assert_eq!(super::super::select_refresh_hz(reported), selected);
+        }
     }
 }

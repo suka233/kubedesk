@@ -18,7 +18,9 @@ use super::windows_sessions::{
     WindowsSessionCandidate, WindowsSessionPhase as Phase, WindowsSessionSelection as Selection,
     WindowsSessions, validate_candidate, validate_inventory,
 };
-use super::{MessageReceiver, MessageSender, SecureSession, SessionEnd, SessionEvent, message};
+use super::{
+    MessageReceiver, MessageSender, SecureSession, SessionEnd, SessionEvent, SessionReady, message,
+};
 use crate::{
     Error, Result, Role,
     core::{self, ChannelKind, permissions},
@@ -759,9 +761,13 @@ impl ViewerHandle {
         if !self.game_mode().supported {
             return Err(Error::Unsupported("game mode"));
         }
+        let second_screen = self
+            .session
+            .upgrade()
+            .is_some_and(|session| session.ready().is_some_and(SessionReady::is_second_screen));
         self.change_quality(QualityChange::GameMode {
             enabled,
-            fps: target_fps.clamp(30, 120),
+            fps: target_fps.clamp(30, super::game_mode::max_game_fps(second_screen)),
         })
         .await
     }
@@ -2497,7 +2503,11 @@ impl ViewerSession {
                 }
             }
         };
-        let (fps, bitrate) = validate_quality(&request, state.supported)?;
+        let second_screen = self
+            .session
+            .ready()
+            .is_some_and(SessionReady::is_second_screen);
+        let (fps, bitrate) = validate_quality(&request, state.supported, second_screen)?;
         sender
             .send(message(Payload::QualityRequest(request)))
             .await?;

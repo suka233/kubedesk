@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/src/native/generated/api.dart' as rust;
 import 'package:kd_bridge/src/native/generated/frb_generated.dart';
+import 'package:kd_bridge/src/native/native_cast.dart';
 import 'package:kd_bridge/src/native/native_session.dart';
 
 class FakeApi implements KdRustApi {
@@ -23,6 +24,10 @@ class FakeApi implements KdRustApi {
   final appFileRequests = <Map<String, dynamic>>[];
   final appFileReplies = <String, Object?>{};
   Future<void> Function(rust.SessionCommand)? handle;
+  Future<String> Function()? castReply;
+
+  @override
+  Future<String> crateApiClientAssistance({required String payload}) => castReply!();
   @override
   Future<void> crateApiSessionCommand({
     required String sessionId,
@@ -161,6 +166,70 @@ void main() {
     supportsPen: supportsPen,
     keyboardMode: keyboardMode,
   );
+
+  test('native cast publishes its current sending list, approval and replacement', () async {
+    final cast = NativeCast(() => false, () => null);
+    addTearDown(cast.dispose);
+    final result = Completer<String>();
+    api.castReply = () => result.future;
+    const target = CastTarget(
+      id: 'display',
+      name: 'Display',
+      platform: 'macos',
+      reach: CastReach.lan,
+      acceptsCasts: true,
+      trusted: false,
+    );
+    const source = CastSource(
+      kind: CastSourceKind.display,
+      id: '1',
+      name: 'Screen',
+      width: 800,
+      height: 600,
+    );
+    final active = cast.sending.firstWhere((items) => items.isNotEmpty);
+    final attempt = cast.startCast(target, const CastOptions(source: source));
+    final sending = cast.currentSending.single;
+    expect((await active).single, same(sending));
+    final approval = sending.state.firstWhere(
+      (state) => state.phase == CastSendingPhase.waitingApproval,
+    );
+    cast.sendingEvent(sending.id, {'phase': 'waitingApproval', 'sas': '024681'});
+    expect((await approval).sas, '024681');
+    result.complete(
+      '{"screen":{"pixel_width":800,"pixel_height":600,"scale":1.0,'
+      '"refresh_hz":120.0,"platform":"macos","touch":false}}',
+    );
+    expect(await attempt.result, same(sending));
+    cast.sendingEvent(sending.id, {'phase': 'live'});
+    expect(sending.currentState.sas, isNull);
+    cast.sendingEvent(sending.id, {'phase': 'ended', 'reason': 'replaced'});
+    expect(sending.currentState.endReason, CastEndReason.replaced);
+    expect(sending.currentState.reason, 'replaced');
+    expect(cast.currentSending, isEmpty);
+    expect(await cast.sending.first, isEmpty);
+  });
+
+  test('native incoming cast signals a presented texture and closure before a picture', () async {
+    final cast = NativeCast(() => false, () => null);
+    addTearDown(cast.dispose);
+    final viewer = session();
+    addTearDown(viewer.disposeStreams);
+    cast.incoming(viewer, 'Screen', false);
+    final incoming = cast.currentReceiverState.current!;
+    final first = incoming.firstFrame;
+    appInputEvent(viewer, 'first_frame', {'texture_id': 41, 'display_id': 9});
+    expect(await first, isTrue);
+    expect(await incoming.firstFrame, isTrue);
+    cast.incoming(viewer, 'Screen', false);
+    expect(await cast.currentReceiverState.current!.firstFrame, isTrue);
+
+    final noPicture = session();
+    cast.incoming(noPicture, 'Screen', false);
+    final missing = cast.currentReceiverState.current!.firstFrame;
+    await noPicture.disposeStreams();
+    expect(await missing, isFalse);
+  });
 
   test('native pen keeps contact boundaries and sends the latest waiting move', () async {
     final remote = session(supportsPen: true);
