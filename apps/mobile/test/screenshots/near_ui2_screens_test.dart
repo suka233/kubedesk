@@ -11,7 +11,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
-import 'package:kubedesk_mobile/features/host/host_approval_page.dart';
 import 'package:kubedesk_mobile/features/nearby/cast_broadcast_picker.dart';
 import 'package:kubedesk_mobile/features/nearby/cast_view_page.dart';
 import 'package:kubedesk_mobile/features/nearby/nearby_page.dart';
@@ -140,30 +139,6 @@ void main() {
     }, skip: !canShoot);
 
     // Fixes of the review -----------------------------------------------------------------
-
-    testWidgets('the question about a cast has no security code ($look)', (tester) async {
-      late CastOffer offer;
-      final client = await startMockShot(
-        tester,
-        (context) => HostApprovalPage(
-          request: offer,
-          onClose: () {},
-          now: () => offer.expiresAt.subtract(const Duration(seconds: 28)),
-        ),
-        language: language,
-        theme: theme,
-        prepare: (client) async {
-          await client.mockCast.setReceiving(true);
-          offer = client.mockCast.simulateOffer();
-        },
-      );
-      for (var i = 0; i < kFirstContactAllowDelaySeconds; i++) {
-        await tester.pump(const Duration(seconds: 1));
-      }
-      await _shot(tester, 'mobile-offer-no-code-$look');
-      await tester.pumpWidget(const SizedBox());
-      await client.mockCast.setReceiving(false);
-    }, skip: !canShoot);
 
     testWidgets('going back from a received cast asks ($look)', (tester) async {
       await startCastShot(

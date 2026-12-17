@@ -6,13 +6,21 @@ import 'package:kd_bridge/kd_bridge.dart';
 /// How a cast from this phone ended, for the note on the Nearby devices page.
 @immutable
 class CastEnd {
-  const CastEnd({required this.target, required this.source, required this.reason});
+  const CastEnd({
+    required this.target,
+    required this.source,
+    required this.reason,
+    this.broadcast = false,
+  });
 
   final CastTarget target;
   final CastSource source;
 
-  /// Close reason or error code reported with the end; null when none was given.
-  final String? reason;
+  /// Why the cast ended; null when no reason was given.
+  final CastEndReason? reason;
+
+  /// The cast was a system broadcast (an iPhone or iPad).
+  final bool broadcast;
 }
 
 /// What the app knows about casting right now: whether this phone receives, which casts it
@@ -24,6 +32,8 @@ class CastTracker extends ChangeNotifier {
       _receiver = state;
       notifyListeners();
     });
+    // What is sending already is known at once, not when the first report arrives.
+    _onSending(cast.currentSending);
     _sendingSub = cast.sending.listen(_onSending);
   }
 
@@ -52,8 +62,19 @@ class CastTracker extends ChangeNotifier {
       if (t.phase == CastSendingPhase.waitingBroadcast) t.cast,
   ];
 
+  /// Casts that wait for the other device to allow them, which is where the security code is
+  /// compared. A cast that goes in with a cast code or from a trusted device does not wait.
+  List<CastSending> get awaitingApproval => [
+    for (final t in _tracked.values)
+      if (t.phase == CastSendingPhase.waitingApproval && t.sas != null) t.cast,
+  ];
+
   /// The phase of the cast with [id]; ended when it is not (or no longer) known.
   CastSendingPhase phaseOf(String id) => _tracked[id]?.phase ?? CastSendingPhase.ended;
+
+  /// The security code of the cast with [id], to compare with the one the other device shows
+  /// while it is asked to allow; null when it is not waiting for that.
+  String? sasOf(String id) => _tracked[id]?.sas;
 
   /// The last cast that ran and then ended without being stopped here; null when there is none
   /// or it was dismissed.
@@ -85,18 +106,26 @@ class CastTracker extends ChangeNotifier {
 
   void _onState(_Tracked tracked, CastSendingState state) {
     if (state.phase == CastSendingPhase.ended) {
-      _forget(tracked, state.reason);
+      _forget(tracked, state.endReason);
     } else {
-      tracked.phase = state.phase;
+      tracked
+        ..phase = state.phase
+        ..sas = state.sas
+        ..broadcast |= state.phase == CastSendingPhase.waitingBroadcast;
     }
     notifyListeners();
   }
 
-  void _forget(_Tracked tracked, String? reason) {
+  void _forget(_Tracked tracked, CastEndReason? reason) {
     unawaited(tracked.sub?.cancel());
     if (_tracked.remove(tracked.cast.id) == null) return;
-    if (tracked.phase == CastSendingPhase.live && reason != 'local') {
-      _lastEnd = CastEnd(target: tracked.cast.target, source: tracked.cast.source, reason: reason);
+    if (tracked.phase == CastSendingPhase.live && reason != CastEndReason.localStop) {
+      _lastEnd = CastEnd(
+        target: tracked.cast.target,
+        source: tracked.cast.source,
+        reason: reason,
+        broadcast: tracked.broadcast,
+      );
     }
   }
 
@@ -123,10 +152,17 @@ class CastTracker extends ChangeNotifier {
 }
 
 class _Tracked {
-  _Tracked(this.cast) : phase = cast.currentState.phase;
+  _Tracked(this.cast)
+    : phase = cast.currentState.phase,
+      sas = cast.currentState.sas,
+      broadcast = cast.currentState.phase == CastSendingPhase.waitingBroadcast;
 
   final CastSending cast;
   CastSendingPhase phase;
+  String? sas;
+
+  /// The cast waited for a system broadcast at some point.
+  bool broadcast;
   StreamSubscription<CastSendingState>? sub;
 }
 

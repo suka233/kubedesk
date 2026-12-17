@@ -4527,11 +4527,59 @@ abstract class AppLocalizations {
   /// **'The other device stopped the cast.'**
   String get castEndedRemote;
 
+  /// No description provided for @castEndedBroadcast.
+  ///
+  /// In en, this message translates to:
+  /// **'The screen broadcast ended.'**
+  String get castEndedBroadcast;
+
   /// No description provided for @castEndedOther.
   ///
   /// In en, this message translates to:
   /// **'The connection to the other device ended.'**
   String get castEndedOther;
+
+  /// No description provided for @nearbySasTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Security code'**
+  String get nearbySasTitle;
+
+  /// No description provided for @nearbySasSenderHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask {name} to check that its screen shows the same code before it allows.'**
+  String nearbySasSenderHint(String name);
+
+  /// No description provided for @nearbySasReceiverHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Check that {name}\'s screen shows the same code. If it differs, decline.'**
+  String nearbySasReceiverHint(String name);
+
+  /// No description provided for @castEndedReplaced.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device started receiving a cast from another device, so this cast has ended.'**
+  String get castEndedReplaced;
+
+  /// No description provided for @castErrorReplacedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device switched to another cast'**
+  String get castErrorReplacedTitle;
+
+  /// No description provided for @castErrorReplacedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'It accepted a cast from another device while yours was still connecting. Cast again if you want your screen shown there.'**
+  String get castErrorReplacedBody;
+
+  /// No description provided for @castScanWaitingSas.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {name} to accept · code {code}'**
+  String castScanWaitingSas(String name, String code);
 
   /// No description provided for @castSendingTitle.
   ///
@@ -5744,6 +5792,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This device is a second screen of {name}'**
   String secondSessionDisplay(String name);
+
+  /// No description provided for @secondSessionSideRate.
+  ///
+  /// In en, this message translates to:
+  /// **'{side} of the main screen · {width} × {height} · {rate} Hz'**
+  String secondSessionSideRate(String side, int width, int height, int rate);
 
   /// No description provided for @secondSessionSide.
   ///

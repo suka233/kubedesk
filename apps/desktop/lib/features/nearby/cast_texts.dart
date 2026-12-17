@@ -25,80 +25,93 @@ class CastErrorInfo {
   final bool codeRelated;
 }
 
-/// The message for [error], one of the seven reasons a cast does not start, or a general one.
-CastErrorInfo describeCastError(AppLocalizations l, Object error) {
-  final code = error is KdError ? error.code : null;
-  return switch (code) {
-    KdErrorCode.castCodeWrong => CastErrorInfo(
-      icon: Icons.pin_outlined,
-      tone: KdTone.warning,
-      title: l.castErrorCodeWrongTitle,
-      body: l.castErrorCodeWrongBody,
-      codeRelated: true,
-    ),
-    KdErrorCode.castCodeExpired => CastErrorInfo(
-      icon: Icons.timer_off_outlined,
-      tone: KdTone.warning,
-      title: l.castErrorCodeExpiredTitle,
-      body: l.castErrorCodeExpiredBody,
-      codeRelated: true,
-    ),
-    KdErrorCode.castRejected => CastErrorInfo(
-      icon: Icons.front_hand_outlined,
-      tone: KdTone.warning,
-      title: l.castErrorRejectedTitle,
-      body: l.castErrorRejectedBody,
-    ),
-    KdErrorCode.castBusy => CastErrorInfo(
-      icon: Icons.hourglass_top_rounded,
-      tone: KdTone.warning,
-      title: l.castErrorBusyTitle,
-      body: l.castErrorBusyBody,
-    ),
-    KdErrorCode.castUnsupported => CastErrorInfo(
-      icon: Icons.do_not_disturb_on_outlined,
-      tone: KdTone.neutral,
-      title: l.castErrorUnsupportedTitle,
-      body: l.castErrorUnsupportedBody,
-    ),
-    KdErrorCode.castPolicyDenied => CastErrorInfo(
-      icon: Icons.policy_outlined,
-      tone: KdTone.danger,
-      title: l.castErrorPolicyTitle,
-      body: l.castErrorPolicyBody,
-    ),
-    KdErrorCode.nearAppClosed => CastErrorInfo(
-      icon: Icons.desktop_access_disabled_rounded,
-      tone: KdTone.warning,
-      title: l.nearAppClosedTitle,
-      body: l.nearAppClosedBody,
-    ),
-    KdErrorCode.castUnreachable => CastErrorInfo(
-      icon: Icons.wifi_off_rounded,
-      tone: KdTone.danger,
-      title: l.castErrorUnreachableTitle,
-      body: l.castErrorUnreachableBody,
-    ),
-    _ => CastErrorInfo(
-      icon: Icons.error_outline_rounded,
-      tone: KdTone.danger,
-      title: l.castErrorUnknownTitle,
-      body: l.castErrorUnknownBody,
-    ),
-  };
-}
+/// Why a cast did not start or came to an end, for [error] (what a failed attempt throws): the
+/// same causes the end of a cast that was going on reports, so that both read alike.
+CastEndReason castReasonOfError(Object error) => error is KdError
+    ? CastSendingState(CastSendingPhase.ended, reason: error.code).endReason ??
+          CastEndReason.unknown
+    : CastEndReason.unknown;
+
+/// The message for [error]: one of the reasons a cast does not start, or a general one.
+CastErrorInfo describeCastError(AppLocalizations l, Object error) =>
+    describeCastReason(l, castReasonOfError(error));
+
+/// The message for a cast that ended, or did not start, for [reason].
+CastErrorInfo describeCastReason(AppLocalizations l, CastEndReason reason) => switch (reason) {
+  CastEndReason.codeWrong => CastErrorInfo(
+    icon: Icons.pin_outlined,
+    tone: KdTone.warning,
+    title: l.castErrorCodeWrongTitle,
+    body: l.castErrorCodeWrongBody,
+    codeRelated: true,
+  ),
+  CastEndReason.codeExpired => CastErrorInfo(
+    icon: Icons.timer_off_outlined,
+    tone: KdTone.warning,
+    title: l.castErrorCodeExpiredTitle,
+    body: l.castErrorCodeExpiredBody,
+    codeRelated: true,
+  ),
+  CastEndReason.rejected => CastErrorInfo(
+    icon: Icons.front_hand_outlined,
+    tone: KdTone.warning,
+    title: l.castErrorRejectedTitle,
+    body: l.castErrorRejectedBody,
+  ),
+  CastEndReason.busy => CastErrorInfo(
+    icon: Icons.hourglass_top_rounded,
+    tone: KdTone.warning,
+    title: l.castErrorBusyTitle,
+    body: l.castErrorBusyBody,
+  ),
+  CastEndReason.unsupported => CastErrorInfo(
+    icon: Icons.do_not_disturb_on_outlined,
+    tone: KdTone.neutral,
+    title: l.castErrorUnsupportedTitle,
+    body: l.castErrorUnsupportedBody,
+  ),
+  CastEndReason.policyDenied => CastErrorInfo(
+    icon: Icons.policy_outlined,
+    tone: KdTone.danger,
+    title: l.castErrorPolicyTitle,
+    body: l.castErrorPolicyBody,
+  ),
+  CastEndReason.appClosed => CastErrorInfo(
+    icon: Icons.desktop_access_disabled_rounded,
+    tone: KdTone.warning,
+    title: l.nearAppClosedTitle,
+    body: l.nearAppClosedBody,
+  ),
+  CastEndReason.replaced => CastErrorInfo(
+    icon: Icons.swap_horiz_rounded,
+    tone: KdTone.warning,
+    title: l.castErrorReplacedTitle,
+    body: l.castErrorReplacedBody,
+  ),
+  CastEndReason.unreachable || CastEndReason.network => CastErrorInfo(
+    icon: Icons.wifi_off_rounded,
+    tone: KdTone.danger,
+    title: l.castErrorUnreachableTitle,
+    body: l.castErrorUnreachableBody,
+  ),
+  _ => CastErrorInfo(
+    icon: Icons.error_outline_rounded,
+    tone: KdTone.danger,
+    title: l.castErrorUnknownTitle,
+    body: l.castErrorUnknownBody,
+  ),
+};
 
 /// One line on how a cast that was showing came to an end.
-String castEndedText(AppLocalizations l, String? reason) => switch (reason) {
-  'local' => l.castEndedLocal,
-  'remote' ||
-  KdErrorCode.disconnectedByHost ||
-  KdErrorCode.hostShutdown ||
-  KdErrorCode.endedByPolicy => l.castEndedRemote,
-  KdErrorCode.castRejected => l.castErrorRejectedTitle,
-  KdErrorCode.castBusy => l.castErrorBusyTitle,
-  KdErrorCode.castPolicyDenied => l.castErrorPolicyTitle,
-  KdErrorCode.castUnreachable => l.castErrorUnreachableTitle,
+String castEndedText(AppLocalizations l, CastEndReason? reason) => switch (reason) {
+  CastEndReason.localStop => l.castEndedLocal,
+  CastEndReason.remoteStop => l.castEndedRemote,
+  CastEndReason.replaced => l.castEndedReplaced,
+  CastEndReason.rejected => l.castErrorRejectedTitle,
+  CastEndReason.busy => l.castErrorBusyTitle,
+  CastEndReason.policyDenied => l.castErrorPolicyTitle,
+  CastEndReason.unreachable => l.castErrorUnreachableTitle,
+  CastEndReason.appClosed => l.nearAppClosedTitle,
   _ => l.castEndedOther,
 };
 

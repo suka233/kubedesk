@@ -1829,7 +1829,39 @@
   "castPhaseEnded": "Cast ended",
   "castEndedLocal": "You stopped casting.",
   "castEndedRemote": "The other device stopped the cast.",
+  "castEndedBroadcast": "The screen broadcast ended.",
   "castEndedOther": "The connection to the other device ended.",
+  "nearbySasTitle": "Security code",
+  "nearbySasSenderHint": "Ask {name} to check that its screen shows the same code before it allows.",
+  "@nearbySasSenderHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "nearbySasReceiverHint": "Check that {name}'s screen shows the same code. If it differs, decline.",
+  "@nearbySasReceiverHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "castEndedReplaced": "The other device started receiving a cast from another device, so this cast has ended.",
+  "castErrorReplacedTitle": "The other device switched to another cast",
+  "castErrorReplacedBody": "It accepted a cast from another device while yours was still connecting. Cast again if you want your screen shown there.",
+  "castScanWaitingSas": "Waiting for {name} to accept · code {code}",
+  "@castScanWaitingSas": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
   "castSendingTitle": "Casting now",
   "castSendingScreen": "Their screen: {width} × {height}, {rate} Hz",
   "@castSendingScreen": {
@@ -2183,6 +2215,23 @@
     "placeholders": {
       "name": {
         "type": "String"
+      }
+    }
+  },
+  "secondSessionSideRate": "{side} of the main screen · {width} × {height} · {rate} Hz",
+  "@secondSessionSideRate": {
+    "placeholders": {
+      "side": {
+        "type": "String"
+      },
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      },
+      "rate": {
+        "type": "int"
       }
     }
   },

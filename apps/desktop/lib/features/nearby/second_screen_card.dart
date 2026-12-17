@@ -404,17 +404,21 @@ class _SessionRow extends StatelessWidget {
                 Text(
                   [
                     secondPhaseLabel(l, phase),
-                    if (screen.pixelWidth > 0)
-                      l.secondSessionSide(
-                        sideLabel(l, screen.side),
-                        screen.pixelWidth,
-                        screen.pixelHeight,
-                      ),
+                    if (screen.pixelWidth > 0) secondSessionDetail(l, screen),
                   ].join(' · '),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: text.bodySmall!.copyWith(color: t.textSecondary),
                 ),
+                if (phase == SecondScreenPhase.waitingApproval && screen.sas != null) ...[
+                  const SizedBox(height: KdTokens.s4),
+                  KdSafetyCode(
+                    key: ValueKey('second-sas-${screen.id}'),
+                    code: screen.sas!,
+                    title: l.nearbySasTitle,
+                    dense: true,
+                  ),
+                ],
               ],
             ),
           ),

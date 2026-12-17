@@ -90,6 +90,38 @@ class FakeSecondScreen implements SecondScreenApi {
   /// Tells the connection that is held that it has reached [stage].
   void stage(SessionStateKind stage) => _request?.onStage?.call(stage);
 
+  /// Tells the connection that is held the security code to compare with the other computer.
+  void sas(String code) => _request?.onSas?.call(code);
+
+  _Fake? _waiting;
+
+  /// The connection that is held shows up in the list as a second screen that waits for the
+  /// other side to allow it, with [sas] to compare, and no picture yet, the way the real thing
+  /// does; [connect] then makes that one live.
+  SecondScreenSession waitForApproval({String name = 'Studio Mac', String? sas}) {
+    final id = 'fake-second-${++_sequence}';
+    final viewer = MockRemoteSession(
+      options: const MockOptions.test(),
+      sessionId: id,
+      peerId: name.toLowerCase().replaceAll(' ', '-'),
+      peerName: name,
+    )..simulatePermissions({SessionPermission.view, SessionPermission.input});
+    final fake = _Fake(
+      id: id,
+      peerName: name,
+      side: SecondScreenSide.right,
+      width: 0,
+      height: 0,
+      viewer: viewer,
+      onStop: _remove,
+    )..sas = sas;
+    fake.phase = SecondScreenPhase.waitingApproval;
+    _sessions.add(fake);
+    _waiting = fake;
+    _publish();
+    return fake.snapshot();
+  }
+
   /// Answers the connection that is held: the second screen is up, with a viewing session.
   SecondScreenSession connect({
     String name = 'Studio Mac',
@@ -97,7 +129,24 @@ class FakeSecondScreen implements SecondScreenApi {
     int width = 2560,
     int height = 1440,
     bool pen = false,
+    int? refreshHz,
   }) {
+    final waiting = _waiting;
+    if (waiting != null) {
+      // The one that was waiting for the other side goes live, with its real size.
+      _waiting = null;
+      waiting
+        ..width = width
+        ..height = height
+        ..sas = null
+        ..refreshHz = refreshHz
+        ..move(SecondScreenPhase.live);
+      _publish();
+      final pending = _pending;
+      _pending = null;
+      pending?.complete(waiting.snapshot());
+      return waiting.snapshot();
+    }
     final id = 'fake-second-${++_sequence}';
     final viewer = MockRemoteSession(
       options: const MockOptions.test(),
@@ -114,7 +163,7 @@ class FakeSecondScreen implements SecondScreenApi {
       height: height,
       viewer: viewer,
       onStop: _remove,
-    );
+    )..refreshHz = refreshHz;
     _sessions.add(fake);
     _publish();
     final pending = _pending;
@@ -176,8 +225,10 @@ class _Fake {
   final String id;
   final String peerName;
   SecondScreenSide side;
-  final int width;
-  final int height;
+  int width;
+  int height;
+  String? sas;
+  int? refreshHz;
   final MockRemoteSession viewer;
   final void Function(String) onStop;
   SecondScreenPhase phase = SecondScreenPhase.live;
@@ -207,7 +258,10 @@ class _Fake {
     }),
     currentPhase: phase,
     endReason: reason,
-    session: viewer,
+    sas: phase == SecondScreenPhase.waitingApproval ? sas : null,
+    refreshHz: refreshHz,
+    // A second screen that waits to be allowed has no picture yet.
+    session: phase == SecondScreenPhase.waitingApproval ? null : viewer,
     setSide: (s) async {
       side = s;
     },

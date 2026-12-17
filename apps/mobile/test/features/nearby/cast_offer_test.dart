@@ -59,9 +59,14 @@ void main() {
     expect(find.text('Main Display'), findsOneWidget);
     expect(find.text('Plays on this device'), findsOneWidget);
     expect(find.text('View only'), findsOneWidget);
-    // The sender cannot show a security code, so there is none to compare.
-    expect(find.byKey(const ValueKey('host-sas')), findsNothing);
-    expect(find.text('SECURITY CODE'), findsNothing);
+    // The sender shows the same security code, to be compared by eye.
+    expect(find.byKey(const ValueKey('cast-offer-sas')), findsOneWidget);
+    expect(find.text('Security code'), findsOneWidget);
+    expect(find.byKey(const ValueKey('safety-code')), findsOneWidget);
+    expect(
+      find.text("Check that Studio Laptop's screen shows the same code. If it differs, decline."),
+      findsOneWidget,
+    );
     expect(find.text('ID'), findsOneWidget);
     expect(find.text('FINGERPRINT'), findsOneWidget);
     expect(find.byKey(const ValueKey('cast-offer-first-contact')), findsOneWidget);

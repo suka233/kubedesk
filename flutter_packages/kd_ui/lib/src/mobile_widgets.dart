@@ -36,6 +36,8 @@ class KdPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.kd;
+    // The app bar only draws a back button when there is a route to pop.
+    final back = showBack && (ModalRoute.of(context)?.impliesAppBarDismissal ?? false);
     return Scaffold(
       backgroundColor: t.canvas,
       resizeToAvoidBottomInset: resizeForKeyboard,
@@ -46,7 +48,7 @@ class KdPage extends StatelessWidget {
         elevation: 0,
         centerTitle: false,
         automaticallyImplyLeading: showBack,
-        titleSpacing: showBack ? 0 : KdTokens.s16,
+        titleSpacing: back ? 0 : KdTokens.s16,
         toolbarHeight: 56,
         title: Text(
           title,

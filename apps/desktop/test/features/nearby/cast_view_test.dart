@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +11,51 @@ import 'package:kubedesk_desktop/windowing/window_controls.dart';
 
 import '../session/_harness.dart' show FakeWindowControls;
 import '_nearby_env.dart';
+
+/// A session whose first picture is shown when the test says so.
+class _SilentSession extends MockRemoteSession {
+  _SilentSession()
+    : super(
+        options: const MockOptions.test(),
+        sessionId: 'in-silent',
+        peerId: 'studio-laptop',
+        peerName: 'Studio Laptop',
+        viewOnly: true,
+      );
+
+  final _pictures = StreamController<ui.Image>.broadcast();
+  ui.Image? _shown;
+
+  @override
+  ui.Image? get latestFrame => _shown;
+
+  @override
+  Stream<ui.Image>? get frames => _pictures.stream;
+
+  void show(ui.Image image) {
+    _shown = image;
+    _pictures.add(image);
+  }
+
+  @override
+  Future<void> close() async {
+    // Not waited for: the listeners hear it on a microtask of the test's own zone.
+    unawaited(_pictures.close());
+    await super.close();
+  }
+}
+
+IncomingCast _incomingOf(RemoteSession session) {
+  addTearDown(session.close);
+  return IncomingCast(
+    sessionId: 'in-silent',
+    fromId: 'studio-laptop',
+    fromName: 'Studio Laptop',
+    sourceName: 'Main Display',
+    controlAllowed: false,
+    session: session,
+  );
+}
 
 IncomingCast _incoming({bool control = false}) {
   final session = MockRemoteSession(
@@ -73,6 +121,31 @@ void main() {
     expect(find.text('View only'), findsOneWidget);
     expect(find.text('Stop receiving'), findsOneWidget);
     expect(_barShown(tester), isTrue);
+  });
+
+  testWidgets('says it waits for the picture until the first frame is there', (tester) async {
+    final silent = _SilentSession();
+    final cast = _incomingOf(silent);
+    await _pump(tester, cast);
+    expect(find.text('Waiting for the picture…'), findsOneWidget);
+
+    silent.show(await tester.runAsync(() => createTestImage(width: 4, height: 4)) as ui.Image);
+    expect(await tester.runAsync(() => cast.firstFrame), isTrue);
+    await tester.pump();
+    expect(find.text('Waiting for the picture…'), findsNothing);
+  });
+
+  testWidgets('a cast that ends before its first picture says so, not that it waits', (
+    tester,
+  ) async {
+    final silent = _SilentSession();
+    await _pump(tester, _incomingOf(silent));
+    expect(find.text('Waiting for the picture…'), findsOneWidget);
+    await tester.runAsync(silent.close);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Waiting for the picture…'), findsNothing);
+    expect(find.text('The cast has ended'), findsOneWidget);
   });
 
   testWidgets('says when the picture can be operated', (tester) async {

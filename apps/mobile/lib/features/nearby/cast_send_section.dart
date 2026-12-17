@@ -388,6 +388,7 @@ class _SendingList extends StatelessWidget {
                 key: ValueKey('cast-sending-${cast.id}'),
                 cast: cast,
                 phase: tracker.phaseOf(cast.id),
+                sas: tracker.sasOf(cast.id),
                 onOpen: () => unawaited(
                   showCastSendSheet(context, tracker: tracker, existing: cast),
                 ),
@@ -400,10 +401,19 @@ class _SendingList extends StatelessWidget {
 }
 
 class _SendingRow extends StatelessWidget {
-  const _SendingRow({super.key, required this.cast, required this.phase, required this.onOpen});
+  const _SendingRow({
+    super.key,
+    required this.cast,
+    required this.phase,
+    required this.onOpen,
+    this.sas,
+  });
 
   final CastSending cast;
   final CastSendingPhase phase;
+
+  /// The security code to compare with the other device while it is asked to allow.
+  final String? sas;
 
   /// Opens the step the cast is at; a cast that waits for the broadcast is started from there.
   final VoidCallback onOpen;
@@ -474,6 +484,15 @@ class _SendingRow extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: text.bodySmall!.copyWith(color: t.textTertiary),
                       ),
+                      if (phase == CastSendingPhase.waitingApproval && sas != null) ...[
+                        const SizedBox(height: KdTokens.s4),
+                        KdSafetyCode(
+                          key: ValueKey('cast-sas-${cast.id}'),
+                          code: sas!,
+                          title: l.nearbySasTitle,
+                          dense: true,
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -511,7 +530,7 @@ class _EndNote extends StatelessWidget {
       tone: KdTone.neutral,
       icon: Icons.cast_rounded,
       title: l.castPhaseEnded,
-      message: '${end.target.name}: ${castEndedText(l, end.reason)}',
+      message: '${end.target.name}: ${castEndedText(l, end.reason, broadcast: end.broadcast)}',
       actions: [OutlinedButton(onPressed: onDismiss, child: Text(l.castDismiss))],
     );
   }

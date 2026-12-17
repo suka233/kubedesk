@@ -45,6 +45,8 @@ class _Status extends StatelessWidget {
     required this.title,
     this.body,
     this.progress,
+    this.sas,
+    this.sasHint,
   });
 
   final IconData icon;
@@ -52,6 +54,10 @@ class _Status extends StatelessWidget {
   final String title;
   final String? body;
   final KdTone? progress;
+
+  /// The security code to compare with the other device, and what to do with it.
+  final String? sas;
+  final String? sasHint;
 
   @override
   Widget build(BuildContext context) {
@@ -83,6 +89,17 @@ class _Status extends StatelessWidget {
                 body!,
                 textAlign: TextAlign.center,
                 style: text.bodyMedium!.copyWith(color: t.textSecondary),
+              ),
+            ],
+            if (sas != null) ...[
+              const SizedBox(height: KdTokens.s16),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380),
+                child: KdSafetyCode(
+                  code: sas!,
+                  title: context.l10n.nearbySasTitle,
+                  hint: sasHint,
+                ),
               ),
             ],
             if (progress != null) ...[
@@ -165,6 +182,9 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
 
   _Step _step = _Step.form;
   SecondScreenPhase _phase = SecondScreenPhase.connecting;
+
+  /// The security code to compare with the other device while it is asked to allow.
+  String? _sas;
   Object? _error;
   ClientAttempt<SecondScreenSession>? _attempt;
   SecondScreenSession? _session;
@@ -215,6 +235,7 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
     setState(() {
       _step = _Step.working;
       _phase = SecondScreenPhase.connecting;
+      _sas = null;
       _error = null;
       _codeInvalid = false;
     });
@@ -252,7 +273,12 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
         .firstOrNull;
     if (mine == null) return;
     final phase = widget.hub.phaseOf(mine);
-    if (phase != _phase && phase != SecondScreenPhase.ended) setState(() => _phase = phase);
+    final sas = phase == SecondScreenPhase.waitingApproval ? mine.sas : null;
+    if (phase == SecondScreenPhase.ended || (phase == _phase && sas == _sas)) return;
+    setState(() {
+      _phase = phase;
+      _sas = sas;
+    });
   }
 
   Future<void> _giveUp() async {
@@ -303,6 +329,8 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
               : l.secondUseConnecting(name),
           body: _phase == SecondScreenPhase.waitingApproval ? l.castPhaseWaitingBody : null,
           progress: _phase == SecondScreenPhase.waitingApproval ? KdTone.warning : KdTone.accent,
+          sas: _phase == SecondScreenPhase.waitingApproval ? _sas : null,
+          sasHint: l.nearbySasSenderHint(name),
         ),
       ),
       _Step.live => (
@@ -347,7 +375,11 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
           switchInCurve: KdTokens.curve,
           layoutBuilder: (current, previous) =>
               Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-          child: KeyedSubtree(key: ValueKey(_step), child: body),
+          child: KeyedSubtree(
+            key: ValueKey(_step),
+            // Every step is as wide as the dialog, so that what is short sits in its middle.
+            child: SizedBox(width: double.infinity, child: body),
+          ),
         ),
       ),
     );
@@ -532,6 +564,9 @@ class _BecomeSecondScreenDialogState extends State<BecomeSecondScreenDialog> {
 
   _Step _step = _Step.form;
   SessionStateKind _stage = SessionStateKind.connecting;
+
+  /// The security code to compare with the one the computer shows in its approval window.
+  String? _sas;
   Object? _error;
   String _peer = '';
   ClientAttempt<SecondScreenSession>? _attempt;
@@ -628,6 +663,7 @@ class _BecomeSecondScreenDialogState extends State<BecomeSecondScreenDialog> {
     setState(() {
       _step = _Step.working;
       _stage = SessionStateKind.connecting;
+      _sas = null;
       _error = null;
       _noHost = false;
     });
@@ -638,6 +674,9 @@ class _BecomeSecondScreenDialogState extends State<BecomeSecondScreenDialog> {
         path: host?.lan ?? false ? ConnectPath.direct : ConnectPath.auto,
         onStage: (stage) {
           if (mounted && _step == _Step.working) setState(() => _stage = stage);
+        },
+        onSas: (code) {
+          if (mounted && _step == _Step.working) setState(() => _sas = code);
         },
       ),
       side: secondSideOf(_side),
@@ -700,6 +739,8 @@ class _BecomeSecondScreenDialogState extends State<BecomeSecondScreenDialog> {
               : l.secondBecomeConnecting(_peer),
           body: _stage == SessionStateKind.waitingApproval ? l.castPhaseWaitingBody : null,
           progress: _stage == SessionStateKind.waitingApproval ? KdTone.warning : KdTone.accent,
+          sas: _stage == SessionStateKind.waitingApproval ? _sas : null,
+          sasHint: l.nearbySasSenderHint(_peer),
         ),
       ),
       _Step.failed => (_failureActions(context), _failure(context)),
@@ -718,7 +759,11 @@ class _BecomeSecondScreenDialogState extends State<BecomeSecondScreenDialog> {
           switchInCurve: KdTokens.curve,
           layoutBuilder: (current, previous) =>
               Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-          child: KeyedSubtree(key: ValueKey(_step), child: body),
+          child: KeyedSubtree(
+            key: ValueKey(_step),
+            // Every step is as wide as the dialog, so that what is short sits in its middle.
+            child: SizedBox(width: double.infinity, child: body),
+          ),
         ),
       ),
     );

@@ -185,6 +185,7 @@ class _SendingRow extends StatelessWidget {
     final t = context.kd;
     final text = Theme.of(context).textTheme;
     final phase = hub.phaseOf(cast.id);
+    final sas = hub.sasOf(cast.id);
     final live = phase == CastSendingPhase.live;
     final screen = cast.receiverScreen;
     final name = cast.target.name;
@@ -235,6 +236,15 @@ class _SendingRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: text.bodySmall!.copyWith(color: t.textSecondary),
                 ),
+                if (phase == CastSendingPhase.waitingApproval && sas != null) ...[
+                  const SizedBox(height: KdTokens.s4),
+                  KdSafetyCode(
+                    key: ValueKey('cast-sas-${cast.id}'),
+                    code: sas,
+                    title: l.nearbySasTitle,
+                    dense: true,
+                  ),
+                ],
               ],
             ),
           ),

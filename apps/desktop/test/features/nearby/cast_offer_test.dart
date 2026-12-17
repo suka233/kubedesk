@@ -16,7 +16,7 @@ Future<_Clock> _pump(
   WidgetTester tester,
   CastOffer offer, {
   VoidCallback? onClose,
-  Size size = const Size(440, 620),
+  Size size = const Size(440, 740),
 }) async {
   final clock = _Clock()..value = offer.expiresAt.subtract(const Duration(seconds: 28));
   await pumpNearby(
@@ -42,9 +42,17 @@ void main() {
       expect(find.text('Main Display'), findsOneWidget);
       expect(find.text('Plays on this device'), findsOneWidget);
       expect(find.text('View only'), findsOneWidget);
-      // The sender cannot show a security code yet, so there is nothing to compare it with.
-      expect(find.text(offer.sas), findsNothing);
-      expect(find.text('Security code'), findsNothing);
+      // The sender shows the same security code, to be compared by eye.
+      expect(find.byKey(const ValueKey('cast-offer-sas')), findsOneWidget);
+      expect(find.text('Security code'), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('safety-code'))).data,
+        '${offer.sas.substring(0, 3)}  ${offer.sas.substring(3)}',
+      );
+      expect(
+        find.text("Check that Studio Laptop's screen shows the same code. If it differs, decline."),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('cast-offer-first-contact')), findsOneWidget);
       expect(find.byKey(const ValueKey('cast-offer-replaces')), findsNothing);
       await cast.setReceiving(false);

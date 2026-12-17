@@ -246,9 +246,15 @@ class _ScanPageState extends State<ScanPage>
     if (_castAttempt == null) return null;
     final mine = tracker?.sending.where((c) => !_castBefore.contains(c.id)).firstOrNull;
     if (mine == null) return l.castScanConnecting;
-    return tracker!.phaseOf(mine.id) == CastSendingPhase.waitingApproval
+    if (tracker!.phaseOf(mine.id) != CastSendingPhase.waitingApproval) {
+      return l.castPhaseConnecting(mine.target.name);
+    }
+    // A scanned cast carries its code, so it is rarely asked about; when it is (it replaces a
+    // cast that is showing), the security code is what to compare with the other screen.
+    final sas = tracker.sasOf(mine.id);
+    return sas == null
         ? l.castPhaseWaiting(mine.target.name)
-        : l.castPhaseConnecting(mine.target.name);
+        : l.castScanWaitingSas(mine.target.name, KdSafetyCode.format(sas));
   }
 
   Future<void> _present(String text, QrAction action) async {

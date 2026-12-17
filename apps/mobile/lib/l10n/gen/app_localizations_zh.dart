@@ -2516,7 +2516,37 @@ class AppLocalizationsZh extends AppLocalizations {
   String get castEndedRemote => '对方结束了投屏。';
 
   @override
+  String get castEndedBroadcast => '屏幕直播已结束。';
+
+  @override
   String get castEndedOther => '和对方设备的连接已断开。';
+
+  @override
+  String get nearbySasTitle => '安全码';
+
+  @override
+  String nearbySasSenderHint(String name) {
+    return '请 $name 先确认它屏幕上显示的是同一个码，再点「允许」。';
+  }
+
+  @override
+  String nearbySasReceiverHint(String name) {
+    return '确认 $name 屏幕上显示的是同一个码。如果不一致，请拒绝。';
+  }
+
+  @override
+  String get castEndedReplaced => '对方接收了另一台设备的投屏，这次投屏已结束。';
+
+  @override
+  String get castErrorReplacedTitle => '对方改为接收另一台设备的投屏';
+
+  @override
+  String get castErrorReplacedBody => '你的投屏还在连接时，对方接收了另一台设备的投屏。想在那台设备上显示你的屏幕，请再投一次。';
+
+  @override
+  String castScanWaitingSas(String name, String code) {
+    return '等待 $name 确认 · 安全码 $code';
+  }
 
   @override
   String get castSendingTitle => '正在投屏';
@@ -3160,6 +3190,11 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String secondSessionDisplay(String name) {
     return '这台设备是 $name 的副屏';
+  }
+
+  @override
+  String secondSessionSideRate(String side, int width, int height, int rate) {
+    return '主屏$side · $width × $height · $rate Hz';
   }
 
   @override

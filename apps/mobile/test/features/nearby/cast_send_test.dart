@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
@@ -66,6 +68,9 @@ void main() {
       await _settle(tester);
       expect(_phase(tester), 'Waiting for Living Room PC to accept…');
       expect(find.text('Ask them to tap Allow on their screen.'), findsOneWidget);
+      // Allowed by something other than a person: there is no code to compare.
+      expect(find.byKey(const ValueKey('cast-sas')), findsNothing);
+      expect(find.text('Security code'), findsNothing);
 
       fake.goLive();
       await tester.pumpAndSettle();
@@ -189,6 +194,67 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets(
+      'a cast that a person has to allow shows its security code, in the sheet, the list and the bar',
+      (
+        tester,
+      ) async {
+        final fake = await _open(tester);
+        await _openSheet(tester, 'tablet');
+        await tester.tap(find.byKey(const ValueKey('cast-start')));
+        await _settle(tester);
+        expect(find.byKey(const ValueKey('cast-sas')), findsNothing);
+
+        fake.active.single.moveTo(CastSendingPhase.waitingApproval, sas: '314159');
+        await _settle(tester);
+        expect(tester.widget<Text>(find.byKey(const ValueKey('safety-code'))).data, '314  159');
+        expect(
+          find.text(
+            'Ask Kitchen Tablet to check that its screen shows the same code before it allows.',
+          ),
+          findsOneWidget,
+        );
+        // The page behind the sheet lists the cast with the code in a line, and the bar over every
+        // page keeps it in sight.
+        expect(find.byKey(const ValueKey('cast-sas-fake-1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('cast-bar-sas')), findsOneWidget);
+        expect(find.textContaining('314  159'), findsWidgets);
+
+        fake.goLive();
+        await _settle(tester);
+        expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+        expect(find.byKey(const ValueKey('cast-bar-sas')), findsNothing);
+        expect(find.byKey(const ValueKey('cast-sas-fake-1')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('cast-done')));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets('the bar over the pages shows a waiting cast only when there is a code', (
+      tester,
+    ) async {
+      final fake = await _open(tester);
+      final attempt = fake.startCast(
+        castTestTargets[1],
+        const CastOptions(source: castTestScreen),
+      );
+      // Giving up ends the attempt with an error that nobody here waits for.
+      unawaited(attempt.result.then<void>((_) {}, onError: (Object _) {}));
+      fake.active.single.moveTo(CastSendingPhase.waitingApproval);
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('cast-sending-bar')), findsNothing);
+
+      fake.active.single.moveTo(CastSendingPhase.waitingApproval, sas: '271828');
+      await _settle(tester);
+      expect(find.byKey(const ValueKey('cast-sending-bar')), findsOneWidget);
+      expect(find.text('Waiting for Kitchen Tablet to accept…'), findsWidgets);
+      expect(find.textContaining('Security code  271  828'), findsOneWidget);
+      // Cancel on the bar gives up the cast.
+      await tester.tap(find.byKey(const ValueKey('cast-bar-stop')));
+      await _settle(tester);
+      expect(fake.active, isEmpty);
+    });
+
     testWidgets('giving up while it connects ends the cast and goes back to the form', (
       tester,
     ) async {
@@ -227,6 +293,8 @@ void main() {
       (KdErrorCode.castPolicyDenied, 'Casting is turned off by policy', false),
       (KdErrorCode.castUnreachable, "Can't reach the other device", false),
       (KdErrorCode.nearAppClosed, "KubeDesk isn't open on the other computer", false),
+      // Another device's cast took the place of this one while it was still connecting.
+      ('replaced', 'The other device switched to another cast', false),
     ];
     for (final (code, title, codeRelated) in cases) {
       testWidgets('$code is told, with the way on', (tester) async {
@@ -308,6 +376,43 @@ void main() {
       await tester.tap(find.text('Dismiss'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('cast-end-note')), findsNothing);
+    });
+
+    testWidgets('one that another device replaced says so', (tester) async {
+      final fake = await live(tester);
+      fake.active.single.moveTo(CastSendingPhase.ended, reason: 'replaced');
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Living Room PC: The other device started receiving a cast from another device, so this cast has ended.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('each way a cast can end is told in its own words', (tester) async {
+      final fake = await live(tester);
+      const ways = <String, String>{
+        'network': 'The connection to the other device ended.',
+        'normal': 'The other device stopped the cast.',
+        KdErrorCode.castPolicyDenied: 'Casting is turned off by policy',
+        KdErrorCode.nearAppClosed: "KubeDesk isn't open on the other computer",
+        'something_new': 'The connection to the other device ended.',
+      };
+      var first = true;
+      for (final entry in ways.entries) {
+        if (!first) {
+          fake.startCast(castTestTargets[0], const CastOptions(source: castTestScreen));
+          fake.goLive();
+          await tester.pumpAndSettle();
+        }
+        first = false;
+        fake.active.single.moveTo(CastSendingPhase.ended, reason: entry.key);
+        await tester.pumpAndSettle();
+        expect(find.text('Living Room PC: ${entry.value}'), findsOneWidget, reason: entry.key);
+        await tester.tap(find.text('Dismiss'));
+        await tester.pumpAndSettle();
+      }
     });
 
     testWidgets('one that this phone stopped leaves no note', (tester) async {

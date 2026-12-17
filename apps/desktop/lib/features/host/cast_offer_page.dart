@@ -187,6 +187,17 @@ class _CastOfferPageState extends State<CastOfferPage> {
                           title: l.castOfferReplaces,
                         ),
                       ],
+                      // A cast that a person allows has a code the sender shows too: it tells that
+                      // the one who asks is the one the sender chose.
+                      if (offer.sas.isNotEmpty) ...[
+                        const SizedBox(height: KdTokens.s12),
+                        KdSafetyCode(
+                          key: const ValueKey('cast-offer-sas'),
+                          code: offer.sas,
+                          title: l.nearbySasTitle,
+                          hint: l.nearbySasReceiverHint(offer.fromName),
+                        ),
+                      ],
                       const SizedBox(height: KdTokens.s12),
                       KdCard(
                         padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16, vertical: 14),

@@ -237,6 +237,56 @@ void main() {
       expect(find.textContaining('Waiting for the other side to accept'), findsOneWidget);
     });
 
+    testWidgets('while the other side is asked to allow, the security code is there to compare', (
+      tester,
+    ) async {
+      final fake = FakeSecondScreen();
+      await _page(tester, second: fake);
+      await _openUse(tester, _tablet);
+      await tester.tap(find.byKey(const ValueKey('second-use-start')));
+      await flush(tester);
+      expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+
+      fake.waitForApproval(sas: '314159');
+      await flush(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        tester.widget<Text>(_inDialog(find.byKey(const ValueKey('safety-code'))).first).data,
+        '314  159',
+      );
+      expect(
+        _inDialog(
+          find.text(
+            'Ask Kitchen Tablet to check that its screen shows the same code before it allows.',
+          ),
+        ),
+        findsOneWidget,
+      );
+      // The list behind the dialog has it too, in a line.
+      expect(find.byKey(ValueKey('second-sas-${fake.current.single.id}')), findsOneWidget);
+
+      fake.connect();
+      await flush(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+    });
+
+    testWidgets('a second screen that goes in without being allowed by a person shows no code', (
+      tester,
+    ) async {
+      final fake = FakeSecondScreen();
+      await _page(tester, second: fake);
+      await _openUse(tester, _tablet);
+      await tester.tap(find.byKey(const ValueKey('second-use-start')));
+      await flush(tester);
+      fake.waitForApproval();
+      await flush(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Waiting for Kitchen Tablet to accept…'), findsWidgets);
+      expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+      expect(find.textContaining('Security code'), findsNothing);
+    });
+
     testWidgets('Cancel while connecting gives up and goes back to the form', (tester) async {
       final fake = FakeSecondScreen();
       await _page(tester, second: fake);
@@ -319,6 +369,26 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('side-top')));
       await tester.pumpAndSettle();
       expect(fake.sideOf(session.id), SecondScreenSide.top);
+    });
+
+    testWidgets('says the refresh rate after the size when the computer reports it', (
+      tester,
+    ) async {
+      final fake = FakeSecondScreen();
+      await _page(tester, second: fake);
+      fake.useAsSecondScreen(castTestTargets[1], side: SecondScreenSide.right);
+      fake.connect(width: 2732, height: 2048, refreshHz: 120);
+      await flush(tester);
+      expect(
+        find.textContaining('Right of the main screen · 2732 × 2048 · 120 Hz'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('has no rate where the computer does not say one', (tester) async {
+      final (_, _) = await live(tester);
+      expect(find.textContaining('Left of the main screen · 2560 × 1440'), findsOneWidget);
+      expect(find.textContaining(' Hz'), findsNothing);
     });
 
     testWidgets('stops it', (tester) async {
@@ -440,6 +510,31 @@ void main() {
       await flush(tester);
       await tester.pump(const Duration(milliseconds: 300));
       expect(_inDialog(find.text('No virtual display driver')), findsOneWidget);
+    });
+
+    testWidgets('shows the code that the computer shows too, while it is asked to allow', (
+      tester,
+    ) async {
+      final fake = await open(tester);
+      await tester.enterText(find.byKey(const ValueKey('second-id')), '482 113 906');
+      await tester.tap(find.byKey(const ValueKey('second-connect')));
+      await flush(tester);
+      fake.stage(SessionStateKind.authenticating);
+      await flush(tester);
+      expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+
+      fake.stage(SessionStateKind.waitingApproval);
+      fake.sas('271828');
+      await flush(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        tester.widget<Text>(_inDialog(find.byKey(const ValueKey('safety-code')))).data,
+        '271  828',
+      );
+      expect(
+        _inDialog(find.textContaining('to check that its screen shows the same code')),
+        findsOneWidget,
+      );
     });
 
     testWidgets('Cancel while connecting gives up', (tester) async {

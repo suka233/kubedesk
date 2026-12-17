@@ -31,6 +31,11 @@
     "zh": "这台设备是 {name} 的副屏",
     "placeholders": {"name": "String"}
   },
+  "secondSessionSideRate": {
+    "en": "{side} of the main screen · {width} × {height} · {rate} Hz",
+    "zh": "主屏{side} · {width} × {height} · {rate} Hz",
+    "placeholders": {"side": "String", "width": "int", "height": "int", "rate": "int"}
+  },
   "secondSessionSide": {
     "en": "{side} of the main screen · {width} × {height}",
     "zh": "主屏{side} · {width} × {height}",
