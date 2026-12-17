@@ -1598,6 +1598,7 @@ impl SecureSession {
                 .video_timing()
                 .and_then(|timing| timing.measurement.clone()),
             game_mode_control: None,
+            second_screen_pen: None,
             video_presentation: None,
         }
     }

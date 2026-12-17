@@ -40,6 +40,7 @@ message SessionMessage {
     SwitchInputSource switch_input_source = 37;
     RelativeMouseMove relative_mouse_move = 38;
     PositionlessInput positionless_input = 39;
+    PenEvent pen_event = 1000;
 
     CursorShape cursor_shape = 40;
     CursorPosition cursor_position = 41;
@@ -196,6 +197,10 @@ message Hello {
   bool app_view_window_choice = 884;
   // Supports one shared stage video stream for a seamless application.
   bool app_view_stage = 885;
+  // Dedicated display sessions only. The viewer sends pen input and the host injects it.
+  bool second_screen_pen = 1001;
+  // Supports mobile cast quality requests and decode pressure feedback.
+  bool mobile_display_latency = 1002;
   // Both peers must advertise this before sending cast messages. The dialing
   // peer advertises it when initiating a cast; the listening peer advertises
   // support independently of whether receiving is currently enabled.
@@ -257,6 +262,8 @@ message CastResult {
   Capabilities viewer = 917;
   repeated Permission granted_permissions = 918;
   bool second_screen_game_mode = 938;
+  bool second_screen_pen = 1001;
+  bool mobile_display_latency = 1002;
 }
 
 enum SecondScreenSide {
@@ -1550,6 +1557,27 @@ message MouseMove {
   uint64 display_id = 1;
   sint32 x = 2;
   sint32 y = 3;
+}
+
+enum PenPhase {
+  PEN_PHASE_UNSPECIFIED = 0;
+  PEN_PHASE_HOVER = 1;
+  PEN_PHASE_DOWN = 2;
+  PEN_PHASE_MOVE = 3;
+  PEN_PHASE_UP = 4;
+  PEN_PHASE_CANCEL = 5;
+  PEN_PHASE_LEAVE = 6;
+}
+
+message PenEvent {
+  uint64 display_id = 1003;
+  // Display-local physical pixels from the top left, like MouseMove.
+  float x = 1004;
+  float y = 1005;
+  PenPhase phase = 1006;
+  optional float pressure = 1007; // 0..1, only when available
+  optional sint32 tilt_x = 1008; // degrees from the perpendicular, -90..90
+  optional sint32 tilt_y = 1009;
 }
 
 // Signed motion in physical pixels, delivered on the ordered input channel.

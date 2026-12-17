@@ -1,23 +1,32 @@
 #import "include/KdTexturePlugin.h"
 #import <UIKit/UIKit.h>
 #import <CoreVideo/CoreVideo.h>
+#include <atomic>
 #include <dlfcn.h>
 #include "../../../../native/kd_texture.h"
+#include "MobileVideoDecoder.h"
 
 @interface KdPixelTexture : NSObject <FlutterTexture> {
   CVPixelBufferPoolRef _pool;
   CVPixelBufferRef _latest;
   uint32_t _width;
   uint32_t _height;
+  uint64_t _decoderGeneration;
 }
 @property(nonatomic) uint64_t submitted;
 @property(nonatomic) uint64_t consumed;
+@property(nonatomic) uint64_t surfaceSubmitted;
+@property(nonatomic) BOOL notificationPending;
 - (BOOL)submit:(const uint8_t*)bytes width:(uint32_t)width height:(uint32_t)height stride:(size_t)stride;
+- (void)bindDecoder:(uint64_t)generation;
+- (void)unbindDecoder:(uint64_t)generation;
+- (BOOL)submitVideo:(CVPixelBufferRef)frame generation:(uint64_t)generation;
 @end
 
 @implementation KdPixelTexture
 - (BOOL)submit:(const uint8_t*)bytes width:(uint32_t)width height:(uint32_t)height stride:(size_t)stride {
   @synchronized(self) {
+    if (_decoderGeneration != 0) return NO;
     if (!_pool || _width != width || _height != height) {
       if (_pool) CVPixelBufferPoolRelease(_pool);
       _pool = nullptr;
@@ -47,6 +56,25 @@
     return YES;
   }
 }
+- (void)bindDecoder:(uint64_t)generation {
+  @synchronized(self) { _decoderGeneration = generation; }
+}
+- (void)unbindDecoder:(uint64_t)generation {
+  @synchronized(self) {
+    if (_decoderGeneration == generation) _decoderGeneration = 0;
+  }
+}
+- (BOOL)submitVideo:(CVPixelBufferRef)frame generation:(uint64_t)generation {
+  @synchronized(self) {
+    if (_decoderGeneration != generation) return NO;
+    CVPixelBufferRetain(frame);
+    if (_latest) CVPixelBufferRelease(_latest);
+    _latest = frame;
+    self.submitted++;
+    self.surfaceSubmitted++;
+    return YES;
+  }
+}
 - (CVPixelBufferRef)copyPixelBuffer {
   @synchronized(self) {
     if (!_latest) return nullptr;
@@ -60,16 +88,60 @@
 }
 @end
 
-@interface KdTexturePlugin ()
+@interface KdTexturePlugin () <UIGestureRecognizerDelegate>
 @property(nonatomic, strong) id<FlutterTextureRegistry> registry;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber*, KdPixelTexture*>* textures;
 @property(nonatomic, strong) NSTimer* timer;
 @property(nonatomic) void* library;
 @property(nonatomic) KdFlutterPoll poll;
 @property(nonatomic) KdFlutterShutdown shutdown;
+@property(nonatomic, strong) NSNumber* previousIdleTimerDisabled;
+@property(nonatomic, weak) NSObject<FlutterPluginRegistrar>* registrar;
+@property(nonatomic, strong) FlutterMethodChannel* channel;
+@property(nonatomic, strong) UIGestureRecognizer* pencilHover;
 @end
 
 static __weak KdTexturePlugin* currentPlugin;
+
+static KdPixelTexture* texture_for(KdTexturePlugin* plugin, int64_t identifier) {
+  @synchronized(plugin.textures) { return plugin.textures[@(identifier)]; }
+}
+
+static void notify_frame(KdTexturePlugin* plugin, KdPixelTexture* texture, int64_t identifier) {
+  @synchronized(texture) {
+    if (texture.notificationPending) return;
+    texture.notificationPending = YES;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    @synchronized(texture) { texture.notificationPending = NO; }
+    if (texture_for(plugin, identifier) == texture) [plugin.registry textureFrameAvailable:identifier];
+  });
+}
+
+uint64_t KdBindVideoDecoder(int64_t identifier) {
+  @autoreleasepool {
+    static std::atomic<uint64_t> sequence{0};
+    auto* texture = texture_for(currentPlugin, identifier);
+    if (!texture) return 0;
+    const auto generation = sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    [texture bindDecoder:generation];
+    return generation;
+  }
+}
+
+void KdUnbindVideoDecoder(int64_t identifier, uint64_t generation) {
+  @autoreleasepool {
+    [texture_for(currentPlugin, identifier) unbindDecoder:generation];
+  }
+}
+
+bool KdSubmitVideoBuffer(int64_t identifier, uint64_t generation, CVPixelBufferRef buffer) {
+  auto* plugin = currentPlugin;
+  auto* texture = texture_for(plugin, identifier);
+  if (![texture submitVideo:buffer generation:generation]) return false;
+  notify_frame(plugin, texture, identifier);
+  return true;
+}
 
 int64_t kd_texture_register(void) {
   KdTexturePlugin* plugin = currentPlugin;
@@ -87,14 +159,9 @@ bool kd_texture_submit_bgra(int64_t identifier, const uint8_t* bytes, size_t len
       stride < size_t(width) * 4 || stride > SIZE_MAX / height || length < stride * height) return false;
   KdTexturePlugin* plugin = currentPlugin;
   if (!plugin) return false;
-  KdPixelTexture* texture;
-  @synchronized(plugin.textures) { texture = plugin.textures[@(identifier)]; }
+  auto* texture = texture_for(plugin, identifier);
   if (!texture || ![texture submit:bytes width:width height:height stride:stride]) return false;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    @synchronized(plugin.textures) {
-      if (plugin.textures[@(identifier)] == texture) [plugin.registry textureFrameAvailable:identifier];
-    }
-  });
+  notify_frame(plugin, texture, identifier);
   return true;
   }
 }
@@ -110,9 +177,42 @@ void kd_texture_unregister(int64_t identifier) {
   KdTexturePlugin* plugin = [[self alloc] init];
   plugin.registry = registrar.textures;
   plugin.textures = [NSMutableDictionary dictionary];
-  FlutterMethodChannel* channel = [FlutterMethodChannel methodChannelWithName:@"kubedesk/texture" binaryMessenger:registrar.messenger];
-  [registrar addMethodCallDelegate:plugin channel:channel];
+  plugin.registrar = registrar;
+  plugin.channel = [FlutterMethodChannel methodChannelWithName:@"kubedesk/texture" binaryMessenger:registrar.messenger];
+  [registrar addMethodCallDelegate:plugin channel:plugin.channel];
   [NSNotificationCenter.defaultCenter addObserver:plugin selector:@selector(applicationWillTerminate:) name:UIApplicationWillTerminateNotification object:nil];
+}
+- (void)setPencilHoverEnabled:(BOOL)enabled {
+  if (@available(iOS 16.1, *)) {
+    UIView* view = self.registrar.viewController.viewIfLoaded;
+    if (enabled && !self.pencilHover && view) {
+      UIHoverGestureRecognizer* hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self
+                                                                                action:@selector(onPencilHover:)];
+      hover.allowedTouchTypes = @[@(UITouchTypePencil)];
+      hover.cancelsTouchesInView = NO;
+      hover.delegate = self;
+      [view addGestureRecognizer:hover];
+      self.pencilHover = hover;
+    } else if (!enabled && self.pencilHover) {
+      [self.pencilHover.view removeGestureRecognizer:self.pencilHover];
+      self.pencilHover = nil;
+    }
+  }
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)recognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer*)other {
+  return recognizer == self.pencilHover || other == self.pencilHover;
+}
+- (void)onPencilHover:(UIHoverGestureRecognizer*)recognizer API_AVAILABLE(ios(16.1)) {
+  const CGPoint point = [recognizer locationInView:recognizer.view];
+  const BOOL left = recognizer.state == UIGestureRecognizerStateEnded ||
+                    recognizer.state == UIGestureRecognizerStateCancelled;
+  NSMutableDictionary* sample = [@{@"x": @(point.x), @"y": @(point.y), @"left": @(left)} mutableCopy];
+  if (@available(iOS 16.4, *)) {
+    sample[@"tilt"] = @(M_PI_2 - recognizer.altitudeAngle);
+    sample[@"orientation"] = @([recognizer azimuthAngleInView:recognizer.view] + M_PI_2);
+  }
+  [self.channel invokeMethod:@"pencilHover" arguments:sample];
 }
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
   if ([call.method isEqualToString:@"initialize"]) {
@@ -128,6 +228,11 @@ void kd_texture_unregister(int64_t identifier) {
       if (!initialize || !self.poll || !self.shutdown || !initialize(&callbacks)) {
         result([FlutterError errorWithCode:@"native_abi" message:@"The native texture ABI is incompatible" details:nil]); return;
       }
+      if (auto install = reinterpret_cast<KdFlutterSetMobileDecoderCallbacks>(
+              dlsym(self.library, "kd_flutter_set_mobile_decoder_callbacks"))) {
+        const auto decoder = KdVideoToolboxCallbacks();
+        install(&decoder);
+      }
       __weak KdTexturePlugin* weakSelf = self;
       self.timer = [NSTimer timerWithTimeInterval:0.004 repeats:YES block:^(NSTimer*) { KdTexturePlugin* owner = weakSelf; if (owner.poll) owner.poll(); }];
       [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
@@ -137,22 +242,40 @@ void kd_texture_unregister(int64_t identifier) {
     NSURL* directory = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
     [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
     result(directory.path);
+  } else if ([call.method isEqualToString:@"mobilePresentation"]) {
+    UIApplication* application = UIApplication.sharedApplication;
+    NSDictionary* arguments = call.arguments;
+    const BOOL keepAwake = [arguments[@"keepAwake"] boolValue];
+    [self setPencilHoverEnabled:keepAwake];
+    if (keepAwake) {
+      if (!self.previousIdleTimerDisabled) self.previousIdleTimerDisabled = @(application.idleTimerDisabled);
+      application.idleTimerDisabled = YES;
+    } else if (self.previousIdleTimerDisabled) {
+      application.idleTimerDisabled = self.previousIdleTimerDisabled.boolValue;
+      self.previousIdleTimerDisabled = nil;
+    }
+    NSInteger rate = self.registrar.viewController.viewIfLoaded.window.windowScene.screen.maximumFramesPerSecond;
+    result(@(rate));
   } else if ([call.method isEqualToString:@"permissions"]) {
     result(@{@"applicable": @NO, @"screenRecording": @NO, @"accessibility": @NO});
   } else if ([call.method isEqualToString:@"openSettings"]) {
     result([FlutterError errorWithCode:@"unsupported" message:@"This build supports controller mode" details:nil]);
   } else if ([call.method isEqualToString:@"diagnostics"]) {
-    uint64_t submitted = 0, consumed = 0;
-    @synchronized(self.textures) { for (KdPixelTexture* texture in self.textures.allValues) { @synchronized(texture) { submitted += texture.submitted; consumed += texture.consumed; } } }
-    result(@{@"textures": @(self.textures.count), @"submitted": @(submitted), @"consumed": @(consumed), @"dartPixelBytes": @0});
+    uint64_t submitted = 0, consumed = 0, surface = 0;
+    @synchronized(self.textures) { for (KdPixelTexture* texture in self.textures.allValues) { @synchronized(texture) { submitted += texture.submitted; consumed += texture.consumed; surface += texture.surfaceSubmitted; } } }
+    result(@{@"textures": @(self.textures.count), @"submitted": @(submitted), @"consumed": @(consumed), @"surfaceSubmitted": @(surface), @"dartPixelBytes": @0});
   } else { result(FlutterMethodNotImplemented); }
 }
 - (void)applicationWillTerminate:(NSNotification*)notification {
   (void)notification;
   [self.timer invalidate]; self.timer = nil;
+  [self setPencilHoverEnabled:NO];
+  if (self.previousIdleTimerDisabled) UIApplication.sharedApplication.idleTimerDisabled = self.previousIdleTimerDisabled.boolValue;
   if (self.shutdown) self.shutdown();
-  for (NSNumber* identifier in self.textures.allKeys) [self.registry unregisterTexture:identifier.longLongValue];
-  [self.textures removeAllObjects];
+  @synchronized(self.textures) {
+    for (NSNumber* identifier in self.textures.allKeys) [self.registry unregisterTexture:identifier.longLongValue];
+    [self.textures removeAllObjects];
+  }
   currentPlugin = nil;
   [NSNotificationCenter.defaultCenter removeObserver:self];
   // The engine may still retain generated FFI finalizers; keep the image loaded

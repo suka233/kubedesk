@@ -633,12 +633,19 @@ pub(super) async fn register_receiver(
 ) -> Result<(), BridgeError> {
     let inventory = displays(session.displays().await.map_err(kd_sdk::Error::from)?);
     let dedicated = session.second_screen();
-    let mut presentation = session
+    let diagnostics = session
         .take_diagnostics()
-        .and_then(|diagnostics| diagnostics.video_presentation)
         .ok_or_else(|| error(Status::Unreachable))?;
+    let mut presentation = diagnostics
+        .video_presentation
+        .ok_or_else(|| error(Status::Unreachable))?;
+    let pen = diagnostics.second_screen_pen;
     let texture_id = texture::register_video().await?;
     presentation.set_decode_target(texture::target(texture_id));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(factory) = texture::mobile::decoder_factory(texture_id) {
+        presentation.set_surface_decoder(factory);
+    }
     let id = session.session_id().to_owned();
     let mut display = inventory.first().map(|display| display.id).unwrap_or(1);
     let stats = session.statistics();
@@ -667,7 +674,8 @@ pub(super) async fn register_receiver(
         supports_multiple_displays: Some(false),
         can_add_virtual_display: Some(false),
         video_codecs: None,
-        game_mode: dedicated.as_ref().map(|_| session.game_mode().into()),
+        game_mode: (dedicated.is_some() || session.game_mode().supported)
+            .then(|| session.game_mode().into()),
         native_input_handle: None,
     };
     let (commands, mut inputs) = mpsc::channel::<ViewerCommand>(128);
@@ -685,10 +693,9 @@ pub(super) async fn register_receiver(
         },
     );
     let (kind, metadata) = if let Some(screen) = &dedicated {
-        (
-            "second_screen_incoming",
-            super::second_screen::session_json(screen),
-        )
+        let mut metadata = super::second_screen::session_json(screen);
+        metadata["supports_pen"] = json!(pen.is_some());
+        ("second_screen_incoming", metadata)
     } else {
         (
             "cast_incoming",
@@ -717,6 +724,9 @@ pub(super) async fn register_receiver(
         }
         let mut keys = BTreeSet::new();
         let mut buttons = BTreeSet::new();
+        if cfg!(any(target_os = "android", target_os = "ios")) && session.game_mode().supported {
+            let _ = session.set_game_mode(true, 60).await;
+        }
         let reply = loop {
             tokio::select! {
                 queued = close.recv() => break queued,
@@ -741,7 +751,17 @@ pub(super) async fn register_receiver(
                 Some((command, reply, _)) = inputs.recv() => {
                     let result = if command.kind == "view_only" {
                         session.set_view_only(command.down).await.map_err(kd_sdk::Error::from).map_err(Into::into)
+                    } else if command.kind == "game_mode" && cfg!(any(target_os = "android", target_os = "ios")) {
+                        let result = session.set_game_mode(command.down, command.code).await
+                            .map_err(kd_sdk::Error::from).map_err(Into::into);
+                        if result.is_ok() {
+                            emit(NativeEvent { kind: "game_mode".into(), session_id: id.clone(), game_mode: Some(session.game_mode().into()), ..Default::default() });
+                        }
+                        result
+                    } else if command.kind == "pen" {
+                        send_pen(pen.as_ref(), display, &command).await
                     } else if command.kind == "release" {
+                        if let Some(pen) = &pen { let _ = pen.release().await; }
                         let keys = std::mem::take(&mut keys);
                         let buttons = std::mem::take(&mut buttons);
                         for code in keys { let _ = session.send_input(kd_sdk::InputEvent::Key { code, down: false }).await; }
@@ -780,6 +800,32 @@ pub(super) async fn register_receiver(
         }
     });
     Ok(())
+}
+
+async fn send_pen(
+    pen: Option<&kd_sdk::unstable_internal::internal::kd_session::runtime::SecondScreenPen>,
+    display_id: u64,
+    command: &SessionCommand,
+) -> Result<(), BridgeError> {
+    use kd_core::internal::kd_proto::v1::{PenEvent, PenPhase};
+    let pen = pen.ok_or_else(|| BridgeError::unsupported("second screen pen"))?;
+    let invalid = || BridgeError::new("invalid_argument", "Invalid pen sample");
+    let (pressure, tilt_x, tilt_y) = serde_json::from_str(&command.text).map_err(|_| invalid())?;
+    let phase = PenPhase::try_from(command.code as i32)
+        .ok()
+        .filter(|phase| *phase != PenPhase::Unspecified)
+        .ok_or_else(invalid)?;
+    pen.send(PenEvent {
+        display_id,
+        x: command.x as f32,
+        y: command.y as f32,
+        phase: phase as i32,
+        pressure,
+        tilt_x,
+        tilt_y,
+    })
+    .await
+    .map_err(|error| kd_sdk::Error::from(kd_core::Error::from(error)).into())
 }
 
 async fn cast_audio(session: &kd_core::RemoteSession, payload: &str) -> Result<(), BridgeError> {

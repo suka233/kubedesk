@@ -924,14 +924,16 @@ class NativeKubeDeskClient
         _secondScreen.receive(jsonDecode(event.text) as Map<String, dynamic>);
       case 'second_screen_incoming':
         final info = event.session!;
+        final metadata = jsonDecode(event.text) as Map<String, dynamic>;
         final session = NativeRemoteSession(
           info,
           viewOnly: !info.inputAllowed,
           keyboardMode: _store.settings.keyboardMode,
+          supportsPen: metadata['supports_pen'] == true,
         );
         _sessions[session.sessionId] = session;
         _maintenance?.notifyActiveSessionCountChanged();
-        _secondScreen.receive(jsonDecode(event.text) as Map<String, dynamic>, session);
+        _secondScreen.receive(metadata, session);
       case 'cast_incoming':
         final info = event.session!;
         final metadata = jsonDecode(event.text) as Map<String, dynamic>;

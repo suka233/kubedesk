@@ -12,3 +12,9 @@ pub use error::{Error, Result};
 pub use kd_crypto::SessionRole as Role;
 #[cfg(feature = "runtime")]
 pub use runtime::{HostSession, SecureSession, ViewerSession};
+
+#[cfg(all(test, feature = "screen", feature = "input", not(target_os = "ios")))]
+extern crate self as kd_session;
+#[cfg(all(test, feature = "screen", feature = "input", not(target_os = "ios")))]
+#[path = "../tests/support/mod.rs"]
+mod test_support;

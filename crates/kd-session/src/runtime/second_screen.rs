@@ -33,8 +33,12 @@ pub fn second_screen_media(hello: &mut Hello) {
     }
     hello.second_screen_companion = false;
     hello.relative_mouse = false;
+    hello.game_mode |= hello.mobile_display_latency
+        && matches!(
+            hello.platform(),
+            kd_proto::v1::Platform::Android | kd_proto::v1::Platform::Ios
+        );
     hello.video_timing |= hello.game_mode;
-    hello.video_decode_feedback = false;
     hello.request_voice = false;
 }
 

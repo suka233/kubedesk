@@ -7,7 +7,7 @@ use std::{
 
 use kd_transport::QuicPathStats;
 
-use super::{GameModeControl, VideoMeasurement, VideoPresentation};
+use super::{GameModeControl, SecondScreenPen, VideoMeasurement, VideoPresentation};
 
 /// Transport and media measurements for the current session.
 #[derive(Clone, Debug, Default)]
@@ -38,6 +38,8 @@ pub struct SessionDiagnostics {
     pub video_measurement: Option<VideoMeasurement>,
     /// Game controls for viewer integrations using the internal session adapter.
     pub game_mode_control: Option<GameModeControl>,
+    /// Pen input on a dedicated display with a compatible host.
+    pub second_screen_pen: Option<SecondScreenPen>,
     /// Latest-frame access for an in-process desktop renderer.
     pub video_presentation: Option<VideoPresentation>,
 }

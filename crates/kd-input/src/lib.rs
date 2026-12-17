@@ -17,6 +17,13 @@ mod native;
 #[cfg(feature = "native")]
 pub use native::*;
 
+#[cfg(feature = "native")]
+mod pen;
+#[cfg(all(feature = "native", windows))]
+pub use pen::WindowsPen;
+#[cfg(feature = "native")]
+pub use pen::{PenPhase, PenSample, native_pen_available};
+
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod linux;
 #[cfg(all(feature = "uinput", target_os = "linux"))]

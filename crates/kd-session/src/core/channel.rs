@@ -325,6 +325,7 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
         Some(
             MouseMove(_)
             | RelativeMouseMove(_)
+            | PenEvent(_)
             | PositionlessInput(_)
             | MouseButton(_)
             | MouseWheel(_)

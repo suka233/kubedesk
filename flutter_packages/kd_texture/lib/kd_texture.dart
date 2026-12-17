@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -9,6 +10,44 @@ abstract final class KdTexture {
 
   static final _cursorPixels = Expando<Future<ByteData?>>();
   static int _cursorRequest = 0;
+
+  static final _pencilHover = StreamController<KdPencilHover>.broadcast(
+    onListen: () => _channel.setMethodCallHandler(_handlePlatformEvent),
+    onCancel: () => _channel.setMethodCallHandler(null),
+  );
+
+  static Future<void> _handlePlatformEvent(MethodCall call) async {
+    if (call.method != 'pencilHover') return;
+    final data = call.arguments as Map<Object?, Object?>;
+    _pencilHover.add(
+      KdPencilHover(
+        ui.Offset((data['x'] as num).toDouble(), (data['y'] as num).toDouble()),
+        left: data['left'] == true,
+        tilt: (data['tilt'] as num?)?.toDouble(),
+        orientation: (data['orientation'] as num?)?.toDouble(),
+      ),
+    );
+  }
+
+  /// Apple Pencil hover in Flutter view coordinates, on devices that report it.
+  static Stream<KdPencilHover> get pencilHover => _pencilHover.stream;
+
+  /// Requests the display's playback refresh rate and controls idle sleep.
+  /// Returns the platform's preferred refresh rate, if it could determine one.
+  static Future<double?> mobilePresentation({
+    required bool lowLatency,
+    required bool keepAwake,
+  }) async {
+    try {
+      final rate = await _channel.invokeMethod<num>('mobilePresentation', {
+        'lowLatency': lowLatency,
+        'keepAwake': keepAwake,
+      });
+      return rate?.toDouble();
+    } on MissingPluginException {
+      return null;
+    }
+  }
 
   /// Sets a native macOS or Windows cursor. The [hotspot] is in image pixels
   /// and [imageScale] is the number of source pixels per logical point.
@@ -71,4 +110,14 @@ abstract final class KdTexture {
   static Future<Map<String, Object?>> diagnostics() async => Map<String, Object?>.from(
     (await _channel.invokeMapMethod<String, Object?>('diagnostics'))!,
   );
+}
+
+/// An Apple Pencil hover sample in logical viewport coordinates.
+class KdPencilHover {
+  const KdPencilHover(this.position, {required this.left, this.tilt, this.orientation});
+
+  final ui.Offset position;
+  final bool left;
+  final double? tilt;
+  final double? orientation;
 }

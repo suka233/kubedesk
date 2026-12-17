@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_texture/kd_texture.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
@@ -33,6 +35,7 @@ import 'remote_picture.dart';
 import 'remote_surface.dart';
 import 'remote_text_input.dart';
 import 'scroll_bar.dart';
+import 'second_screen_input.dart';
 import 'session_assist.dart';
 import 'session_camera.dart';
 import 'session_clipboard.dart';
@@ -54,9 +57,16 @@ import 'view_controller.dart';
 /// engine and the keyboard bridges, and wires them to the session. Leaving
 /// the page (after a confirmation) ends the session.
 class SessionPage extends StatefulWidget {
-  const SessionPage({super.key, required this.session, this.voice, this.camera});
+  const SessionPage({
+    super.key,
+    required this.session,
+    this.voice,
+    this.camera,
+    this.secondScreen = false,
+  });
 
   final RemoteSession session;
+  final bool secondScreen;
 
   /// The camera interface to use; the running client's when null.
   final CameraClient? camera;
@@ -108,6 +118,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   late final RemoteViewController _view;
   late final SessionDisplayPrefs _display;
   late final TouchEngine _engine;
+  SecondScreenInput? _secondScreenInput;
+  StreamSubscription<KdPencilHover>? _pencilHover;
+  StreamSubscription<void>? _secondScreenGeometry;
   late final RemoteKeys _keys;
 
   /// The phone's own clipboard, where the app reads and writes it; null where the
@@ -175,7 +188,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _lastGrants = _live.grants?.value ?? const {};
     // The settings only give this session its starting display choices.
     final defaults = SettingsController.instance.value;
-    _view = RemoteViewController(initialScale: defaults.defaultScale);
+    _view = RemoteViewController(
+      initialScale: widget.secondScreen ? DisplayScale.fit : defaults.defaultScale,
+    );
     _display = SessionDisplayPrefs(defaults)..addListener(_onDisplayPrefs);
     _clip = _session.clipboard.appManaged
         ? SessionClipboard(
@@ -204,6 +219,37 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       initialCursor: _remotePointer,
       onHaptic: _onHaptic,
     )..viewOnly = _inputBlocked;
+    if (widget.secondScreen) {
+      final session = _session;
+      final input = SecondScreenInput(
+        view: _view,
+        mouse: SessionMouseSink(session),
+        platform: defaultTargetPlatform,
+        canSend: () => _live.connected && !_inputBlocked && _secondScreenInputMatchesPicture,
+        naturalScroll: () => _prefs.naturalScroll,
+        moveCursor: _engine.syncCursor,
+        pen: session is SecondScreenPenAccess ? session as SecondScreenPenAccess : null,
+      );
+      _secondScreenInput = input;
+      _live.displays.addListener(_onSecondScreenGeometry);
+      if (session case final SessionFrameGeometry geometry) {
+        _secondScreenGeometry = geometry.framePresentationChanges.listen(
+          (_) => _onSecondScreenGeometry(),
+        );
+      }
+      if (defaultTargetPlatform == TargetPlatform.iOS && input.pen?.supportsPen == true) {
+        _pencilHover = KdTexture.pencilHover.listen((event) {
+          final box = _surfaceKey.currentContext?.findRenderObject();
+          if (box is! RenderBox || !box.attached) return;
+          input.penHover(
+            box.globalToLocal(event.position),
+            left: event.left,
+            tilt: event.tilt,
+            orientation: event.orientation,
+          );
+        });
+      }
+    }
     _collab = SessionCollab.of(_session)
       ?..addListener(_onCollab)
       ..onBlocked = _onCollabBlocked;
@@ -277,6 +323,10 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _ws?.dispose();
     _display.dispose();
     _ime.hide();
+    unawaited(_pencilHover?.cancel());
+    unawaited(_secondScreenGeometry?.cancel());
+    if (widget.secondScreen) _live.displays.removeListener(_onSecondScreenGeometry);
+    _secondScreenInput?.dispose();
     _engine.dispose();
     _keys.dispose();
     _clip?.dispose();
@@ -355,7 +405,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   }
 
   /// The hint of [mode] has not been shown yet.
-  bool _coachDue(TouchMode mode) => !_coachOff && !_prefs.coachSeen(mode);
+  bool _coachDue(TouchMode mode) => !widget.secondScreen && !_coachOff && !_prefs.coachSeen(mode);
 
   /// Another touch mode was chosen: its hint comes up if it never did, and the
   /// hint of the old one, which says what the old gestures do, goes.
@@ -428,6 +478,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   void _applyInputBlock() {
     final blocked = _inputBlocked;
+    _secondScreenInput?.cancelAll();
     _engine
       ..cancelAll()
       ..viewOnly = blocked;
@@ -473,9 +524,30 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   }
 
   void _onDisplayChanged() {
+    _secondScreenInput?.cancelAll();
     _engine
       ..cancelAll()
       ..resetCursor();
+    if (mounted) setState(() {});
+  }
+
+  bool get _secondScreenInputMatchesPicture {
+    final session = _session;
+    if (session case final SessionFrameGeometry geometry) {
+      final displayed = geometry.presentedFrameSize;
+      final expected = _live.currentDisplay;
+      return expected != null &&
+          displayed != null &&
+          secondScreenPictureMatches(
+            displayed,
+            Size(expected.width.toDouble(), expected.height.toDouble()),
+          );
+    }
+    return true;
+  }
+
+  void _onSecondScreenGeometry() {
+    if (!_secondScreenInputMatchesPicture) _secondScreenInput?.cancelAll();
     if (mounted) setState(() {});
   }
 
@@ -501,6 +573,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     // A reconnect brings a new workspace: the old one is gone with its window.
     if (!_live.state.value.isClosed) _bindWorkspace();
     final state = _live.state.value;
+    if (state.kind != SessionStateKind.connected) _secondScreenInput?.cancelAll();
     if (state.kind == SessionStateKind.connected) _clip?.autoStart();
     if (!state.isClosed) {
       // The scroll bar and the veil follow whether the session is connected.
@@ -510,7 +583,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _engine.cancelAll();
     _ime.hide();
     _clip?.end();
-    if (state.closeReason == 'local' && !_leaving) {
+    if (state.closeReason == 'local' && !_leaving && !widget.secondScreen) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _leave());
     }
     if (mounted) setState(() => _keyboardOpen = false);
@@ -521,6 +594,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _clip?.onLifecycle(state);
     if (state == AppLifecycleState.resumed) return;
     // Fingers and keys cannot be tracked while the app is in the background.
+    _secondScreenInput?.cancelAll();
     _engine.cancelAll();
     _keys.releaseAll();
   }
@@ -953,6 +1027,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                       live: _live,
                       view: _view,
                       engine: _engine,
+                      secondScreenInput: _secondScreenInput,
                       showRemoteCursor: _display.showRemoteCursor,
                       collab: _collab,
                       follow: _follow,
