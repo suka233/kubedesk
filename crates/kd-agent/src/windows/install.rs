@@ -85,6 +85,10 @@ pub fn install_with_migration(directory: &Path, migrate_from: Option<&Path>) -> 
             "verify-user-channels.ps1",
             "uninstall.exe",
             "desktop",
+            // The installer adds these when it carries the virtual display driver.
+            "virtual-display-driver.ps1",
+            "virtual-display",
+            "virtual-display-install.log",
         ],
     )?;
     super::install_state::prepare_service_directory(directory)?;
