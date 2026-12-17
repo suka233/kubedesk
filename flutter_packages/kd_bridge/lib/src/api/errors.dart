@@ -13,6 +13,7 @@ abstract final class KdErrorCode {
   static const secondScreenBusy = 'secondScreenBusy';
   static const secondScreenRejected = 'secondScreenRejected';
   static const castUnreachable = 'castUnreachable';
+  static const nearAppClosed = 'nearAppClosed';
 
   /// A field value is invalid.
   static const invalidArgument = 'invalid_argument';

@@ -407,12 +407,33 @@ async fn a_missing_driver_returns_its_status_after_authentication_without_alloca
 
 #[tokio::test]
 async fn authenticated_companion_uses_physical_mode_and_ends_with_its_parent_or_switch() {
+    companion_path(false).await;
+}
+
+#[tokio::test]
+async fn installed_mac_companion_keeps_authorization_with_its_service_hosted_parent() {
+    companion_path(true).await;
+}
+
+async fn companion_path(installed: bool) {
     run(async {
         let dir = tempfile::tempdir().unwrap();
         let host = node(&dir, "Host", true);
         let device = node(&dir, "Display", false);
         let desktop = Fake::new();
-        let mut companions = device.second_screen_companions();
+        let console = if installed {
+            node(&dir, "Console", false)
+        } else {
+            device.clone()
+        };
+        let mut companions = console.second_screen_companions();
+        let _app = if installed {
+            device.route_near_to_desktop();
+            console.set_near_service_identity(Some(device.near_service_identity()));
+            Some(console.cast_desktop_listener().await.unwrap())
+        } else {
+            None
+        };
         let _listener = device
             .host_with_second_screen(
                 HostConfig {
@@ -432,6 +453,17 @@ async fn authenticated_companion_uses_physical_mode_and_ends_with_its_parent_or_
             )
             .await
             .unwrap();
+        let panel = if installed {
+            let endpoint = crate::near::Endpoint::new().unwrap();
+            let mut attachment = device.attach_near_desktop(endpoint.key()).unwrap();
+            Some(tokio::task::spawn_local(async move {
+                while let Some(offer) = attachment.next().await {
+                    endpoint.adopt(&console, offer).await.unwrap();
+                }
+            }))
+        } else {
+            None
+        };
         let mut a = host
             .connect_direct(
                 device.local_addr().unwrap(),
@@ -480,6 +512,10 @@ async fn authenticated_companion_uses_physical_mode_and_ends_with_its_parent_or_
         assert_eq!(desktop.0.borrow().creates, 2);
         assert_eq!(desktop.0.borrow().releases, 2);
         assert!(host.second_screen_preference(&a.peer().fingerprint).1);
+        if let Some(panel) = panel {
+            panel.abort();
+            let _ = panel.await;
+        }
     })
     .await;
 }
@@ -636,6 +672,149 @@ async fn disconnected_transport_keeps_the_same_lease_until_the_recovery_deadline
         tokio::time::resume();
         assert_eq!(desktop.0.borrow().releases, 1);
         let _ = task.await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn registered_service_hands_extended_display_to_the_console_and_releases_the_lease() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let server = kd_server::start(kd_server::Config {
+            data_dir: dir.path().join("server"),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+            public_url: "http://127.0.0.1:0".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let open = |name: &str| {
+            Node::new(NodeConfig {
+                data_dir: Some(dir.path().join(name)),
+                device_name: Some(name.into()),
+                server: Some(format!("http://{}", server.http_addr)),
+                server_key: Some(server.public_key().to_bytes()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let service = open("Service");
+        let console = open("Console");
+        let host = open("Sender");
+        let sender_service = open("Sender service");
+        host.state
+            .update(|state| state.host_security.allow_remote_virtual_displays = true)
+            .unwrap();
+        service.route_near_to_desktop();
+        let mut registered = service
+            .host(HostConfig {
+                id: Some("registered-display".into()),
+                pattern: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        sender_service.route_near_to_desktop();
+        let mut sender_registered = sender_service.host(HostConfig {
+            id: Some("registered-sender".into()), pattern: true, ..Default::default()
+        }).await.unwrap();
+        host.set_near_service_identity(Some(sender_service.near_service_identity()));
+        let mut requests = host.near_dialer();
+        let endpoint = crate::near::Endpoint::new().unwrap();
+        let mut sender_attachment = sender_service.attach_near_desktop(endpoint.key()).unwrap();
+        let app = host.clone();
+        let (retire_sender, mut sender_retired) = tokio::sync::oneshot::channel();
+        let sender_panel = tokio::task::spawn_local(async move {
+            let mut dials = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    Some(request) = requests.next() => { dials.spawn_local(sender_attachment.dial(request)); }
+                    Some(offer) = sender_attachment.next() => endpoint.adopt(&app, offer).await.unwrap(),
+                    Some(result) = dials.join_next(), if !dials.is_empty() => assert!(result.is_ok()),
+                    _ = &mut sender_retired => {
+                        drop(sender_attachment);
+                        while let Some(result) = dials.join_next().await {
+                            result.unwrap().unwrap();
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+        let mut listener = console.cast_desktop_listener().await.unwrap();
+        let mut casts = console.cast_incoming();
+        console.set_cast_screen(Some(screen())).unwrap();
+        console.set_near_service_identity(Some(service.near_service_identity()));
+        let attach_display = || {
+            let endpoint = crate::near::Endpoint::new().unwrap();
+            let mut attachment = service.attach_near_desktop(endpoint.key()).unwrap();
+            let desktop = console.clone();
+            tokio::task::spawn_local(async move {
+                while let Some(offer) = attachment.next().await {
+                    endpoint.adopt(&desktop, offer).await.unwrap();
+                }
+            })
+        };
+        let panel = attach_display();
+        let fake = Fake::new();
+        let sender = sender(&host, &fake);
+        let start = async || {
+            let code = console.cast_invite().unwrap().0;
+            sender.start_second_screen(
+                cast::Route::Server("registered-display".into()),
+                Some(Side::Left),
+                Some(&code),
+                || {},
+            ).await.unwrap()
+        };
+        let session = start().await;
+        assert_eq!(session.peer.public_key, service.public_key());
+        let mut remote = casts.recv().await.unwrap().session;
+        assert_eq!(remote.peer().public_key, sender_service.public_key());
+        verify_view(&mut remote).await;
+        session.set_side(Side::Bottom).await.unwrap();
+        let display = remote.second_screen().unwrap();
+        display
+            .update_screen(Screen {
+                pixel_width: 600,
+                pixel_height: 800,
+                ..screen()
+            })
+            .unwrap();
+        let updated = *display
+            .configuration()
+            .wait_for(|state| state.pixel_height == 800)
+            .await
+            .unwrap();
+        assert_eq!(updated.side(), Side::Bottom);
+        assert_eq!(fake.0.borrow().creates, 1);
+        panel.abort();
+        let _ = panel.await;
+        session.wait_ended().await;
+        assert_eq!(fake.0.borrow().releases, 1);
+        remote.wait_closed().await;
+
+        let panel = attach_display();
+        console.set_cast_screen(Some(screen())).unwrap();
+        let session = start().await;
+        let mut remote = casts.recv().await.unwrap().session;
+        verify_view(&mut remote).await;
+        retire_sender.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            sender_panel.await.unwrap();
+            assert_eq!(remote.wait_closed().await, "Closed(Normal)");
+            session.wait_ended().await;
+        })
+        .await
+        .expect("retiring the sender's panel closes the display and releases the lease");
+        assert_eq!(fake.0.borrow().releases, 2);
+        panel.abort();
+        let _ = panel.await;
+        listener.stop().await.unwrap();
+        sender_registered.stop().await.unwrap();
+        registered.stop().await.unwrap();
+        server.shutdown().await.unwrap();
     })
     .await;
 }

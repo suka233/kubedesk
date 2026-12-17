@@ -79,6 +79,9 @@ async fn serve_peer(
                 console_login: None,
                 interactive,
                 settings_read_only: !administrator,
+                near_console: interactive,
+                #[cfg(test)]
+                display_console: None,
             },
             valid,
             move |command| {

@@ -85,6 +85,14 @@ pub struct Snapshot {
     pub fraud_warnings_supported: bool,
     #[serde(default)]
     pub switch_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_identity: Option<kd_core::near::Identity>,
+    #[serde(default)]
+    pub display_lease_supported: bool,
+    #[serde(default)]
+    pub second_screen_policy: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub second_screens: Vec<kd_core::second_screen::Summary>,
     #[serde(default)]
     pub has_settings_pin: bool,
     #[serde(default)]
@@ -399,6 +407,25 @@ pub enum Command {
         text: String,
     },
     SwitchReady,
+    NearReady {
+        desktop: [u8; 32],
+    },
+    NearDiscovery {
+        cast: bool,
+        kvm: bool,
+    },
+    NearDial(kd_core::near::DialRequest),
+    NearSecondScreen {
+        session: String,
+        side: Option<i32>,
+    },
+    #[cfg(target_os = "macos")]
+    NearPlaybackWindow {
+        session: String,
+        title: Option<String>,
+    },
+    #[cfg(any(windows, test))]
+    DisplayLease(crate::display_lease::Request),
     SwitchCheck {
         direct: bool,
     },
@@ -500,6 +527,11 @@ pub enum PanelEvent {
     },
     Rejection(Rejection),
     ControlSwitch(kd_core::SwitchEvent),
+    NearOffer(Box<kd_core::near::Offer>),
+    NearDialFailed {
+        id: u64,
+        cast_status: i32,
+    },
 }
 
 /// A coarse connection refusal for the authenticated local panel.

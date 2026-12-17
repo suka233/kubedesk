@@ -93,6 +93,7 @@ pub struct Node {
     pub(crate) own: Weak<Self>,
     pub(crate) cast: crate::cast::Receiver,
     pub(crate) second_screen: crate::second_screen::Registry,
+    pub(crate) near: crate::near::State,
     pub(crate) cast_policy: Mutex<crate::policy::EffectivePolicy>,
     #[cfg(feature = "assist")]
     pub(crate) lan: Mutex<crate::host::LanAdvertisement>,
@@ -231,6 +232,7 @@ impl Node {
                 own: node.clone(),
                 cast: crate::cast::Receiver::default(),
                 second_screen: Default::default(),
+                near: Default::default(),
                 cast_policy: Mutex::new(crate::policy::EffectivePolicy::local(
                     &crate::HostPolicy::default(),
                 )),
@@ -690,7 +692,9 @@ impl Node {
         self.save_registration(id.clone())
             .await
             .inspect_err(|error| self.connection_failures.report("registration", error))?;
-        if self.cast_receiving() && previous_id.as_deref() != Some(id.as_str()) {
+        if (self.cast_receiving() || self.near_service())
+            && previous_id.as_deref() != Some(id.as_str())
+        {
             self.cast.codes.notify();
             #[cfg(feature = "assist")]
             if let Some(node) = self.own.upgrade() {
@@ -1052,6 +1056,7 @@ async fn route_incoming(
             .lock()
             .expect("KVM route poisoned")
             .clone()
+            .or_else(|| hosting.load(Ordering::Acquire).then_some(direct))
             .ok_or(Error::Closed)?
     } else {
         loop {

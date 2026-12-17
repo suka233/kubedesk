@@ -219,6 +219,9 @@ async fn serve_control(
                         let pid = unsafe { GetProcessId(peer.process.as_raw_handle()) };
                         let session = peer.session;
                         let sid = peer.sid.clone();
+                        let display_console = (session == console.session
+                            && console.user.as_ref().is_some_and(|user| user.sid == sid))
+                        .then_some(session);
                         let authorized = move || {
                             peer.alive()
                                 && !stop.load(Ordering::Acquire)
@@ -249,6 +252,8 @@ async fn serve_control(
                                             console_login,
                                             interactive: true,
                                             settings_read_only: false,
+                                            near_console: display_console.is_some(),
+                                            display_console,
                                         },
                                         authorized,
                                         |_| Ok(()),

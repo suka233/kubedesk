@@ -304,6 +304,8 @@ impl Node {
             probes: Vec::new(),
             mode: ConnectionPath::Auto,
             kvm: false,
+            desktop_handoff: false,
+            companion_display: None,
         };
         let target = SwitchTarget {
             route,
@@ -968,10 +970,7 @@ impl Node {
                     },
                 )
             });
-        let recovery = candidate
-            .session
-            .recovery_handle()
-            .and_then(|recovery| recovery.subscribe());
+        let recovery = candidate.session.migration_status();
         let paths = crate::paths::start(
             self,
             &candidate.session,

@@ -171,6 +171,7 @@ async fn run(
                 Status::Busy => "castBusy",
                 Status::Unsupported => "castUnsupported",
                 Status::PolicyDenied => "castPolicyDenied",
+                Status::AppClosed => "nearAppClosed",
                 _ => "castUnreachable",
             };
         }

@@ -213,6 +213,22 @@ message Hello {
   bool second_screen_companion = 922;
   // Opts into an input-only keyboard and mouse sharing session.
   bool kvm = 940;
+  // Admission to a service-owned near endpoint, before feature authentication.
+  NearHello near = 980;
+}
+
+message NearHello {
+  NearStatus status = 981;
+  // The authenticated KVM endpoint vouches for this desktop's roster signing key.
+  bytes signing_key = 982;
+  // Proof of possession tied to the authenticated connection transcript.
+  bytes signing_proof = 983;
+}
+
+enum NearStatus {
+  NEAR_STATUS_UNSPECIFIED = 0;
+  NEAR_STATUS_APP_CLOSED = 1;
+  NEAR_STATUS_POLICY_DENIED = 2;
 }
 
 enum CastSourceKind {
@@ -253,6 +269,7 @@ enum CastStatus {
   CAST_STATUS_UNSUPPORTED = 6;
   CAST_STATUS_POLICY_DENIED = 7;
   CAST_STATUS_UNREACHABLE = 8;
+  CAST_STATUS_APP_CLOSED = 980;
 }
 
 message CastResult {
@@ -283,6 +300,7 @@ enum SecondScreenStatus {
   SECOND_SCREEN_STATUS_POLICY_DENIED = 6;
   SECOND_SCREEN_STATUS_BUSY = 7;
   SECOND_SCREEN_STATUS_REJECTED = 8;
+  SECOND_SCREEN_STATUS_APP_CLOSED = 980;
 }
 
 message SecondScreenSetup {
