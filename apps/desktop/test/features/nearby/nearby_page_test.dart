@@ -13,23 +13,26 @@ Finder _row(String id) => find.byKey(ValueKey('target-$id'));
 
 void main() {
   group('the way in', () {
-    testWidgets('the home header opens Nearby devices and the back button leaves it', (
+    testWidgets('the home header browses for devices only while Nearby is open', (
       tester,
     ) async {
-      await NearbyEnv.create(tester);
+      final env = await NearbyEnv.create(tester);
       await pumpNearby(tester, const HomePage());
 
       expect(find.byKey(const ValueKey('nearby-entry')), findsOneWidget);
+      expect(env.cast!.targetSubscriptions, 0);
       await tester.tap(find.byKey(const ValueKey('nearby-entry')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(HomeNavigation.route.value, HomeRoute.nearby);
       expect(find.byType(NearbyPage), findsOneWidget);
+      expect(env.cast!.targetSubscriptions, 1);
 
       await tester.tap(find.byKey(const ValueKey('nearby-back')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(HomeNavigation.route.value, HomeRoute.home);
+      expect(env.cast!.targetSubscriptions, 0);
     });
 
     testWidgets('a dot on the entry tells that this computer casts', (tester) async {

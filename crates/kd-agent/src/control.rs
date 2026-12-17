@@ -68,6 +68,7 @@ struct Attachment {
 struct NearSessions {
     attachment: Option<kd_core::near::Attachment>,
     dials: JoinSet<(u64, kd_core::Result<()>)>,
+    browses: JoinSet<(u64, Result<serde_json::Value, Failure>)>,
 }
 
 impl Drop for NearSessions {
@@ -148,6 +149,7 @@ impl Panel {
             fraud_warnings_supported: true,
             switch_supported: true,
             near_identity: Some(node.near_service_identity()),
+            near_browse_supported: true,
             second_screen_policy: host.second_screen_policy_status() as i32,
             server: node.server_address().unwrap_or_default().into(),
             server_key: node.server_public_key()?.map(Vec::from),
@@ -970,6 +972,7 @@ impl Panel {
             Command::DisplayLease(_) => return Err(crate::display_lease::denied()),
             Command::NearReady { .. }
             | Command::NearDiscovery { .. }
+            | Command::NearBrowse { .. }
             | Command::NearDial(_)
             | Command::NearSecondScreen { .. } => return Err(near_denied()),
             #[cfg(target_os = "macos")]
@@ -1307,6 +1310,26 @@ impl Panel {
                             });
                             ServerMessage::Reply { id, result }
                         }
+                        Some(ClientMessage::Call { id, command: Command::NearBrowse { millis } }) => {
+                            let error = if near.attachment.is_none() {
+                                near_denied()
+                            } else if near.browses.len() >= 4 {
+                                Failure::new("busy", "Too many LAN discovery requests")
+                            } else {
+                                let node = self.node.clone();
+                                near.browses.spawn_local(async move {
+                                    let result = node
+                                        .discover_lan_with_status(Duration::from_millis(millis.min(2000)))
+                                        .await
+                                        .map_err(core_error)
+                                        .and_then(|devices| serde_json::to_value(devices)
+                                            .map_err(|error| Failure::new("internal", &error.to_string())));
+                                    (id, result)
+                                });
+                                continue;
+                            };
+                            ServerMessage::Reply { id, result: Err(error) }
+                        }
                         Some(ClientMessage::Call { id, command: Command::NearDial(request) }) => {
                             let result = near.attachment.as_ref().ok_or_else(near_denied).and_then(|attachment| {
                                 if near.dials.len() >= 16 { return Err(Failure::new("busy", "Too many near sessions")); }
@@ -1380,6 +1403,10 @@ impl Panel {
                     Some(Ok((id, Err(error)))) => ServerMessage::Event(PanelEvent::NearDialFailed {
                         id, cast_status: kd_core::cast::status(&error) as i32,
                     }),
+                    _ => continue,
+                },
+                result = near.browses.join_next(), if !near.browses.is_empty() => match result {
+                    Some(Ok((id, result))) => ServerMessage::Reply { id, result },
                     _ => continue,
                 },
                 state = states.changed() => {

@@ -1,7 +1,7 @@
 #[cfg(feature = "assist")]
 use crate::{Error, Node, Result};
 #[cfg(feature = "assist")]
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 #[cfg(feature = "screen")]
 pub use kd_capture::camera::{
@@ -16,7 +16,12 @@ pub use kd_session::runtime::{CameraHandle, CameraPhase, CameraState};
 pub use kd_assist::audio::{AudioBackend, Capture as AudioCapture, NativeAudio, Playback};
 /// LAN hints are not trusted identities; the resulting session still runs Noise and TOFU.
 #[cfg(feature = "assist")]
-pub use kd_assist::lan::{Advertisement, LanDevice};
+pub use kd_assist::lan::{Advertisement, LanDevice, LanStatus};
+/// A console's browse operation on the authenticated service connection.
+#[cfg(feature = "assist")]
+pub type ServiceLanBrowser = Arc<
+    dyn Fn(Duration) -> futures::future::BoxFuture<'static, Result<Vec<LanStatus>>> + Send + Sync,
+>;
 #[cfg(feature = "audio")]
 pub use kd_assist::voice::{
     FRAME_SAMPLES as VOICE_FRAME_SAMPLES, Frame as VoiceFrame, MicrophonePermission, NativeVoice,
@@ -38,7 +43,31 @@ impl Node {
         if self.proxy().is_some() {
             return Ok(Vec::new());
         }
-        Ok(kd_assist::lan::discover(duration).await?)
+        Ok(self
+            .discover_lan_with_status(duration)
+            .await?
+            .into_iter()
+            .map(|entry| entry.device)
+            .collect())
+    }
+
+    /// Lets an attached installed service browse for this console, which then opens no mDNS socket.
+    pub fn set_service_lan_browser(&self, browser: Option<ServiceLanBrowser>) {
+        *self.near.browser.lock().expect("LAN browser poisoned") = browser;
+    }
+
+    /// Lists unverified LAN device hints with their advertised cast status.
+    pub async fn discover_lan_with_status(&self, duration: Duration) -> Result<Vec<LanStatus>> {
+        let browser = self
+            .near
+            .browser
+            .lock()
+            .expect("LAN browser poisoned")
+            .clone();
+        match browser {
+            Some(browser) => browser(duration).await,
+            None => Ok(kd_assist::lan::discover_with_status(duration).await?),
+        }
     }
     /// Stores encrypted-session hardware metadata under an authenticated device ID.
     pub fn remember_macs(&self, id: &str, macs: Vec<[u8; 6]>) -> Result<()> {

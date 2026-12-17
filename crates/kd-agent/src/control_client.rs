@@ -77,6 +77,7 @@ pub struct Client {
     reconnect_supported: bool,
     claim_supported: bool,
     fraud_warnings_supported: bool,
+    near_browse_supported: bool,
 }
 impl Client {
     /// Connects to the platform service. Does not start or install a service.
@@ -153,6 +154,7 @@ impl Client {
         let reconnect_supported = snapshot.reconnect_supported;
         let claim_supported = snapshot.claim_supported;
         let fraud_warnings_supported = snapshot.fraud_warnings_supported;
+        let near_browse_supported = snapshot.near_browse_supported;
         let (states, receiver) = watch::channel(snapshot);
         let (events, _) = broadcast::channel(128);
         let event_sender = events.clone();
@@ -196,6 +198,7 @@ impl Client {
                 reconnect_supported,
                 claim_supported,
                 fraud_warnings_supported,
+                near_browse_supported,
             },
             receiver,
         ))
@@ -204,6 +207,19 @@ impl Client {
     /// Subscribes to live chat and throttled activity from this authenticated service.
     pub fn events(&self) -> broadcast::Receiver<PanelEvent> {
         self.events.subscribe()
+    }
+
+    /// Scans for unverified LAN devices through the attached service.
+    pub async fn browse_lan(&self, duration: Duration) -> Result<Vec<kd_core::LanStatus>, Failure> {
+        if !self.near_browse_supported {
+            return Err(Failure::new(
+                "unsupported",
+                "The service cannot browse the LAN",
+            ));
+        }
+        let millis = duration.as_millis().min(2000) as u64;
+        let result = self.call(Command::NearBrowse { millis }).await?;
+        serde_json::from_value(result).map_err(|error| Failure::new("internal", &error.to_string()))
     }
 
     /// Executes an ordered host operation. A disconnected service never falls through to another host.

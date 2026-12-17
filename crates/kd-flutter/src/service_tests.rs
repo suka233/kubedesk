@@ -65,7 +65,20 @@ async fn fake_service(
                     let Some(request) = request else { break; };
                     let call = &request["Call"];
                     calls.send(call["command"].clone()).unwrap();
-                    let result = if call["command"]["kind"] == "RefreshPassword" { json!({"Ok":"service-next"}) } else { json!({"Ok":null}) };
+                    let result = match call["command"]["kind"].as_str() {
+                        Some("RefreshPassword") => json!({"Ok":"service-next"}),
+                        Some("NearBrowse") => json!({"Ok":[{
+                            "device": {
+                                "id": "example-screen",
+                                "name": "Example screen",
+                                "fingerprint": "example-fingerprint",
+                                "addresses": ["192.0.2.4:5000"]
+                            },
+                            "platform": "windows",
+                            "accepts_casts": true
+                        }]}),
+                        _ => json!({"Ok":null}),
+                    };
                     write(&mut writer, json!({"Reply":{"id":call["id"],"result":result}})).await;
                 }
                 changed = changes.changed() => {
@@ -134,6 +147,49 @@ fn state() -> Snapshot {
         agent_enabled: true,
         ..Default::default()
     }
+}
+
+#[test]
+fn service_console_browses_through_the_service_only_when_asked() {
+    kd_sdk::run(async {
+        let data = tempfile::tempdir().unwrap();
+        let mut root = Root {
+            service_directory: data.path().to_owned(),
+            ..Root::default()
+        };
+        let desk = KubeDesk::builder()
+            .data_dir(data.path().join("controller"))
+            .server("")
+            .listen("127.0.0.1:0".parse().unwrap())
+            .build()
+            .unwrap();
+        root.set_desk(Some(desk.clone()));
+        let (client, states, mut calls, _updates, task) = fake_service(Snapshot {
+            near_identity: Some(desk.core_node().near_service_identity()),
+            near_browse_supported: true,
+            ..state()
+        })
+        .await;
+        root.attach_service(client, states).await.unwrap();
+        assert_eq!(calls.try_recv().unwrap()["kind"], "NearReady");
+        assert_eq!(
+            calls.try_recv().unwrap(),
+            json!({"kind": "NearDiscovery", "cast": false, "kvm": false}),
+        );
+        assert!(calls.try_recv().is_err());
+
+        let (reply, response) = tokio::sync::oneshot::channel();
+        root.cast_call(cast::Request::Targets, reply).await;
+        let targets: Value = serde_json::from_str(&response.await.unwrap().unwrap()).unwrap();
+        assert_eq!(targets[0]["id"], "example-screen");
+        assert_eq!(targets[0]["accepts_casts"], true);
+        assert_eq!(
+            calls.try_recv().unwrap(),
+            json!({"kind": "NearBrowse", "millis": 2000}),
+        );
+        task.abort();
+    })
+    .unwrap();
 }
 
 #[test]

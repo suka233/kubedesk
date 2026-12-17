@@ -1409,7 +1409,27 @@ impl Root {
                 }
             }
         }
+        let near_browse = snapshot.near_browse_supported;
         self.info = Some(service.apply(snapshot)?);
+        // The service already has a firewall rule; browsing here would open mDNS in the app.
+        if let Some(desk) = &self.desk
+            && near_browse
+            && service.near.is_some()
+        {
+            let client = service.client.clone();
+            desk.core_node()
+                .set_service_lan_browser(Some(std::sync::Arc::new(move |duration| {
+                    let client = client.clone();
+                    Box::pin(async move {
+                        client.browse_lan(duration).await.map_err(|error| {
+                            kd_core::Error::Settings {
+                                code: "network",
+                                message: error.message,
+                            }
+                        })
+                    })
+                })));
+        }
         self.service = Some(service);
         self.update_near_discovery().await;
         #[cfg(any(windows, target_os = "linux"))]
@@ -1425,6 +1445,7 @@ impl Root {
     async fn service_lost(&mut self) {
         self.service = None;
         if let Some(desk) = &self.desk {
+            desk.core_node().set_service_lan_browser(None);
             desk.core_node().set_near_service_identity(None);
             desk.core_node().set_second_screen_service_backend(None);
         }

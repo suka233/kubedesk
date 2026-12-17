@@ -20,7 +20,7 @@ pub struct LanDevice {
 }
 
 /// A LAN device and its advertised cast status.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LanStatus {
     /// The existing LAN identity and endpoint hints.
     pub device: LanDevice,

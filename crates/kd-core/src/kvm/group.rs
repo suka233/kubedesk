@@ -208,7 +208,7 @@ impl Actor {
         }
         let network = self.network.clone();
         tokio::task::spawn_local(async move {
-            if let Ok(devices) = kd_assist::lan::discover(Duration::from_secs(1)).await {
+            if let Ok(devices) = node.discover_lan(Duration::from_secs(1)).await {
                 let _ = network.send(Network::Discovered(devices)).await;
             }
         });

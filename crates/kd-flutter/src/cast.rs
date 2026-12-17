@@ -489,7 +489,8 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
     };
     let (book, found) = tokio::join!(
         address_books,
-        core::discover_with_status(Duration::from_secs(2))
+        desk.core_node()
+            .discover_lan_with_status(Duration::from_secs(2))
     );
     let mut targets: BTreeMap<_, _> = book
         .into_iter()

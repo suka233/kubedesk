@@ -28,11 +28,6 @@ class CastHub extends ChangeNotifier {
     // What is sending already is known at once, not when the first report arrives.
     _onSending(cast.currentSending);
     _sendingSub = cast.sending.listen(_onSending);
-    _targetsSub = cast.targets.listen((list) {
-      _targets = list;
-      _targetsKnown = true;
-      notifyListeners();
-    }, onError: (Object _) {});
   }
 
   static final Expando<CastHub> _hubs = Expando('CastHub');
@@ -46,7 +41,8 @@ class CastHub extends ChangeNotifier {
   final CastApi cast;
   late final StreamSubscription<CastReceiverState> _receiverSub;
   late final StreamSubscription<List<CastSending>> _sendingSub;
-  late final StreamSubscription<List<CastTarget>> _targetsSub;
+  StreamSubscription<List<CastTarget>>? _targetsSub;
+  int _targetWatchers = 0;
   CastReceiverState _receiver;
   List<CastTarget> _targets = const [];
   bool _targetsKnown = false;
@@ -60,6 +56,23 @@ class CastHub extends ChangeNotifier {
 
   /// Whether the first list of devices has come.
   bool get targetsKnown => _targetsKnown;
+
+  /// Browses while a Nearby page needs targets. Call the returned function on dispose.
+  VoidCallback watchTargets() {
+    _targetWatchers++;
+    _targetsSub ??= cast.targets.listen((list) {
+      _targets = list;
+      _targetsKnown = true;
+      notifyListeners();
+    }, onError: (Object _) {});
+    return () {
+      if (--_targetWatchers > 0) return;
+      unawaited(_targetsSub?.cancel());
+      _targetsSub = null;
+      _targets = const [];
+      _targetsKnown = false;
+    };
+  }
 
   /// Casts that have not ended, in the order they started.
   List<CastSending> get sending => [for (final t in _tracked.values) t.cast];
@@ -131,7 +144,7 @@ class CastHub extends ChangeNotifier {
   void dispose() {
     unawaited(_receiverSub.cancel());
     unawaited(_sendingSub.cancel());
-    unawaited(_targetsSub.cancel());
+    unawaited(_targetsSub?.cancel());
     for (final t in _tracked.values) {
       unawaited(t.sub?.cancel());
     }

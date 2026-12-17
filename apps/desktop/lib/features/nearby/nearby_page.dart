@@ -34,9 +34,17 @@ class NearbyPage extends StatefulWidget {
 class _NearbyPageState extends State<NearbyPage> {
   final ScrollController _scroll = ScrollController();
   late final CastHub _hub = widget.hub ?? CastHub.current;
+  late final VoidCallback _stopWatchingTargets;
+
+  @override
+  void initState() {
+    super.initState();
+    _stopWatchingTargets = _hub.watchTargets();
+  }
 
   @override
   void dispose() {
+    _stopWatchingTargets();
     _scroll.dispose();
     super.dispose();
   }

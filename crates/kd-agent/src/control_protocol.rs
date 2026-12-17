@@ -87,6 +87,9 @@ pub struct Snapshot {
     pub switch_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near_identity: Option<kd_core::near::Identity>,
+    /// Whether this service can browse the LAN for an attached console.
+    #[serde(default)]
+    pub near_browse_supported: bool,
     #[serde(default)]
     pub display_lease_supported: bool,
     #[serde(default)]
@@ -413,6 +416,9 @@ pub enum Command {
     NearDiscovery {
         cast: bool,
         kvm: bool,
+    },
+    NearBrowse {
+        millis: u64,
     },
     NearDial(kd_core::near::DialRequest),
     NearSecondScreen {

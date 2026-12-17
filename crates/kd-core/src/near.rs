@@ -260,6 +260,8 @@ pub(crate) struct State {
     identity: Mutex<Option<Identity>>,
     pub(crate) incoming: Mutex<Option<mpsc::Sender<Incoming>>>,
     dialer: Mutex<Option<Arc<DialState>>>,
+    #[cfg(feature = "assist")]
+    pub(crate) browser: Mutex<Option<crate::ServiceLanBrowser>>,
 }
 
 /// Destination supplied by the authenticated desktop for a specific near feature.

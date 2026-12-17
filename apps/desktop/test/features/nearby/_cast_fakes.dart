@@ -121,6 +121,7 @@ class FakeCast implements CastApi {
 
   /// The list of devices has not come yet.
   bool searching;
+  int targetSubscriptions = 0;
 
   /// What every call of [startCast] was given: the target, the options and the code.
   final started = <({CastTarget target, CastOptions options, String? code})>[];
@@ -172,8 +173,11 @@ class FakeCast implements CastApi {
   Stream<CastOffer> get offers => const Stream.empty();
 
   @override
-  Stream<List<CastTarget>> get targets =>
-      searching ? StreamController<List<CastTarget>>().stream : Stream.value(targetList);
+  Stream<List<CastTarget>> get targets => Stream<List<CastTarget>>.multi((output) {
+    targetSubscriptions++;
+    if (!searching) output.add(targetList);
+    output.onCancel = () => targetSubscriptions--;
+  });
 
   @override
   Future<List<CastSource>> sources() async => sourceList;
