@@ -6,6 +6,7 @@ import type {
   AuditType,
   Device,
   Group,
+  NearbyPermissionKey,
   Policy,
   ServerInfo,
   ServerSettings,
@@ -15,6 +16,13 @@ import type {
 } from "@kubedesk/api-client";
 import type { LoginLogEntry } from "../app/access-api";
 import { DEMO_ACCOUNT } from "./demo-account";
+
+export const nearbyPermissionDefaults: Record<NearbyPermissionKey, boolean> = {
+  cast_send: true,
+  cast_receive: true,
+  second_screen: true,
+  kvm: true,
+};
 
 /** A user plus the secrets the real server would keep out of API responses. */
 export interface MockUser extends User {
@@ -712,6 +720,7 @@ export function createDb(now = Date.now()): MockDb {
     tunnel: false,
     restart: true,
     agent: false,
+    ...nearbyPermissionDefaults,
   };
   const globalPolicy: Policy = {
     allow_password_auth: true,
