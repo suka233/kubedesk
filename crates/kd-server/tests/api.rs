@@ -1126,6 +1126,8 @@ async fn users_groups_address_book_shares_entries_and_revocation() {
     fixture.server.shutdown().await.unwrap();
 }
 
+const NEARBY_PERMISSIONS: [&str; 4] = ["cast_send", "cast_receive", "second_screen", "kvm"];
+
 #[tokio::test]
 async fn policy_overrides_deletion_and_live_device_push() {
     let fixture = TestServer::new().await;
@@ -1135,6 +1137,11 @@ async fn policy_overrides_deletion_and_live_device_push() {
     assert_eq!(initial["fraud_warnings"], true);
     assert_eq!(initial["permissions"]["voice"], false);
     assert_eq!(initial["permissions"]["camera"], false);
+    for key in NEARBY_PERMISSIONS {
+        assert_eq!(initial["permissions"][key], true, "{key}");
+    }
+    let (status, value, _) = fixture.call("GET", "/policies/global", None).await;
+    assert_eq!((status, value), (StatusCode::OK, initial.clone()));
     let (_, group, _) = fixture
         .call(
             "POST",
@@ -1143,14 +1150,18 @@ async fn policy_overrides_deletion_and_live_device_push() {
         )
         .await;
     let group_id = group["id"].as_str().unwrap();
-    fixture
-        .call(
-            "PATCH",
-            &format!("/devices/{id}"),
-            Some(json!({"group_id":group_id})),
-        )
-        .await;
-    let _ = policy_event(&mut events).await;
+    assert_eq!(
+        fixture
+            .call(
+                "PATCH",
+                &format!("/devices/{id}"),
+                Some(json!({"group_id":group_id})),
+            )
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(policy_event(&mut events).await, initial);
     let path = format!("/policies/groups/{group_id}");
     assert_eq!(
         fixture.call("GET", &path, None).await.0,
@@ -1162,31 +1173,40 @@ async fn policy_overrides_deletion_and_live_device_push() {
     policy["recording"] = json!("always");
     policy["permissions"]["voice"] = json!(true);
     policy["permissions"]["camera"] = json!(true);
+    policy["permissions"]["cast_send"] = json!(false);
+    policy["permissions"]["second_screen"] = json!(false);
     assert_eq!(
         fixture.call("PUT", &path, Some(policy.clone())).await.0,
         StatusCode::OK
     );
     assert_eq!(policy_event(&mut events).await, policy);
     assert_eq!(fixture.call("GET", &path, None).await.1, policy);
+
+    let mut global = initial.clone();
+    global["fraud_warnings"] = json!(false);
+    global["permissions"]["cast_receive"] = json!(false);
+    global["permissions"]["kvm"] = json!(false);
+    let (status, value, _) = fixture
+        .call("PUT", "/policies/global", Some(global.clone()))
+        .await;
+    assert_eq!((status, value), (StatusCode::OK, global.clone()));
+    assert_eq!(policy_event(&mut events).await, policy);
+
     assert_eq!(
         fixture.call("DELETE", &path, None).await.0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(policy_event(&mut events).await, initial);
+    assert_eq!(policy_event(&mut events).await, global);
     assert_eq!(
         fixture.call("GET", &path, None).await.0,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        fixture
-            .call("PUT", "/policies/global", Some(policy.clone()))
-            .await
-            .0,
-        StatusCode::OK
-    );
-    assert_eq!(policy_event(&mut events).await, policy);
-    let mut old_policy = policy.clone();
+    let mut old_policy = global.clone();
     old_policy.as_object_mut().unwrap().remove("fraud_warnings");
+    let permissions = old_policy["permissions"].as_object_mut().unwrap();
+    for key in NEARBY_PERMISSIONS {
+        permissions.remove(key);
+    }
     assert_eq!(
         fixture
             .call("PUT", "/policies/global", Some(old_policy))
@@ -1194,25 +1214,37 @@ async fn policy_overrides_deletion_and_live_device_push() {
             .0,
         StatusCode::OK
     );
-    assert_eq!(policy_event(&mut events).await["fraud_warnings"], true);
-    policy["recording"] = json!("invalid");
+    assert_eq!(policy_event(&mut events).await, initial);
+    let mut invalid = policy.clone();
+    invalid["recording"] = json!("invalid");
     assert_eq!(
         fixture
-            .call("PUT", "/policies/global", Some(policy))
+            .call("PUT", "/policies/global", Some(invalid))
             .await
             .0,
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(
-        fixture
-            .call("GET", "/audit?type=policy_changed", None)
-            .await
-            .1["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        4
-    );
+    let (status, audit, _) = fixture
+        .call("GET", "/audit?type=policy_changed", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let events = audit["items"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    for detail in [
+        json!({"group_id":group_id,"policy":policy,"ip":"127.0.0.1"}),
+        json!({"group_id":null,"policy":global,"ip":"127.0.0.1"}),
+        json!({"group_id":group_id,"inherit_global":true,"ip":"127.0.0.1"}),
+        json!({"group_id":null,"policy":initial,"ip":"127.0.0.1"}),
+    ] {
+        assert!(
+            events.iter().any(|event| {
+                event["type"] == "policy_changed"
+                    && event["actor"]["user_id"] == fixture.admin_id
+                    && event["detail"] == detail
+            }),
+            "missing audit detail: {detail}"
+        );
+    }
     drop(device);
     fixture.server.shutdown().await.unwrap();
 }

@@ -125,7 +125,25 @@ impl SecureSession {
         }
     }
 
-    pub(super) async fn exchange_hello(&self, hello: &mut Hello) -> Result<Hello> {
+    /// Reads the authenticated peer's Hello before dispatching to a desktop owner.
+    #[doc(hidden)]
+    pub async fn take_near_hello(&self) -> Result<Hello> {
+        match self.recv_auth().await?.payload {
+            Some(Payload::Hello(hello)) => {
+                crate::core::validate_hello(&hello)?;
+                Ok(hello)
+            }
+            _ => Err(Error::Protocol("expected Hello")),
+        }
+    }
+
+    /// Retains an already-read Hello for the usual host authentication path.
+    #[doc(hidden)]
+    pub fn retain_near_hello(&mut self, hello: Hello) {
+        self.incoming_hello = Some(Box::new(hello));
+    }
+
+    pub(super) async fn exchange_hello(&mut self, hello: &mut Hello) -> Result<Hello> {
         crate::core::validate_hello(hello)?;
         let switch_credential = std::mem::take(&mut hello.switch_credential);
         self.control_sender()
@@ -134,12 +152,9 @@ impl SecureSession {
                 ..hello.clone()
             })))
             .await?;
-        match self.recv_auth().await?.payload {
-            Some(Payload::Hello(hello)) => {
-                crate::core::validate_hello(&hello)?;
-                Ok(hello)
-            }
-            _ => Err(Error::Protocol("expected Hello")),
+        match self.incoming_hello.take() {
+            Some(hello) => Ok(*hello),
+            None => self.take_near_hello().await,
         }
     }
 
@@ -222,7 +237,7 @@ impl SecureSession {
     }
 
     async fn host_auth_inner(
-        &self,
+        &mut self,
         hello: &mut Hello,
         policy: SharedAuthPolicy,
         delegate: &dyn HostDelegate,
@@ -457,13 +472,23 @@ impl SecureSession {
     }
 
     async fn viewer_auth_inner(
-        &self,
+        &mut self,
         hello: &mut Hello,
         delegate: &dyn ViewerDelegate,
     ) -> Result<SessionReady> {
         let switch_auth = !hello.switch_credential.is_empty();
         let peer_hello = self.exchange_hello(hello).await?;
         let second_screen = hello.second_screen_setup.as_deref().cloned();
+        if second_screen.is_some()
+            && peer_hello
+                .near
+                .as_ref()
+                .is_some_and(|near| near.status() == kd_proto::v1::NearStatus::AppClosed)
+        {
+            return Err(Error::SecondScreen(
+                kd_proto::v1::SecondScreenStatus::AppClosed,
+            ));
+        }
         if second_screen.is_some() && !(hello.second_screen && peer_hello.second_screen) {
             return Err(Error::SecondScreen(
                 kd_proto::v1::SecondScreenStatus::Unsupported,

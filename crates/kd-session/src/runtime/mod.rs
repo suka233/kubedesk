@@ -76,7 +76,9 @@ pub use media::advertise_camera;
 #[cfg(feature = "audio")]
 pub use media::{advertise_group_voice, advertise_voice};
 mod migration;
+mod near;
 pub use migration::{MigrationStatus, PathPreference, RecoveryHandle, overlay_is_faster};
+pub use near::{NearChannels, forward_near_session};
 #[cfg(feature = "recording")]
 mod recording;
 mod secure;
@@ -134,7 +136,8 @@ pub use video_timing::{
 pub use viewer::{
     AppViewInstanceState, AppViewKeyMapping, AppViewNotice, AppViewNoticeKind, AppViewStageLayout,
     AppViewState, CursorSnapshot, DisplayFrameReceiver, DisplayPresentationReceiver, FrameReceiver,
-    GameModeControl, MatchWindowState, PresentationFrame, PresentedFrame, SessionStats,
+    GameModeControl, MatchWindowState, PresentationFrame, PresentedFrame, SecondScreenPen,
+    SessionStats, SurfaceDecodeError, SurfaceDecoder, SurfaceDecoderFactory,
     VideoCodecSwitchResult, VideoPresentation, ViewerHandle, ViewerSession,
 };
 #[cfg(feature = "workspace")]

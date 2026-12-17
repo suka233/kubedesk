@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'cast.dart';
 import 'client.dart';
 import 'models.dart';
@@ -8,6 +10,33 @@ enum SecondScreenSide { left, right, top, bottom }
 enum SecondScreenRole { host, display }
 
 enum SecondScreenPhase { connecting, waitingApproval, live, reconnecting, ended }
+
+/// Contact and hover transitions for a single pen.
+enum PenPhase { hover, down, move, up, cancel, leave }
+
+/// One pen sample in the remote display's physical pixels.
+class PenSample {
+  const PenSample(this.position, this.phase, {this.pressure, this.tiltX, this.tiltY});
+
+  final Offset position;
+  final PenPhase phase;
+
+  /// Normalized pressure in the range 0 through 1, when available.
+  final double? pressure;
+
+  /// Degrees from the perpendicular toward the right and bottom of the screen.
+  final int? tiltX;
+  final int? tiltY;
+}
+
+/// Optional native pen input for a dedicated display session.
+abstract interface class SecondScreenPenAccess {
+  /// True when the host negotiated pen input. Other hosts use ordinary mouse input.
+  bool get supportsPen;
+
+  /// Sends one ordered sample on the session's input channel.
+  void sendPen(PenSample sample);
+}
 
 class SecondScreenHostSupport {
   const SecondScreenHostSupport({required this.supported, this.reason});

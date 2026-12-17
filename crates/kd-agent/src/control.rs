@@ -52,11 +52,30 @@ pub(crate) struct PanelPeer {
     pub console_login: Option<u64>,
     pub interactive: bool,
     pub settings_read_only: bool,
+    pub near_console: bool,
+    #[cfg(target_os = "macos")]
+    pub console_pid: Option<u32>,
+    #[cfg(any(windows, test))]
+    pub display_console: Option<u32>,
 }
 
 struct Attachment {
     id: u64,
     interactive: bool,
+}
+
+#[derive(Default)]
+struct NearSessions {
+    attachment: Option<kd_core::near::Attachment>,
+    dials: JoinSet<(u64, kd_core::Result<()>)>,
+}
+
+impl Drop for NearSessions {
+    fn drop(&mut self) {
+        drop(self.attachment.take());
+        // The retirement signal lets each dial finish closing its established links.
+        self.dials.detach_all();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -79,10 +98,13 @@ pub struct Panel {
     next_connection: Cell<u64>,
     epoch: u64,
     observer: RefCell<Option<AbortHandle>>,
+    near_checked_at: Cell<tokio::time::Instant>,
     fallback: Rc<dyn Fallback>,
     require_fixed: bool,
     switch_ready: Cell<bool>,
     switch_links: RefCell<JoinSet<()>>,
+    #[cfg(test)]
+    test_displays: RefCell<Option<Box<dyn kd_core::second_screen::Backend>>>,
     #[cfg(target_os = "linux")]
     drm_capture: RefCell<Option<(std::path::PathBuf, watch::Sender<bool>)>>,
 }
@@ -119,11 +141,14 @@ impl Panel {
         require_fixed: bool,
         fallback: Rc<dyn Fallback>,
     ) -> kd_core::Result<Rc<Self>> {
+        node.route_near_to_desktop();
         let mut snapshot = Snapshot {
             host_security: host.host_security(),
             host_security_supported: true,
             fraud_warnings_supported: true,
             switch_supported: true,
+            near_identity: Some(node.near_service_identity()),
+            second_screen_policy: host.second_screen_policy_status() as i32,
             server: node.server_address().unwrap_or_default().into(),
             server_key: node.server_public_key()?.map(Vec::from),
             device_name: node.name(),
@@ -165,10 +190,13 @@ impl Panel {
             next_connection: Cell::new(0),
             epoch: NEXT_HOST.fetch_add(1, Ordering::Relaxed),
             observer: RefCell::new(None),
+            near_checked_at: Cell::new(tokio::time::Instant::now()),
             fallback,
             require_fixed,
             switch_ready: Cell::new(false),
             switch_links: Default::default(),
+            #[cfg(test)]
+            test_displays: RefCell::new(None),
             #[cfg(target_os = "linux")]
             drm_capture: RefCell::new(None),
         });
@@ -652,8 +680,25 @@ impl Panel {
     fn refresh(&self) {
         while self.switch_links.borrow_mut().try_join_next().is_some() {}
         let now = wire::milliseconds(SystemTime::now());
+        let screens = self
+            .node
+            .second_screen_sessions()
+            .borrow()
+            .iter()
+            .map(kd_core::second_screen::Session::summary)
+            .collect();
+        let near_identity =
+            (self.near_checked_at.get().elapsed() >= Duration::from_secs(2)).then(|| {
+                self.near_checked_at.set(tokio::time::Instant::now());
+                self.node.near_service_identity()
+            });
         self.change(|state| {
             state.host_security = self.host.host_security();
+            state.second_screen_policy = self.host.second_screen_policy_status() as i32;
+            if let Some(identity) = near_identity {
+                state.near_identity = Some(identity);
+            }
+            state.second_screens = screens;
             state.update_settings_lock(self.host.settings_lock_state());
             state.has_fixed_password = self.host.has_fixed_password();
             state.incoming.retain(|request| {
@@ -921,6 +966,14 @@ impl Panel {
                     responder.set_available(true);
                 }
             }
+            #[cfg(any(windows, test))]
+            Command::DisplayLease(_) => return Err(crate::display_lease::denied()),
+            Command::NearReady { .. }
+            | Command::NearDiscovery { .. }
+            | Command::NearDial(_)
+            | Command::NearSecondScreen { .. } => return Err(near_denied()),
+            #[cfg(target_os = "macos")]
+            Command::NearPlaybackWindow { .. } => return Err(near_denied()),
             Command::SwitchCheck { direct } => {
                 self.require_switch_ready()?;
                 self.host
@@ -1065,6 +1118,11 @@ impl Panel {
                 console_login,
                 interactive: true,
                 settings_read_only: false,
+                near_console: true,
+                #[cfg(target_os = "macos")]
+                console_pid: None,
+                #[cfg(any(windows, test))]
+                display_console: windows_session,
             },
             authorized,
             |_| Ok(()),
@@ -1179,11 +1237,26 @@ impl Panel {
         };
         let mut events = self.events.subscribe();
         let mut states = self.states.subscribe();
+        let mut near = NearSessions::default();
+        #[cfg(target_os = "macos")]
+        let mut playback_windows = HashMap::new();
+        #[cfg(any(windows, test))]
+        let mut displays = peer
+            .display_console
+            .and_then(|session| self.display_leases(session));
         let state_message = |states: &mut watch::Receiver<Snapshot>| {
             let mut state = states
                 .borrow_and_update()
                 .for_panel(fraud_warnings_supported);
             state.settings_read_only = peer.settings_read_only;
+            if !peer.near_console || !live_events {
+                state.near_identity = None;
+                state.second_screens.clear();
+            }
+            #[cfg(any(windows, test))]
+            {
+                state.display_lease_supported = peer.display_console.is_some();
+            }
             if !peer.interactive {
                 state.incoming.clear();
                 state.confirmations.clear();
@@ -1218,6 +1291,63 @@ impl Panel {
                 request = incoming.recv() => {
                     if !valid() { break; }
                     match request {
+                        Some(ClientMessage::Call { id, command: Command::NearReady { desktop } }) => {
+                            let result = if !peer.near_console || !live_events {
+                                Err(near_denied())
+                            } else { self.node.attach_near_desktop(desktop).map(|attachment| {
+                                near.attachment = Some(attachment);
+                                serde_json::Value::Null
+                            }).map_err(core_error) };
+                            ServerMessage::Reply { id, result }
+                        }
+                        Some(ClientMessage::Call { id, command: Command::NearDiscovery { cast, kvm } }) => {
+                            let result = near.attachment.as_ref().ok_or_else(near_denied).map(|attachment| {
+                                attachment.discovery(cast, kvm);
+                                serde_json::Value::Null
+                            });
+                            ServerMessage::Reply { id, result }
+                        }
+                        Some(ClientMessage::Call { id, command: Command::NearDial(request) }) => {
+                            let result = near.attachment.as_ref().ok_or_else(near_denied).and_then(|attachment| {
+                                if near.dials.len() >= 16 { return Err(Failure::new("busy", "Too many near sessions")); }
+                                let request_id = request.id;
+                                let dial = attachment.dial(request);
+                                near.dials.spawn_local(async move { (request_id, dial.await) });
+                                Ok(serde_json::Value::Null)
+                            });
+                            ServerMessage::Reply { id, result }
+                        }
+                        Some(ClientMessage::Call { id, command: Command::NearSecondScreen { session, side } }) => {
+                            let result = if near.attachment.is_some() { self.second_screen(&session, side).await } else { Err(near_denied()) };
+                            ServerMessage::Reply { id, result }
+                        }
+                        #[cfg(target_os = "macos")]
+                        Some(ClientMessage::Call { id, command: Command::NearPlaybackWindow { session, title } }) => {
+                            let result = match (title, peer.console_pid, near.attachment.as_ref()) {
+                                (None, _, _) => { playback_windows.remove(&session); Ok(serde_json::Value::Null) }
+                                (Some(title), Some(pid), Some(attachment)) if attachment.owns_companion(&session) => {
+                                    match playback_windows.entry(session) {
+                                        std::collections::hash_map::Entry::Occupied(_) => Ok(serde_json::Value::Null),
+                                        std::collections::hash_map::Entry::Vacant(entry) => {
+                                            exclude_playback_window(pid, title).await.map(|window| {
+                                                entry.insert(window);
+                                                serde_json::Value::Null
+                                            })
+                                        }
+                                    }
+                                }
+                                _ => Err(near_denied()),
+                            };
+                            ServerMessage::Reply { id, result }
+                        }
+                        #[cfg(any(windows, test))]
+                        Some(ClientMessage::Call { id, command: Command::DisplayLease(request) }) => {
+                            let result = match &mut displays {
+                                Some(displays) => displays.call(request, &valid).await,
+                                None => Err(crate::display_lease::denied()),
+                            };
+                            ServerMessage::Reply { id, result }
+                        }
                         Some(ClientMessage::Call { id, command }) => {
                             let result = match permitted(&command) {
                                 Ok(()) => self.call(command, peer.console_login, fraud_warnings_supported).await,
@@ -1237,12 +1367,31 @@ impl Panel {
                         Err(_) => break,
                     }
                 }
+                offer = async {
+                    match &mut near.attachment {
+                        Some(near) => near.next().await,
+                        None => std::future::pending().await,
+                    }
+                } => match offer {
+                    Some(offer) => ServerMessage::Event(PanelEvent::NearOffer(Box::new(offer))),
+                    None => { near.attachment = None; continue; }
+                },
+                result = near.dials.join_next(), if !near.dials.is_empty() => match result {
+                    Some(Ok((id, Err(error)))) => ServerMessage::Event(PanelEvent::NearDialFailed {
+                        id, cast_status: kd_core::cast::status(&error) as i32,
+                    }),
+                    _ => continue,
+                },
                 state = states.changed() => {
                     if state.is_err() { break; }
                     state_message(&mut states)
                 }
                 _ = tick.tick() => {
                     if !valid() { break; }
+                    #[cfg(target_os = "macos")]
+                    playback_windows.retain(|id, _| near.attachment.as_ref().is_some_and(|attachment| attachment.owns_companion(id)));
+                    #[cfg(any(windows, test))]
+                    if let Some(displays) = &mut displays { displays.revoke_if_disabled().await; }
                     continue;
                 }
             };
@@ -1266,10 +1415,105 @@ impl Panel {
         }
         Ok(())
     }
+
+    async fn second_screen(
+        &self,
+        id: &str,
+        side: Option<i32>,
+    ) -> Result<serde_json::Value, Failure> {
+        let session = self
+            .node
+            .second_screen_sessions()
+            .borrow()
+            .iter()
+            .find(|session| session.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                Failure::new("secondScreenRejected", "The second screen already ended")
+            })?;
+        if let Some(side) = side {
+            let side = kd_core::second_screen::Side::try_from(side)
+                .map_err(|_| Failure::new("invalid_argument", "Invalid display side"))?;
+            session.set_side(side).await.map_err(core_error)?;
+        } else {
+            session.stop().await;
+        }
+        serde_json::to_value(session.summary())
+            .map_err(|error| Failure::new("internal", &error.to_string()))
+    }
+
+    #[cfg(any(windows, test))]
+    fn display_leases(&self, session: u32) -> Option<crate::display_lease::Leases> {
+        #[cfg(test)]
+        if let Some(backend) = self.test_displays.borrow_mut().take() {
+            let host = self.host.clone();
+            return Some(crate::display_lease::Leases::new(backend, move || {
+                host.second_screen_policy_status()
+            }));
+        }
+        #[cfg(windows)]
+        {
+            let host = self.host.clone();
+            Some(crate::display_lease::Leases::new(
+                Box::new(kd_core::second_screen::console_backend(session)),
+                move || host.second_screen_policy_status(),
+            ))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = session;
+            None
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_display_backend(&self, backend: Box<dyn kd_core::second_screen::Backend>) {
+        self.test_displays.replace(Some(backend));
+    }
 }
 
 fn switch_failure(error: SwitchError) -> Failure {
     Failure::new(error.code(), &error.to_string())
+}
+
+fn near_denied() -> Failure {
+    Failure::new(
+        "permission_denied",
+        "Near sessions require the current console application",
+    )
+}
+
+#[cfg(target_os = "macos")]
+async fn exclude_playback_window(
+    pid: u32,
+    title: String,
+) -> Result<kd_core::internal::kd_capture::AnnotationWindow, Failure> {
+    use kd_core::internal::kd_capture;
+    let refused = || {
+        Failure::new(
+            "secondScreenRejected",
+            "The companion playback window is unavailable",
+        )
+    };
+    if title.is_empty() || title.len() > 256 {
+        return Err(refused());
+    }
+    tokio::task::spawn_blocking(move || {
+        let windows = kd_capture::macos_all_desktop_windows().map_err(|_| refused())?;
+        let mut matches = windows
+            .into_iter()
+            .filter(|window| window.owner.pid == pid && window.title == title);
+        let window = matches
+            .next()
+            .filter(|_| matches.next().is_none())
+            .ok_or_else(refused)?;
+        let id = u32::try_from(window.id).map_err(|_| refused())?;
+        let guard = kd_capture::reserve_second_screen_window(id);
+        guard.exclude().map_err(|_| refused())?;
+        Ok(guard)
+    })
+    .await
+    .map_err(|_| refused())?
 }
 
 fn to_json(value: impl serde::Serialize) -> Result<serde_json::Value, Failure> {
@@ -1474,9 +1718,22 @@ pub fn listen_unix(
                 _ = &mut stopped => break,
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { break; };
-                    if !stream.peer_cred().is_ok_and(|peer| peer.uid() == uid) || !authorized() { continue; }
+                    let Ok(peer) = stream.peer_cred() else { continue; };
+                    if peer.uid() != uid || !authorized() { continue; }
                     let panel = panel.clone(); let authorized = authorized.clone();
-                    connections.spawn_local(async move { let _ = panel.serve(stream, authorized).await; });
+                    connections.spawn_local(async move {
+                        let _ = panel.serve_peer(stream, PanelPeer {
+                            session: None,
+                            console_login: None,
+                            interactive: true,
+                            settings_read_only: false,
+                            near_console: true,
+                            #[cfg(target_os = "macos")]
+                            console_pid: peer.pid().and_then(|pid| u32::try_from(pid).ok()),
+                            #[cfg(test)]
+                            display_console: None,
+                        }, authorized, |_| Ok(())).await;
+                    });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
             }

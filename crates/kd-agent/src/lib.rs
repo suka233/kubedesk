@@ -8,6 +8,8 @@ pub mod control_protocol;
 mod desktop_rpc;
 #[cfg(any(windows, test))]
 mod diagnostics;
+#[cfg(any(windows, test))]
+pub mod display_lease;
 pub mod helper;
 #[cfg(target_os = "linux")]
 pub mod linux;

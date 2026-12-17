@@ -105,6 +105,7 @@ void main() {
 
   NativeRemoteSession session({
     bool inputAllowed = true,
+    bool supportsPen = false,
     bool cursorFollow = false,
     bool appManagedClipboard = false,
     bool macShortcutMapping = true,
@@ -157,8 +158,43 @@ void main() {
       ],
     ),
     viewOnly: false,
+    supportsPen: supportsPen,
     keyboardMode: keyboardMode,
   );
+
+  test('native pen keeps contact boundaries and sends the latest waiting move', () async {
+    final remote = session(supportsPen: true);
+    addTearDown(remote.disposeStreams);
+    final down = Completer<void>();
+    api.handle = (command) async {
+      if (command.code == PenPhase.down.index + 1) await down.future;
+    };
+    remote.sendPen(const PenSample(ui.Offset(6, 7), PenPhase.down, pressure: 0.3));
+    await Future<void>.delayed(Duration.zero);
+    remote.sendPen(const PenSample(ui.Offset(8, 9), PenPhase.move, pressure: 0.4));
+    remote.sendPen(const PenSample(ui.Offset(10, 11), PenPhase.move, pressure: 0.5, tiltX: -12));
+    remote.sendKey(0x700e1, true);
+    remote.sendPen(const PenSample(ui.Offset(12, 13), PenPhase.move, pressure: 0.6));
+    remote.sendPen(const PenSample(ui.Offset(10, 11), PenPhase.up));
+    remote.sendPen(const PenSample(ui.Offset(20, 21), PenPhase.hover));
+    down.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      api.commands.map(
+        (command) => command.kind == 'pen' ? PenPhase.values[command.code - 1] : command.kind,
+      ),
+      [
+        PenPhase.down,
+        PenPhase.move,
+        'key',
+        PenPhase.move,
+        PenPhase.up,
+        PenPhase.hover,
+      ],
+    );
+    expect(api.commands[1].x, 10);
+    expect(jsonDecode(api.commands[1].text), [0.5, -12, null]);
+  });
 
   test('game controls send typed commands and follow native session events', () async {
     const supported = rust.GameModeInfo(
@@ -176,22 +212,24 @@ void main() {
     await remote.setGameMode(true);
     expect(api.gameModeRequests, [('session-one', true, 60)]);
     expect(remote.gameMode.value.enabled, isFalse);
-    remote.handleEvent(rust.NativeEvent(
-      kind: 'game_mode',
-      sessionId: remote.sessionId,
-      operationId: '',
-      text: '',
-      peerId: '',
-      permissions: const [],
-      gameMode: const rust.GameModeInfo(
-        supported: true,
-        suggested: true,
-        enabled: true,
-        targetFps: 60,
-        maxBitrateKbps: 50000,
-        relativeMouseSupported: true,
+    remote.handleEvent(
+      rust.NativeEvent(
+        kind: 'game_mode',
+        sessionId: remote.sessionId,
+        operationId: '',
+        text: '',
+        peerId: '',
+        permissions: const [],
+        gameMode: const rust.GameModeInfo(
+          supported: true,
+          suggested: true,
+          enabled: true,
+          targetFps: 60,
+          maxBitrateKbps: 50000,
+          relativeMouseSupported: true,
+        ),
       ),
-    ));
+    );
     expect(remote.gameMode.value.suggested, isTrue);
     expect(remote.gameMode.value.enabled, isTrue);
     expect(remote.gameMode.value.maxBitrateKbps, 50000);
@@ -653,7 +691,10 @@ void main() {
       final remote = session(peerPlatform: 'macos');
       addTearDown(remote.disposeStreams);
       const expected = RemoteInputSource(id: 'abc', localizedName: 'ABC', asciiCapable: true);
-      final changes = expectLater(remote.remoteInputSourceChanges, emitsInOrder([expected, isNull]));
+      final changes = expectLater(
+        remote.remoteInputSourceChanges,
+        emitsInOrder([expected, isNull]),
+      );
       const update = rust.NativeEvent(
         kind: 'input_source',
         sessionId: 'session-one',
@@ -703,7 +744,8 @@ void main() {
         operationId: '',
         permissions: const [],
         peerId: '',
-        text: '{"display_id":8,"windows":[{"window_id":11,"stream_id":7}],'
+        text:
+            '{"display_id":8,"windows":[{"window_id":11,"stream_id":7}],'
             '"subscribed_display_ids":[1,6,7]}',
       ),
     );
@@ -1001,7 +1043,9 @@ void main() {
           'participant_id': 3,
           'display_id': 9,
           'style': {'tool': 'pen', 'rgba': 0x445566ff, 'width_px': 4.0, 'fade_after_ms': 0},
-          'points': [{'x': 0.25, 'y': 0.75}],
+          'points': [
+            {'x': 0.25, 'y': 0.75},
+          ],
           'ended_ago_ms': 20,
         },
       ],
@@ -1021,17 +1065,34 @@ void main() {
       'joined': {'self_id': 7, 'after_sequence': 15, 'at_ms': 1000, 'generation': 2},
     });
     const sender = {
-      'id': 0, 'display_name': 'Local', 'platform': 2, 'color': 0,
-      'kind': 1, 'can_input': true, 'speaking': false,
+      'id': 0,
+      'display_name': 'Local',
+      'platform': 2,
+      'color': 0,
+      'kind': 1,
+      'can_input': true,
+      'speaking': false,
     };
-    event('group_chat_message', {'sequence': 15, 'sender': sender, 'sent_at_ms': 999, 'text': 'past'});
-    event('group_chat_message', {'sequence': 16, 'sender': sender, 'sent_at_ms': 1001, 'text': 'live'});
+    event('group_chat_message', {
+      'sequence': 15,
+      'sender': sender,
+      'sent_at_ms': 999,
+      'text': 'past',
+    });
+    event('group_chat_message', {
+      'sequence': 16,
+      'sender': sender,
+      'sent_at_ms': 1001,
+      'text': 'live',
+    });
     expect(group.state.joined!.afterSequence, 15);
     expect(group.messages.single.sender.id, 0);
     expect(group.messages.single.text, 'live');
     await group.send('reply');
     expect(api.workspaceRequests.last, {
-      'kind': 'group_chat_send', 'generation': 2, 'data': base64Encode(utf8.encode('reply')),
+      'kind': 'group_chat_send',
+      'generation': 2,
+      'data': base64Encode(utf8.encode('reply')),
     });
     final full = String.fromCharCodes(List.filled(65536, 0));
     await group.send(full);
@@ -1043,20 +1104,24 @@ void main() {
 
   test('annotation encodes display samples in gesture order and follows revocation', () async {
     final remote = session(peerPlatform: 'windows');
-    void update({required int revision, required bool available, bool? inkInVideo}) => remote.handleEvent(
-      rust.NativeEvent(
-        kind: 'session_annotation',
-        sessionId: remote.sessionId,
-        operationId: '',
-        peerId: '',
-        permissions: const [],
-        text: jsonEncode({
-          'supported': true, 'available': available, 'active': false,
-          'closed': false, 'revision': revision,
-          'ink_in_video': ?inkInVideo,
-        }),
-      ),
-    );
+    void update({required int revision, required bool available, bool? inkInVideo}) =>
+        remote.handleEvent(
+          rust.NativeEvent(
+            kind: 'session_annotation',
+            sessionId: remote.sessionId,
+            operationId: '',
+            peerId: '',
+            permissions: const [],
+            text: jsonEncode({
+              'supported': true,
+              'available': available,
+              'active': false,
+              'closed': false,
+              'revision': revision,
+              'ink_in_video': ?inkInVideo,
+            }),
+          ),
+        );
 
     final changes = remote.annotationChanges.first;
     update(revision: 1, available: true);
@@ -1069,7 +1134,9 @@ void main() {
     expect(remote.annotationState.revision, 1);
     const point = AnnotationPoint(0.25, 0.75);
     const style = AnnotationStyle(
-      tool: AnnotationTool.arrow, rgba: 0xff0011ff, widthPx: 6,
+      tool: AnnotationTool.arrow,
+      rgba: 0xff0011ff,
+      widthPx: 6,
       fadeAfter: Duration(seconds: 2),
     );
     await Future.wait([
@@ -1079,11 +1146,20 @@ void main() {
     ]);
     expect(api.workspaceRequests, [
       {
-        'kind': 'annotation_start', 'display_id': 9, 'tool': 'arrow',
-        'rgba': 0xff0011ff, 'width_px': 6, 'fade_after_ms': 2000,
+        'kind': 'annotation_start',
+        'display_id': 9,
+        'tool': 'arrow',
+        'rgba': 0xff0011ff,
+        'width_px': 6,
+        'fade_after_ms': 2000,
         'point': {'x': 0.25, 'y': 0.75},
       },
-      {'kind': 'annotation_points', 'points': [{'x': 0.25, 'y': 0.75}]},
+      {
+        'kind': 'annotation_points',
+        'points': [
+          {'x': 0.25, 'y': 0.75},
+        ],
+      },
       {'kind': 'annotation_end'},
     ]);
 

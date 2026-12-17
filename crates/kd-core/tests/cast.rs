@@ -490,3 +490,145 @@ async fn same_account_cast_uses_the_server_verified_identity() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn installed_identity_delivers_registered_casts_to_the_console_once() {
+    async fn step<T>(name: &str, future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(12), future)
+            .await
+            .unwrap_or_else(|_| panic!("timed out during {name}"))
+    }
+    tokio::time::timeout(
+        Duration::from_secs(45),
+        LocalSet::new().run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let server = kd_server::start(kd_server::Config {
+                data_dir: directory.path().join("server"),
+                http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+                public_url: "http://127.0.0.1:0".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let desk = |label: &str| {
+                Node::new(NodeConfig {
+                    data_dir: Some(directory.path().join(label)),
+                    device_name: Some(label.into()),
+                    server: Some(format!("http://{}", server.http_addr)),
+                    server_key: Some(server.public_key().to_bytes()),
+                    listen: "127.0.0.1:0".parse().unwrap(),
+                    ..Default::default()
+                })
+                .unwrap()
+            };
+            let service = desk("Service");
+            let app = desk("Console");
+            let controller = desk("Controller");
+            service.route_near_to_desktop();
+            let mut service_host = service
+                .host(HostConfig {
+                    id: Some("display-service".into()),
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let target = || Route::Server("display-service".into());
+            let sender = sender(&controller);
+            let source = sender.sources().unwrap().remove(0);
+            let error = sender
+                .start(
+                    target(),
+                    options(source.clone(), false),
+                    None,
+                    Vec::new(),
+                    || {},
+                )
+                .await
+                .err()
+                .expect("the service has no console");
+            assert_eq!(cast::status(&error), Status::AppClosed);
+
+            let mut app_host = app.cast_desktop_listener().await.unwrap();
+            let mut incoming = receive(&app);
+            let endpoint = kd_core::near::Endpoint::new().unwrap();
+            let mut attachment = service.attach_near_desktop(endpoint.key()).unwrap();
+            app.set_near_service_identity(Some(service.near_service_identity()));
+            let worker_app = app.clone();
+            let delivery = tokio::task::spawn_local(async move {
+                while let Some(offer) = attachment.next().await {
+                    endpoint.adopt(&worker_app, offer).await.unwrap();
+                }
+            });
+            let (code, qr) = app.cast_invite().unwrap();
+            let invite = cast::Invite::parse(&qr).unwrap();
+            assert_eq!(invite.id, "display-service");
+            assert_eq!(
+                invite.fingerprint.as_deref(),
+                Some(service.fingerprint().as_str())
+            );
+            let cast = step(
+                "cast code authentication",
+                sender.start(
+                    target(),
+                    options(source.clone(), false),
+                    Some(&code),
+                    Vec::new(),
+                    || {
+                        panic!(
+                            "a valid cast code should use the console's verifier without a prompt"
+                        );
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(cast.peer.id, "display-service");
+            assert_eq!(cast.peer.public_key, service.public_key());
+            let mut remote = step("console playback setup", incoming.recv())
+                .await
+                .unwrap()
+                .session;
+            assert_eq!(remote.peer().public_key, controller.public_key());
+            step("code cast video", remote.next_frame())
+                .await
+                .expect("cast video crossed the service handoff");
+            assert_ne!(app.cast_invite().unwrap().0.as_str(), code.as_str());
+            remote.close().await.unwrap();
+            assert_eq!(
+                step("code cast cleanup", cast.wait_closed()).await,
+                "normal"
+            );
+
+            let (sent, ()) = tokio::join!(
+                sender.start(target(), options(source, false), None, Vec::new(), || {}),
+                async {
+                    let offer = step("console confirmation", incoming_request(&mut app_host)).await;
+                    assert!(offer.cast.is_some());
+                    assert!(app_host.approve(offer.request_id, true));
+                },
+            );
+            let cast = sent.unwrap();
+            let mut remote = step("confirmed cast playback setup", incoming.recv())
+                .await
+                .unwrap()
+                .session;
+            step("confirmed cast video", remote.next_frame())
+                .await
+                .unwrap();
+            step("confirmed cast sender stop", cast.stop()).await;
+            assert_eq!(
+                step("confirmed cast console cleanup", remote.wait_closed()).await,
+                "Closed(Normal)"
+            );
+            delivery.abort();
+            let _ = delivery.await;
+            app_host.stop().await.unwrap();
+            service_host.stop().await.unwrap();
+            server.shutdown().await.unwrap();
+        }),
+    )
+    .await
+    .unwrap();
+}

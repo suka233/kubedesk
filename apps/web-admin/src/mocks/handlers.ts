@@ -9,7 +9,7 @@ import type {
 } from "@kubedesk/api-client";
 import { delay, HttpResponse, http } from "msw";
 import type { LoginLogEntry } from "../app/access-api";
-import { db, type MockUser } from "./db";
+import { db, type MockUser, nearbyPermissionDefaults } from "./db";
 import { DEMO_ACCOUNT } from "./demo-account";
 
 /** Simulated network latency in milliseconds. Tests set it to 0. */
@@ -256,6 +256,11 @@ function matchesLoginLog(entry: LoginLogEntry, params: URLSearchParams): boolean
 }
 
 const bodyOf = async <T>(request: Request) => (await request.json()) as T;
+
+async function readPolicy(request: Request): Promise<Policy> {
+  const policy = await bodyOf<Policy>(request);
+  return { ...policy, permissions: { ...nearbyPermissionDefaults, ...policy.permissions } };
+}
 
 export const handlers = [
   // ---- unauthenticated ---------------------------------------------------------
@@ -788,9 +793,10 @@ export const handlers = [
   http.put(
     `${API}/policies/global`,
     guarded(async ({ request }, user) => {
-      db.globalPolicy = await bodyOf<Policy>(request);
-      recordAudit("policy_changed", { user_id: user.id }, { scope: "global" });
-      return HttpResponse.json(db.globalPolicy);
+      const policy = await readPolicy(request);
+      db.globalPolicy = policy;
+      recordAudit("policy_changed", { user_id: user.id }, { group_id: null, policy });
+      return HttpResponse.json(policy);
     }),
   ),
   http.get(
@@ -807,9 +813,10 @@ export const handlers = [
     `${API}/policies/groups/:id`,
     guarded(async ({ params, request }, user) => {
       if (!db.groups.some((g) => g.id === params.id)) return notFound("Group");
-      const policy = await bodyOf<Policy>(request);
-      db.groupPolicies[String(params.id)] = policy;
-      recordAudit("policy_changed", { user_id: user.id }, { scope: String(params.id) });
+      const groupId = String(params.id);
+      const policy = await readPolicy(request);
+      db.groupPolicies[groupId] = policy;
+      recordAudit("policy_changed", { user_id: user.id }, { group_id: groupId, policy });
       return HttpResponse.json(policy);
     }),
   ),
@@ -820,7 +827,7 @@ export const handlers = [
       const id = String(params.id);
       if (!db.groupPolicies[id]) return notFound("Policy");
       delete db.groupPolicies[id];
-      recordAudit("policy_changed", { user_id: user.id }, { scope: id, inherit_global: true });
+      recordAudit("policy_changed", { user_id: user.id }, { group_id: id, inherit_global: true });
       return new HttpResponse(null, { status: 204 });
     }),
   ),

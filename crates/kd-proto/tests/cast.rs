@@ -1,6 +1,6 @@
 use kd_proto::v1::{
-    Capabilities, CastRequest, CastResult, CastScreen, CastSourceKind, CastStatus, Hello, Platform,
-    SessionMessage, session_message::Payload,
+    Capabilities, CastRequest, CastResult, CastScreen, CastSourceKind, CastStatus, Hello,
+    MouseMove, PenEvent, PenPhase, Platform, SessionMessage, session_message::Payload,
 };
 use prost::Message;
 
@@ -19,6 +19,8 @@ fn cast_capability_is_optional_in_both_directions() {
         protocol_version: kd_proto::PROTOCOL_VERSION,
         capabilities: Some(Capabilities::default()),
         cast: true,
+        second_screen_pen: true,
+        mobile_display_latency: true,
         ..Default::default()
     };
     let legacy = LegacyHello::decode(hello.encode_to_vec().as_slice()).unwrap();
@@ -26,6 +28,51 @@ fn cast_capability_is_optional_in_both_directions() {
     assert_eq!(legacy.capabilities, hello.capabilities);
     let decoded = Hello::decode(legacy.encode_to_vec().as_slice()).unwrap();
     assert!(!decoded.cast);
+    assert!(!decoded.second_screen_pen && !decoded.mobile_display_latency);
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct LegacyInput {
+    #[prost(message, optional, tag = "30")]
+    mouse_move: Option<MouseMove>,
+}
+
+#[test]
+fn pen_envelope_round_trips_and_older_receivers_ignore_it() {
+    let message = SessionMessage {
+        payload: Some(Payload::PenEvent(PenEvent {
+            display_id: 2,
+            x: 54.25,
+            y: 120.,
+            phase: PenPhase::Down as i32,
+            pressure: Some(0.),
+            tilt_x: Some(-38),
+            tilt_y: None,
+        })),
+    };
+    let bytes = message.encode_to_vec();
+    let key = u16::from(bytes[0] & 0x7f) | u16::from(bytes[1]) << 7;
+    assert_eq!(key >> 3, 1000);
+    assert_eq!(SessionMessage::decode(bytes.as_slice()).unwrap(), message);
+    assert!(
+        LegacyInput::decode(bytes.as_slice())
+            .unwrap()
+            .mouse_move
+            .is_none()
+    );
+    let legacy = LegacyInput {
+        mouse_move: Some(MouseMove {
+            display_id: 2,
+            x: 8,
+            y: 16,
+        }),
+    };
+    assert_eq!(
+        SessionMessage::decode(legacy.encode_to_vec().as_slice())
+            .unwrap()
+            .payload,
+        legacy.mouse_move.map(Payload::MouseMove),
+    );
 }
 
 #[test]

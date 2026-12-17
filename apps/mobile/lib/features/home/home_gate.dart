@@ -6,6 +6,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/native.dart' show secondScreenMetrics;
 import 'package:kd_ui/kd_ui.dart';
 
+import '../../shell/screen_awake.dart';
 import '../../shell/settings_controller.dart';
 import '../host/host_approval_watcher.dart';
 import '../host/host_end_watcher.dart';
@@ -37,10 +38,15 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
   StreamSubscription<CastOffer>? _offers;
   StreamSubscription<CastReceiverState>? _receiving;
   String? _castId;
+  RemoteSession? _castSession;
   StreamSubscription<List<SecondScreenSession>>? _secondScreens;
   SecondScreenSession? _secondScreen;
   Route<void>? _secondScreenRoute;
   Timer? _metrics;
+  int _presentationRevision = 0;
+  bool _presentationActive = false;
+  (String, int, int, double, double)? _reportedScreen;
+  final _reportedFps = <String, int>{};
 
   @override
   void initState() {
@@ -74,19 +80,29 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
     if (_castId == incoming?.sessionId) return;
     _castId = incoming?.sessionId;
     CastViewer.dismiss();
-    if (incoming == null || incoming.session.currentState.isClosed) return;
-    CastViewer.show(Navigator.of(context), incoming);
+    final live = incoming != null && !incoming.session.currentState.isClosed;
+    _castSession = live ? incoming.session : null;
+    if (live) CastViewer.show(Navigator.of(context), incoming);
+    // The picture of a cast is shown the low-latency way for as long as the page is there.
+    unawaited(_configurePresentation());
   }
 
   void _showSecondScreen(SecondScreenSession? screen) {
-    if (_secondScreen?.id == screen?.id) return;
+    if (_secondScreen?.id == screen?.id) {
+      _secondScreen = screen;
+      return;
+    }
     final navigator = Navigator.of(context);
     final previous = _secondScreenRoute;
     _secondScreenRoute = null;
     _secondScreen = screen;
+    _reportedScreen = null;
     if (previous?.isActive ?? false) navigator.removeRoute(previous!);
     final session = screen?.session;
-    if (screen == null || session == null || session.currentState.isClosed) return;
+    if (screen == null || session == null || session.currentState.isClosed) {
+      unawaited(_configurePresentation());
+      return;
+    }
     final route = MaterialPageRoute<void>(
       fullscreenDialog: true,
       settings: const RouteSettings(name: secondScreenViewRouteName),
@@ -97,25 +113,78 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
       navigator.push(route).then((_) {
         if (identical(_secondScreenRoute, route)) {
           _secondScreenRoute = null;
+          unawaited(_configurePresentation());
           unawaited(screen.stop().catchError((Object _) {}));
         }
       }),
     );
-    didChangeMetrics();
+    unawaited(_configurePresentation());
   }
 
   @override
   void didChangeMetrics() {
-    if (_secondScreen == null) return;
+    if (_secondScreenRoute == null && _castSession == null) return;
     _metrics?.cancel();
     _metrics = Timer(const Duration(milliseconds: 250), () {
-      if (!mounted) return;
-      final metrics = secondScreenMetrics(View.maybeOf(context));
-      final screen = _secondScreen;
-      if (metrics != null && screen != null) {
-        unawaited(screen.updateScreen(screen: metrics).catchError((Object _) {}));
-      }
+      if (mounted) unawaited(_configurePresentation());
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) didChangeMetrics();
+  }
+
+  Future<void> _configurePresentation() async {
+    final revision = ++_presentationRevision;
+    final screen = _secondScreenRoute == null ? null : _secondScreen;
+    final cast = _castSession;
+    final active = screen != null || cast != null;
+    if (!active && !_presentationActive) return;
+    _presentationActive = active;
+    // One owner of the window's presentation: the keep-awake the pages ask for is in it too.
+    final rate = await ScreenAwake.setLowLatency(active);
+    if (!mounted || revision != _presentationRevision) return;
+
+    final view = View.maybeOf(context);
+    final metrics = secondScreenMetrics(view);
+    final hz = rate != null && rate.isFinite && rate > 0 ? rate : metrics?.refreshHz ?? 0;
+    final fps = hz > 0 ? hz.clamp(30, 120).round() : 60;
+    final sessions = [?screen?.session, ?cast];
+    _reportedFps.removeWhere((id, _) => !sessions.any((session) => session.sessionId == id));
+    for (final session in sessions) {
+      if (!session.currentState.isClosed &&
+          session is SessionGameModeAccess &&
+          session.gameMode.value.supported &&
+          _reportedFps[session.sessionId] != fps) {
+        _reportedFps[session.sessionId] = fps;
+        unawaited(
+          (session as SessionGameModeAccess).updateGameMode(true, fps).catchError((Object _) {
+            if (_reportedFps[session.sessionId] == fps) _reportedFps.remove(session.sessionId);
+          }),
+        );
+      }
+    }
+
+    // On some Android versions the keyboard temporarily reduces the view height.
+    if (screen == null || metrics == null || (view?.viewInsets.bottom ?? 0) > 0) return;
+    final mode = (screen.id, metrics.pixelWidth, metrics.pixelHeight, metrics.scale, hz);
+    if (_reportedScreen == mode) return;
+    _reportedScreen = mode;
+    await screen
+        .updateScreen(
+          screen: CastScreen(
+            pixelWidth: metrics.pixelWidth,
+            pixelHeight: metrics.pixelHeight,
+            scale: metrics.scale,
+            refreshHz: hz,
+            platform: metrics.platform,
+            touch: metrics.touch,
+          ),
+        )
+        .catchError((Object _) {
+          if (_reportedScreen == mode) _reportedScreen = null;
+        });
   }
 
   @override
@@ -124,6 +193,7 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
     unawaited(_receiving?.cancel());
     unawaited(_secondScreens?.cancel());
     _metrics?.cancel();
+    if (_presentationActive) unawaited(ScreenAwake.setLowLatency(false));
     WidgetsBinding.instance.removeObserver(this);
     _castOffer.dispose();
     super.dispose();

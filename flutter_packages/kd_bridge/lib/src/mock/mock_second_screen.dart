@@ -169,6 +169,8 @@ class MockSecondScreen extends SecondScreenApi {
             sessionId: id,
             peerId: peer,
             peerName: name,
+            peerPlatform: DevicePlatform.windows,
+            supportsPen: true,
           );
           viewer.simulatePermissions({SessionPermission.view, SessionPermission.input});
           state.viewer = viewer;

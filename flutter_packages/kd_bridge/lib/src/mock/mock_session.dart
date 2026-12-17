@@ -53,6 +53,7 @@ class MockRemoteSession
         SessionCursorFollowAccess,
         SessionInputMethodAccess,
         SessionGameModeAccess,
+        SecondScreenPenAccess,
         SessionVideoCodecAccess,
         SessionElevationAccess,
         SessionWindowsAccess,
@@ -93,6 +94,7 @@ class MockRemoteSession
     this.viewerName = 'You',
     this.passwordSaved = false,
     this.peerPlatform = DevicePlatform.linux,
+    this.supportsPen = false,
     VideoCodec preferredVideoCodec = VideoCodec.auto,
     this._quality = QualityPreset.auto,
     this._keyboardMode = KeyboardMode.mapped,
@@ -2386,6 +2388,19 @@ class MockRemoteSession
   }
 
   @override
+  final bool supportsPen;
+
+  @override
+  void sendPen(PenSample sample) {
+    if (!supportsPen || !_acceptsInput) return;
+    final point = sample.position;
+    _log(
+      'pen ${sample.phase.name} ${point.dx},${point.dy} '
+      '${sample.pressure},${sample.tiltX},${sample.tiltY}',
+    );
+  }
+
+  @override
   void sendMouseMoveToDisplay(int displayId, double x, double y) {
     if (!_acceptsInput || !_subscribed.contains(displayId)) return;
     if (displayId == activeDisplayId) {
@@ -2650,11 +2665,13 @@ class MockRemoteSession
     }
     _companion = created;
     _companionChanges.add(true);
-    unawaited(created.phase.firstWhere((phase) => phase == SecondScreenPhase.ended).then((_) {
-      if (_companion?.id != created.id) return;
-      _companion = null;
-      if (!_companionChanges.isClosed) _companionChanges.add(false);
-    }));
+    unawaited(
+      created.phase.firstWhere((phase) => phase == SecondScreenPhase.ended).then((_) {
+        if (_companion?.id != created.id) return;
+        _companion = null;
+        if (!_companionChanges.isClosed) _companionChanges.add(false);
+      }),
+    );
   }
 
   // Lifecycle --------------------------------------------------------------

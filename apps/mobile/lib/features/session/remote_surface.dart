@@ -10,6 +10,7 @@ import '../collab/session_follow.dart';
 import '../collab/session_ink.dart';
 import 'magnifier.dart';
 import 'remote_picture.dart';
+import 'second_screen_input.dart';
 import 'session_live.dart';
 import 'touch_echo.dart';
 import 'touch_engine.dart';
@@ -32,12 +33,14 @@ class RemoteSurface extends StatelessWidget {
     this.collab,
     this.follow,
     this.ink,
+    this.secondScreenInput,
   });
 
   final RemoteSession session;
   final SessionLive live;
   final RemoteViewController view;
   final TouchEngine engine;
+  final SecondScreenInput? secondScreenInput;
 
   /// Draw the cursor. Off, nothing marks where the next click lands.
   final bool showRemoteCursor;
@@ -60,8 +63,15 @@ class RemoteSurface extends StatelessWidget {
 
   Size? _remoteSize() {
     if (windowSize case final size?) return size;
-    final d = live.currentDisplay;
-    if (d != null) return Size(d.width.toDouble(), d.height.toDouble());
+    final display = live.currentDisplay;
+    final size = display == null ? null : Size(display.width.toDouble(), display.height.toDouble());
+    if (session case final SessionFrameGeometry presentation when secondScreenInput != null) {
+      if (presentation.presentedFrameSize case final picture?
+          when size == null || !secondScreenPictureMatches(picture, size)) {
+        return picture;
+      }
+    }
+    if (size != null) return size;
     final f = session.latestFrame;
     if (f != null) return Size(f.width.toDouble(), f.height.toDouble());
     return null;
@@ -72,13 +82,26 @@ class RemoteSurface extends StatelessWidget {
     final t = context.kd;
     return LayoutBuilder(
       builder: (context, constraints) {
-        view.configure(viewport: constraints.biggest, remote: _remoteSize() ?? Size.zero);
-        return Listener(
+        final input = secondScreenInput;
+        final size = _remoteSize() ?? Size.zero;
+        if (input == null) {
+          view.configure(viewport: constraints.biggest, remote: size);
+        } else {
+          input.configure(constraints.biggest, size);
+        }
+        final listener = Listener(
           behavior: HitTestBehavior.opaque,
-          onPointerDown: (e) => engine.pointerDown(e.pointer, e.localPosition, e.timeStamp),
-          onPointerMove: (e) => engine.pointerMove(e.pointer, e.localPosition, e.timeStamp),
-          onPointerUp: (e) => engine.pointerUp(e.pointer, e.timeStamp),
-          onPointerCancel: (e) => engine.pointerCancel(e.pointer),
+          onPointerDown:
+              input?.pointerDown ??
+              (e) => engine.pointerDown(e.pointer, e.localPosition, e.timeStamp),
+          onPointerMove:
+              input?.pointerMove ??
+              (e) => engine.pointerMove(e.pointer, e.localPosition, e.timeStamp),
+          onPointerUp: input?.pointerUp ?? (e) => engine.pointerUp(e.pointer, e.timeStamp),
+          onPointerCancel: input?.pointerCancel ?? (e) => engine.pointerCancel(e.pointer),
+          onPointerHover: input?.pointerHover,
+          onPointerSignal: input?.pointerSignal,
+          onPointerPanZoomUpdate: input?.trackpadScroll,
           child: ColoredBox(
             color: t.videoBackdrop,
             child: ClipRect(
@@ -127,6 +150,7 @@ class RemoteSurface extends StatelessWidget {
             ),
           ),
         );
+        return input == null ? listener : MouseRegion(onExit: input.pointerExit, child: listener);
       },
     );
   }

@@ -1,5 +1,5 @@
 use super::{Error, Result, auth::Principal};
-use crate::State;
+use crate::{State, events::record_audit};
 use axum::{
     Json,
     extract::{Path, State as AxumState},
@@ -26,6 +26,14 @@ pub(crate) struct Permissions {
     tunnel: bool,
     restart: bool,
     agent: bool,
+    #[serde(default = "default_true")]
+    cast_send: bool,
+    #[serde(default = "default_true")]
+    cast_receive: bool,
+    #[serde(default = "default_true")]
+    second_screen: bool,
+    #[serde(default = "default_true")]
+    kvm: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,7 +41,7 @@ pub(crate) struct Policy {
     allow_password_auth: bool,
     require_approval: bool,
     allow_unattended: bool,
-    #[serde(default = "default_fraud_warnings")]
+    #[serde(default = "default_true")]
     fraud_warnings: bool,
     permissions: Permissions,
     idle_disconnect_minutes: u32,
@@ -58,6 +66,10 @@ impl Default for Policy {
                 tunnel: false,
                 restart: true,
                 agent: false,
+                cast_send: true,
+                cast_receive: true,
+                second_screen: true,
+                kvm: true,
             },
             idle_disconnect_minutes: 0,
             recording: "off".into(),
@@ -65,7 +77,7 @@ impl Default for Policy {
     }
 }
 
-fn default_fraud_warnings() -> bool {
+fn default_true() -> bool {
     true
 }
 
@@ -166,16 +178,16 @@ async fn write(
     .bind(&principal.tenant_id)
     .execute(&mut *tx)
     .await?;
+    record_audit(
+        &mut tx,
+        &principal.tenant_id,
+        "policy_changed",
+        principal.actor(),
+        None,
+        json!({"group_id":group,"policy":policy,"ip":principal.client.ip}),
+    )
+    .await?;
     tx.commit().await?;
-    state
-        .audit(
-            &principal.tenant_id,
-            "policy_changed",
-            principal.actor(),
-            None,
-            json!({"group_id":group,"policy":policy,"ip":principal.client.ip}),
-        )
-        .await?;
     push_all(state, &principal.tenant_id).await?;
     Ok(Json(policy))
 }
@@ -216,25 +228,54 @@ pub(crate) async fn delete_group(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     principal.admin()?;
+    let mut tx = state.store.pool.begin().await?;
     if sqlx::query("DELETE FROM policies WHERE tenant_id = ? AND group_id = ?")
         .bind(&principal.tenant_id)
         .bind(&id)
-        .execute(&state.store.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected()
         == 0
     {
         return Err(Error::missing());
     }
-    state
-        .audit(
-            &principal.tenant_id,
-            "policy_changed",
-            principal.actor(),
-            None,
-            json!({"group_id":id,"inherit_global":true,"ip":principal.client.ip}),
-        )
-        .await?;
+    record_audit(
+        &mut tx,
+        &principal.tenant_id,
+        "policy_changed",
+        principal.actor(),
+        None,
+        json!({"group_id":id,"inherit_global":true,"ip":principal.client.ip}),
+    )
+    .await?;
+    tx.commit().await?;
     push_all(&state, &principal.tenant_id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearby_permissions_default_to_allowed_and_preserve_explicit_denials() {
+        let keys = ["cast_send", "cast_receive", "second_screen", "kvm"];
+        let defaults = serde_json::to_value(Policy::default()).unwrap();
+        for key in keys {
+            assert_eq!(defaults["permissions"][key], true, "{key}");
+
+            let mut value = defaults.clone();
+            let permissions = value["permissions"].as_object_mut().unwrap();
+            permissions.remove(key);
+            for other in keys.into_iter().filter(|&other| other != key) {
+                permissions.insert(other.into(), json!(false));
+            }
+
+            let policy: Policy = serde_json::from_value(value).unwrap();
+            let actual = serde_json::to_value(policy).unwrap();
+            for other in keys {
+                assert_eq!(actual["permissions"][other], other == key, "{other}");
+            }
+        }
+    }
 }

@@ -623,6 +623,10 @@ impl MessageReceiver {
     pub(super) fn allow_orderly_finish(&mut self) {
         self.orderly_finish = true;
     }
+    pub(super) fn session_ending(&self) -> bool {
+        self.lifetime.close_sent.load(Ordering::SeqCst)
+            || *self.lifetime.end.borrow() != SessionEnd::Open
+    }
     pub(super) fn video_generation(&self) -> u64 {
         self.replacement
             .as_ref()
@@ -960,6 +964,10 @@ fn make_channel(
 /// Encrypted streams and datagrams over an already established Link.
 pub struct SecureSession {
     pub(crate) info: SessionInfo,
+    pub(super) incoming_hello: Option<Box<kd_proto::v1::Hello>>,
+    near_peer_address: Option<Option<std::net::SocketAddr>>,
+    near_path: Option<watch::Receiver<MigrationStatus>>,
+    near_authenticated: AtomicBool,
     pub(crate) ready: Option<SessionReady>,
     channels: Arc<Mutex<Channels>>,
     datagram_sender: Mutex<DatagramSealer>,
@@ -987,6 +995,15 @@ enum ControlReceive {
         incoming: mpsc::Receiver<Result<SessionMessage>>,
         samples: watch::Receiver<Option<RttSample>>,
     },
+}
+
+impl ControlReceive {
+    async fn recv(&mut self) -> Result<SessionMessage> {
+        match self {
+            Self::Direct(stream) => stream.recv().await,
+            Self::Running { incoming, .. } => incoming.recv().await.ok_or(Error::Closed)?,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1508,6 +1525,10 @@ impl SecureSession {
         });
         Ok(Self {
             info,
+            incoming_hello: None,
+            near_peer_address: None,
+            near_path: None,
+            near_authenticated: AtomicBool::new(false),
             ready: None,
             channels,
             datagram_sender: Mutex::new(datagram_sender),
@@ -1532,6 +1553,39 @@ impl SecureSession {
     /// Identity proof, SAS and TOFU outcome.
     pub fn info(&self) -> &SessionInfo {
         &self.info
+    }
+
+    /// Uses the network authentication context delivered by an authenticated local service.
+    /// The local encrypted carrier retains independent keys and stream counters.
+    #[doc(hidden)]
+    pub fn adopt_near_identity(&mut self, info: SessionInfo) -> Result<()> {
+        if self.ready.is_some() || self.transport_role() != info.role {
+            return Err(Error::Protocol("invalid near session handoff"));
+        }
+        self.info = info;
+        Ok(())
+    }
+
+    /// Records the network peer address of the authenticated handoff.
+    #[doc(hidden)]
+    pub fn set_near_peer_address(&mut self, address: Option<std::net::SocketAddr>) {
+        self.near_peer_address = Some(address);
+    }
+
+    /// Returns the network peer, excluding any local handoff carrier.
+    pub fn network_peer_address(&self) -> Option<std::net::SocketAddr> {
+        self.near_peer_address
+            .unwrap_or_else(|| self.metrics().peer_addr)
+    }
+
+    /// Supplies path changes over the authenticated local handoff channel.
+    #[doc(hidden)]
+    pub fn set_near_path(&mut self, path: watch::Receiver<MigrationStatus>) {
+        self.near_path = Some(path);
+    }
+
+    pub(super) fn authenticate_near_carrier(&self) {
+        self.near_authenticated.store(true, Ordering::Release);
     }
     /// Authorization and negotiation, available after authentication.
     pub fn ready(&self) -> Option<&SessionReady> {
@@ -1598,6 +1652,7 @@ impl SecureSession {
                 .video_timing()
                 .and_then(|timing| timing.measurement.clone()),
             game_mode_control: None,
+            second_screen_pen: None,
             video_presentation: None,
         }
     }
@@ -1681,14 +1736,9 @@ impl SecureSession {
 
     /// Receives Control without losing partial bytes if cancelled by `select!`.
     pub async fn recv_control(&self) -> Result<SessionMessage> {
-        let mut receiver = self.control_receive.lock().await;
+        let mut reader = self.control_receive.lock().await;
         loop {
-            let envelope = match &mut *receiver {
-                ControlReceive::Direct(stream) => stream.recv().await?,
-                ControlReceive::Running { incoming, .. } => {
-                    incoming.recv().await.ok_or(Error::Closed)??
-                }
-            };
+            let envelope = reader.recv().await?;
             match (&self.switch, envelope.payload) {
                 (Some((incoming, _)), Some(Payload::ControlSwitch(value))) => {
                     let _ = incoming.try_send(value);
@@ -1705,6 +1755,10 @@ impl SecureSession {
                 (_, payload) => return Ok(SessionMessage { payload }),
             }
         }
+    }
+
+    pub(super) async fn recv_control_envelope(&self) -> Result<SessionMessage> {
+        self.control_receive.lock().await.recv().await
     }
 
     /// Role-switch channel available only when both authenticated peers advertised it.
@@ -1739,6 +1793,9 @@ impl SecureSession {
     pub fn ended(&self) -> watch::Receiver<SessionEnd> {
         self.lifetime.end.subscribe()
     }
+    pub(super) fn peer_close(&self) -> watch::Receiver<Option<CloseReason>> {
+        self.lifetime.peer_close.subscribe()
+    }
     /// Waits for the current physical transport to close, even during session recovery.
     pub async fn physical_link_closed(&self) {
         if let Some(migration) = &self.lifetime.migration {
@@ -1759,14 +1816,20 @@ impl SecureSession {
 
     /// Returns the recovery capability only after user authentication has completed.
     pub fn recovery_handle(&self) -> Option<RecoveryHandle> {
-        self.ready.as_ref()?;
+        if self.ready.is_none() && !self.near_authenticated.load(Ordering::Acquire) {
+            return None;
+        }
         self.lifetime
             .migration
             .as_ref()
             .map(|migration| migration.handle())
     }
 
-    pub(super) fn migration_status(&self) -> Option<watch::Receiver<MigrationStatus>> {
+    /// Watches the network path of this session, including a service-owned path.
+    pub fn migration_status(&self) -> Option<watch::Receiver<MigrationStatus>> {
+        if let Some(path) = &self.near_path {
+            return Some(path.clone());
+        }
         self.lifetime
             .migration
             .as_ref()
@@ -1983,6 +2046,11 @@ impl SecureSession {
                 .as_ref()
                 .is_some_and(|ready| ready.session_health),
         );
+        self.exchange_close(reason).await
+    }
+
+    /// Exchanges the exact reason selected for the wire.
+    pub(super) async fn exchange_close(&self, reason: CloseReason) -> Result<()> {
         if reason == CloseReason::Unspecified {
             return Err(Error::Protocol("invalid close reason"));
         }

@@ -1342,8 +1342,76 @@ impl Root {
                 .await
                 .is_ok();
         }
+        if let Some(desk) = self.desk.clone() {
+            let node = desk.core_node();
+            #[cfg(windows)]
+            if snapshot.display_lease_supported {
+                let backend = kd_agent::display_lease::backend(
+                    service.client.clone(),
+                    service.states.clone(),
+                )
+                .await;
+                node.set_second_screen_service_backend(Some(backend));
+            }
+            if let Some(identity) = snapshot.near_identity.clone() {
+                let receiving = node.cast_invite().is_some();
+                let current_screen = node.cast_screen();
+                if let Some(mut listener) = self.casting.listener.take() {
+                    listener.stop().await.map_err(kd_sdk::Error::from)?;
+                }
+                self.casting.bind(&desk);
+                self.second_screen.bind(node);
+                node.set_near_service_identity(Some(identity));
+                match node.cast_desktop_listener().await {
+                    Ok(listener) => {
+                        self.casting.listener = Some(listener);
+                        if receiving {
+                            let _ = node.set_cast_screen(current_screen);
+                        }
+                        match kd_core::near::Endpoint::new() {
+                            Ok(endpoint)
+                                if service
+                                    .call(kd_agent::control_protocol::Command::NearReady {
+                                        desktop: endpoint.key(),
+                                    })
+                                    .await
+                                    .is_ok() =>
+                            {
+                                service.near = Some(std::sync::Arc::new(endpoint));
+                                let mut dialer = node.near_dialer();
+                                let client = service.client.clone();
+                                let desk = desk.clone();
+                                service.near_dials = Some(tokio::task::spawn_local(async move {
+                                    while let Some(request) = dialer.next().await {
+                                        let id = request.id;
+                                        if client
+                                            .call(kd_agent::control_protocol::Command::NearDial(
+                                                request,
+                                            ))
+                                            .await
+                                            .is_err()
+                                        {
+                                            desk.core_node().near_dial_failed(
+                                                id,
+                                                kd_core::cast::Status::Unreachable,
+                                            );
+                                        }
+                                    }
+                                }));
+                            }
+                            _ => node.set_near_service_identity(None),
+                        }
+                    }
+                    Err(error) => {
+                        node.set_near_service_identity(None);
+                        tracing::warn!(%error, "could not start the local cast listener");
+                    }
+                }
+            }
+        }
         self.info = Some(service.apply(snapshot)?);
         self.service = Some(service);
+        self.update_near_discovery().await;
         #[cfg(any(windows, target_os = "linux"))]
         tracing::info!("local service control panel connected");
         Ok(())
@@ -1356,6 +1424,13 @@ impl Root {
 
     async fn service_lost(&mut self) {
         self.service = None;
+        if let Some(desk) = &self.desk {
+            desk.core_node().set_near_service_identity(None);
+            desk.core_node().set_second_screen_service_backend(None);
+        }
+        if let Some(mut listener) = self.casting.listener.take() {
+            let _ = listener.stop().await;
+        }
         self.abandon_switches();
         emit(NativeEvent {
             kind: "host_reset".into(),
@@ -1415,6 +1490,25 @@ impl Root {
                 text: error.to_string(),
                 ..Default::default()
             });
+        }
+    }
+
+    async fn update_near_discovery(&mut self) {
+        let (Some(service), Some(desk)) = (&mut self.service, &self.desk) else {
+            return;
+        };
+        if service.near.is_none() {
+            return;
+        }
+        let cast = desk.core_node().cast_receiving();
+        let kvm = self.kvm.as_ref().is_some_and(crate::kvm::Bridge::enabled);
+        if service.near_discovery != Some((cast, kvm))
+            && service
+                .call(kd_agent::control_protocol::Command::NearDiscovery { cast, kvm })
+                .await
+                .is_ok()
+        {
+            service.near_discovery = Some((cast, kvm));
         }
     }
     async fn account_call(
@@ -2378,6 +2472,7 @@ impl Root {
                     self.check_elevation().await;
                 },
                 _ = service_tick.tick(), if self.desk.is_some() => {
+                    self.update_near_discovery().await;
                     self.casting.refresh_trust(self.account.as_ref().map(|(_, account)| account.clone()));
                     if network_check.is_empty() && self.desk.as_ref().is_some_and(|desk| desk.core_node().server_address().is_some()) {
                         network_check.spawn_blocking(read_interfaces.clone());
@@ -2422,12 +2517,33 @@ impl Root {
                 },
                 update = async { match &mut self.service { Some(service) => service.next().await, None => std::future::pending().await } } => match update {
                     Some(crate::service_host::Update::State(snapshot)) => {
+                        if self.service.as_ref().is_some_and(|service| service.near.is_some())
+                            && let Some(desk) = &self.desk
+                            && desk.core_node().near_desktop_identity() != snapshot.near_identity {
+                            desk.core_node().set_near_service_identity(snapshot.near_identity.clone());
+                        }
                         if self.service.as_ref().is_some_and(|service| service.routing_changed(&snapshot)) {
                             self.emit_service_mode(&snapshot);
                         }
                         if let Some(service) = &mut self.service { match service.apply(*snapshot) { Ok(info) => self.info = Some(info), Err(error) => { emit(NativeEvent { kind: "host_error".into(), text: error.to_string(), ..Default::default() }); self.service_lost().await; } } }
                     },
                     Some(crate::service_host::Update::Event(kd_agent::control_protocol::PanelEvent::ControlSwitch(event))) => self.switch_event(event),
+                    Some(crate::service_host::Update::Event(kd_agent::control_protocol::PanelEvent::NearOffer(offer))) => {
+                        if let Some(endpoint) = self.service.as_ref().and_then(|service| service.near.clone())
+                            && let Some(desk) = self.desk.clone()
+                        {
+                            tokio::task::spawn_local(async move {
+                                if let Err(error) = endpoint.adopt(desk.core_node(), *offer).await {
+                                    tracing::debug!(%error, "local near session expired or was refused");
+                                }
+                            });
+                        }
+                    },
+                    Some(crate::service_host::Update::Event(kd_agent::control_protocol::PanelEvent::NearDialFailed { id, cast_status })) => {
+                        if let Some(desk) = &self.desk {
+                            desk.core_node().near_dial_failed(id, kd_core::cast::Status::try_from(cast_status).unwrap_or(kd_core::cast::Status::Unreachable));
+                        }
+                    },
                     Some(crate::service_host::Update::Event(event)) => crate::service_host::ServiceHost::event(event),
                     None => self.service_lost().await,
                 },

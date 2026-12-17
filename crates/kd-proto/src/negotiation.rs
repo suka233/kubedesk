@@ -37,6 +37,8 @@ pub struct NegotiatedCapabilities {
     pub game_mode: bool,
     /// The host can inject relative motion and the viewer can send it.
     pub relative_mouse: bool,
+    /// Both peers support native pen input on a dedicated display.
+    pub second_screen_pen: bool,
 }
 
 /// Intersects capabilities using the controller's codec preference order.
@@ -91,6 +93,7 @@ pub fn negotiate_capabilities(
         video_decode_feedback: false,
         game_mode: false,
         relative_mouse: false,
+        second_screen_pen: false,
     }
 }
 
@@ -135,6 +138,7 @@ mod tests {
                 video_decode_feedback: false,
                 game_mode: false,
                 relative_mouse: false,
+                second_screen_pen: false,
             }
         );
     }
@@ -177,6 +181,7 @@ mod tests {
                 video_decode_feedback: false,
                 game_mode: false,
                 relative_mouse: false,
+                second_screen_pen: false,
             }
         );
     }

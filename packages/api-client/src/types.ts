@@ -187,6 +187,17 @@ export interface AddressBookEntryInput {
 
 // ---------------------------------------------------------------- policies
 
+/** Device permissions for casting, using a second screen and sharing input. Default to allowed. */
+export const NEARBY_PERMISSION_KEYS = [
+  "cast_send",
+  "cast_receive",
+  "second_screen",
+  "kvm",
+] as const;
+
+/** A nearby permission key inside a policy's permissions object. */
+export type NearbyPermissionKey = (typeof NEARBY_PERMISSION_KEYS)[number];
+
 export type PermissionKey =
   | "view"
   | "input"
@@ -198,8 +209,10 @@ export type PermissionKey =
   | "terminal"
   | "tunnel"
   | "restart"
-  | "agent";
+  | "agent"
+  | NearbyPermissionKey;
 
+/** Permissions for remote control sessions. */
 export const PERMISSION_KEYS: readonly PermissionKey[] = [
   "view",
   "input",

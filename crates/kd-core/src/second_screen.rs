@@ -43,6 +43,48 @@ pub trait Backend {
         screen: Screen,
         side: Side,
     ) -> std::result::Result<(Box<dyn Lease>, DisplayInfo), Status>;
+
+    /// Creates a display owned by the specified logical session.
+    async fn create_for(
+        &self,
+        _session_id: &str,
+        screen: Screen,
+        side: Side,
+    ) -> std::result::Result<(Box<dyn Lease>, DisplayInfo), Status> {
+        self.create(screen, side).await
+    }
+}
+
+type ServiceBackend = Arc<dyn Backend + Send + Sync>;
+
+#[async_trait::async_trait(?Send)]
+impl Backend for ServiceBackend {
+    fn availability(&self) -> Status {
+        self.as_ref().availability()
+    }
+
+    async fn create(
+        &self,
+        screen: Screen,
+        side: Side,
+    ) -> std::result::Result<(Box<dyn Lease>, DisplayInfo), Status> {
+        self.as_ref().create(screen, side).await
+    }
+
+    async fn create_for(
+        &self,
+        session_id: &str,
+        screen: Screen,
+        side: Side,
+    ) -> std::result::Result<(Box<dyn Lease>, DisplayInfo), Status> {
+        self.as_ref().create_for(session_id, screen, side).await
+    }
+}
+
+/// Opens the Windows virtual-display helper in the specified console session.
+#[cfg(all(windows, feature = "screen", feature = "input"))]
+pub fn console_backend(session_id: u32) -> impl Backend {
+    Native::console(session_id)
 }
 
 /// Optional desktop services supplied by the hosting application.
@@ -65,6 +107,7 @@ pub fn status(error: &Error) -> Status {
         Error::Session(kd_session::Error::Cast(wire::CastStatus::Unsupported)) => {
             Status::Unsupported
         }
+        Error::Session(kd_session::Error::Cast(wire::CastStatus::AppClosed)) => Status::AppClosed,
         _ => Status::Rejected,
     }
 }
@@ -74,7 +117,7 @@ pub(crate) fn failure(status: Status) -> Error {
 }
 
 /// Whether the local device is extending its desktop or presenting its peer's display.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Role {
     /// Owns the virtual monitor.
@@ -84,7 +127,7 @@ pub enum Role {
 }
 
 /// Lifecycle of an authenticated, logical second-screen session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Phase {
     /// Preparing capture and the viewing session.
@@ -123,6 +166,29 @@ pub struct Session {
 }
 
 impl Session {
+    /// Returns the current state for a console application observing this session.
+    pub fn summary(&self) -> Summary {
+        let mode = *self.configuration().borrow();
+        Summary {
+            id: self.id.clone(),
+            peer_id: self.peer.id.clone(),
+            peer_name: self.peer.name.clone(),
+            role: self.role,
+            side: match mode.side() {
+                Side::Left => "left",
+                Side::Right => "right",
+                Side::Top => "top",
+                Side::Bottom => "bottom",
+            }
+            .into(),
+            pixel_width: mode.pixel_width,
+            pixel_height: mode.pixel_height,
+            scale: mode.scale,
+            phase: self.phase(),
+            end_reason: self.end_reason(),
+            physical_display: self.physical_display,
+        }
+    }
     /// Last applied mode and placement on the host.
     pub fn configuration(&self) -> watch::Receiver<SecondScreenState> {
         self.configuration.clone()
@@ -190,6 +256,33 @@ impl Session {
     }
 }
 
+/// State of a dedicated display shown by the desktop client.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Summary {
+    /// Logical display session, retained across a network path change.
+    pub id: String,
+    /// Authenticated device identifier.
+    pub peer_id: String,
+    /// Display name of the other device.
+    pub peer_name: String,
+    /// Role of the local desktop.
+    pub role: Role,
+    /// Applied direction relative to the host's primary display.
+    pub side: String,
+    /// Capture width in physical pixels.
+    pub pixel_width: u32,
+    /// Capture height in physical pixels.
+    pub pixel_height: u32,
+    /// Display scale reported by the host.
+    pub scale: f64,
+    /// Current connection or cleanup phase.
+    pub phase: Phase,
+    /// Final reason when playback or capture has ended.
+    pub end_reason: Option<String>,
+    /// Local physical monitor used for companion playback.
+    pub physical_display: Option<u32>,
+}
+
 /// Companion receiver's chosen physical display and current mode.
 #[derive(Clone, Copy)]
 pub struct PhysicalScreen {
@@ -231,6 +324,7 @@ pub(crate) struct Registry {
     incoming: Mutex<Option<mpsc::UnboundedSender<IncomingCompanion>>>,
     permits: Mutex<HashMap<[u8; 32], Permit>>,
     companions: Mutex<HashMap<String, Companion>>,
+    service_backend: Mutex<Option<ServiceBackend>>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -246,6 +340,9 @@ impl Node {
         if !self.cast_policy().second_screen {
             return Status::PolicyDenied;
         }
+        if let Some(backend) = self.second_screen_service_backend() {
+            return backend.availability();
+        }
         let status = Native::local(self).availability();
         if status != Status::Success {
             status
@@ -254,6 +351,23 @@ impl Node {
         } else {
             Status::Success
         }
+    }
+
+    /// Uses an authenticated local service for the interactive application's display leases.
+    pub fn set_second_screen_service_backend(&self, backend: Option<ServiceBackend>) {
+        *self
+            .second_screen
+            .service_backend
+            .lock()
+            .expect("display backend poisoned") = backend;
+    }
+
+    pub(crate) fn second_screen_service_backend(&self) -> Option<ServiceBackend> {
+        self.second_screen
+            .service_backend
+            .lock()
+            .expect("display backend poisoned")
+            .clone()
     }
 
     /// Tracks host and display sessions created by this device.
@@ -279,6 +393,11 @@ impl Node {
             .expect("companion receiver poisoned")
             .as_ref()
             .is_some_and(|sender| !sender.is_closed())
+    }
+
+    pub(crate) fn can_receive_companion(&self) -> bool {
+        self.has_second_screen_receiver()
+            || self.near_service() && self.near_desktop_lifetime().is_some()
     }
 
     pub(crate) fn deliver_second_screen_companion(&self, remote: RemoteSession) -> Result<()> {
@@ -545,12 +664,9 @@ impl StartHost {
             server_id,
         )
         .await?;
-        let mut path = candidate
-            .session
-            .recovery_handle()
-            .and_then(|handle| handle.subscribe());
+        let mut path = candidate.session.migration_status();
         let created = tokio::select! {
-            result = backend.create(screen, side) => result,
+            result = backend.create_for(&id, screen, side) => result,
             _ = parent_ended(&channel) => return Err(Error::Closed),
         };
         let (lease, display) = match created {
@@ -598,7 +714,10 @@ impl StartHost {
                     _ = policy_tick.tick() => {
                         let enabled = match &mut security {
                             Some(security) => security.borrow_and_update().allow_remote_virtual_displays,
-                            None => run.node.stored_host_security().allow_remote_virtual_displays,
+                            None => run.node.second_screen_service_backend().map_or_else(
+                                || run.node.stored_host_security().allow_remote_virtual_displays,
+                                |backend| backend.availability() == Status::Success,
+                            ),
                         };
                         if !enabled || !run.node.cast_policy().second_screen {
                             let _ = handle.close(CloseReason::EndedByPolicy).await;
@@ -710,6 +829,14 @@ pub(crate) async fn parent_ended(parent: &SecondScreenChannel) {
     }
 }
 
+pub(crate) async fn optional_parent_ended(parent: Option<&SecondScreenChannel>) {
+    if let Some(parent) = parent {
+        parent_ended(parent).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 struct PermitOwner<'a> {
     node: &'a Node,
     id: String,
@@ -748,7 +875,7 @@ pub(crate) async fn receive_companion(
         ) {
             (Ok(token), Ok(side))
                 if node.cast_policy().second_screen
-                    && node.has_second_screen_receiver()
+                    && node.can_receive_companion()
                     && full_grants(&channel.permissions().borrow()) =>
             {
                 if let Some(physical) = physical() {

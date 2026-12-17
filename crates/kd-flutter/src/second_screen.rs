@@ -167,20 +167,7 @@ async fn publish_session(mut session: Session) {
 }
 
 pub(super) fn session_json(session: &Session) -> Value {
-    let state = *session.configuration().borrow();
-    json!({
-        "id": session.id,
-        "peer_id": session.peer.id,
-        "peer_name": session.peer.name,
-        "role": session.role,
-        "side": side_name(state.side()),
-        "pixel_width": state.pixel_width,
-        "pixel_height": state.pixel_height,
-        "scale": state.scale,
-        "phase": session.phase(),
-        "end_reason": session.end_reason(),
-        "physical_display": session.physical_display,
-    })
+    json!(session.summary())
 }
 
 pub(super) fn publish_companion(desk: KubeDesk, id: String) {
@@ -320,7 +307,18 @@ impl Root {
                     });
                     return;
                 }
-                Ok(Value::Null)
+                if let Some(service) = &self.service
+                    && service.has_second_screen(&id)
+                {
+                    service
+                        .call(kd_agent::control_protocol::Command::NearSecondScreen {
+                            session: id,
+                            side: None,
+                        })
+                        .await
+                } else {
+                    Ok(Value::Null)
+                }
             }
             Request::Side { id, side } => {
                 match (self.second_screen.session(&id), parse_side(&side)) {
@@ -336,7 +334,17 @@ impl Root {
                         return;
                     }
                     (_, Err(error)) => Err(error),
-                    _ => Err(error(Status::Rejected)),
+                    (None, Ok(side)) => match &self.service {
+                        Some(service) if service.has_second_screen(&id) => {
+                            service
+                                .call(kd_agent::control_protocol::Command::NearSecondScreen {
+                                    session: id,
+                                    side: Some(side as i32),
+                                })
+                                .await
+                        }
+                        _ => Err(error(Status::Rejected)),
+                    },
                 }
             }
             Request::Screen { id, screen, center } => {
@@ -381,14 +389,40 @@ impl Root {
                     "enabled": companion.is_some_and(|companion| *companion.changes().borrow()),
                 }))
             }
-            Request::Pin { id, title } => self
-                .second_screen
-                .pin(id, title)
-                .await
-                .map(|()| Value::Null),
+            Request::Pin { id, title } => {
+                let result = self.second_screen.pin(id.clone(), title.clone()).await;
+                #[cfg(target_os = "macos")]
+                let result = match (result, &self.service) {
+                    (Ok(()), Some(service)) if service.near.is_some() => {
+                        let result = service
+                            .call(kd_agent::control_protocol::Command::NearPlaybackWindow {
+                                session: id.clone(),
+                                title: Some(title),
+                            })
+                            .await
+                            .map(|_| ());
+                        if result.is_err() {
+                            self.second_screen.windows.remove(&id);
+                        }
+                        result
+                    }
+                    (result, _) => result,
+                };
+                result.map(|()| Value::Null)
+            }
             Request::Unpin { id } => {
                 #[cfg(target_os = "macos")]
-                self.second_screen.windows.remove(&id);
+                if self.second_screen.windows.remove(&id).is_some()
+                    && let Some(service) = &self.service
+                    && service.near.is_some()
+                {
+                    let _ = service
+                        .call(kd_agent::control_protocol::Command::NearPlaybackWindow {
+                            session: id.clone(),
+                            title: None,
+                        })
+                        .await;
+                }
                 let _ = id;
                 Ok(Value::Null)
             }
@@ -566,6 +600,7 @@ fn connect_cause(cause: kd_core::Error) -> BridgeError {
 
 fn error(status: Status) -> BridgeError {
     let (code, description) = match status {
+        Status::AppClosed => ("nearAppClosed", "KubeDesk is not open on the other device"),
         Status::NoDriver => (
             "secondScreenNoDriver",
             "The virtual display driver is unavailable",

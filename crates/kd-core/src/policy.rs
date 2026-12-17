@@ -57,6 +57,8 @@ pub struct EffectivePolicy {
     pub cast_receive: bool,
     /// Whether either role may participate in a second-screen session.
     pub second_screen: bool,
+    /// Whether this device may participate in keyboard and mouse sharing.
+    pub kvm: bool,
 }
 impl HostPolicy {
     /// Resolves untrusted server policy without expanding local limits.
@@ -77,6 +79,7 @@ impl EffectivePolicy {
             cast_send: true,
             cast_receive: true,
             second_screen: true,
+            kvm: true,
         }
     }
     pub(crate) fn server(json: &str, local: &HostPolicy) -> serde_json::Result<Self> {
@@ -101,6 +104,8 @@ impl EffectivePolicy {
             cast_receive: bool,
             #[serde(default = "default_true")]
             second_screen: bool,
+            #[serde(default = "default_true")]
+            kvm: bool,
             view: bool,
             input: bool,
             #[serde(default)]
@@ -169,6 +174,7 @@ impl EffectivePolicy {
             cast_send: server.permissions.cast_send,
             cast_receive: server.permissions.cast_receive,
             second_screen: server.permissions.second_screen,
+            kvm: server.permissions.kvm,
         })
     }
 }

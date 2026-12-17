@@ -883,6 +883,9 @@ pub async fn serve_native(
     input_pipe: Option<(String, u32)>,
 ) -> Result<()> {
     let logs = crate::diagnostics::init_helper()?;
+    if pattern.is_none() {
+        kd_core::internal::kd_capture::windows::virtual_display::start_console_worker();
+    }
     let factory = move || match pattern {
         Some((width, height)) => kd_core::internal::sized_pattern_resources(width, height),
         None => crate::windows::capture::native_resources(),

@@ -32,6 +32,9 @@ pub(crate) struct ServiceHost {
     generation: u64,
     activity_sequence: u64,
     pub switch_ready: bool,
+    pub near: Option<std::sync::Arc<kd_core::near::Endpoint>>,
+    pub near_discovery: Option<(bool, bool)>,
+    pub near_dials: Option<tokio::task::JoinHandle<()>>,
 }
 impl ServiceHost {
     #[cfg(target_os = "linux")]
@@ -83,6 +86,12 @@ impl ServiceHost {
     pub fn security_state(&self) -> String {
         self.snapshot.security_state().to_string()
     }
+    pub fn has_second_screen(&self, id: &str) -> bool {
+        self.snapshot
+            .second_screens
+            .iter()
+            .any(|session| session.id == id)
+    }
     pub async fn next(&mut self) -> Option<Update> {
         loop {
             tokio::select! {
@@ -115,9 +124,26 @@ impl ServiceHost {
             generation: NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed),
             activity_sequence: 0,
             switch_ready: false,
+            near: None,
+            near_discovery: None,
+            near_dials: None,
         }
     }
     pub fn apply(&mut self, snapshot: Snapshot) -> Result<ClientInfo, BridgeError> {
+        for old in &self.snapshot.second_screens {
+            if !snapshot
+                .second_screens
+                .iter()
+                .any(|session| session.id == old.id)
+            {
+                end_second_screen(old.clone(), "normal");
+            }
+        }
+        for session in &snapshot.second_screens {
+            if !self.snapshot.second_screens.contains(session) {
+                publish_second_screen(session);
+            }
+        }
         if snapshot.collaboration != self.snapshot.collaboration {
             crate::collaboration::host_event("host_collaboration", snapshot.collaboration.clone());
         }
@@ -328,7 +354,9 @@ impl ServiceHost {
                 ..Default::default()
             }),
             PanelEvent::Rejection(rejection) => crate::runtime::emit_host_rejection(rejection),
-            PanelEvent::ControlSwitch(_) => {}
+            PanelEvent::ControlSwitch(_)
+            | PanelEvent::NearOffer(_)
+            | PanelEvent::NearDialFailed { .. } => {}
         }
     }
     pub async fn call(&self, command: Command) -> Result<serde_json::Value, BridgeError> {
@@ -377,6 +405,12 @@ impl ServiceHost {
 }
 impl Drop for ServiceHost {
     fn drop(&mut self) {
+        if let Some(dials) = self.near_dials.take() {
+            dials.abort();
+        }
+        for session in &self.snapshot.second_screens {
+            end_second_screen(session.clone(), "service_unavailable");
+        }
         for &id in self.approvals.keys() {
             emit_incoming_closed(id);
         }
@@ -388,6 +422,21 @@ impl Drop for ServiceHost {
             });
         }
     }
+}
+
+fn publish_second_screen(session: &kd_core::second_screen::Summary) {
+    emit(NativeEvent {
+        kind: "second_screen_session".into(),
+        session_id: session.id.clone(),
+        text: serde_json::json!(session).to_string(),
+        ..Default::default()
+    });
+}
+
+fn end_second_screen(mut session: kd_core::second_screen::Summary, reason: &str) {
+    session.phase = kd_core::second_screen::Phase::Ended;
+    session.end_reason = Some(reason.into());
+    publish_second_screen(&session);
 }
 fn expired() -> BridgeError {
     BridgeError::new(

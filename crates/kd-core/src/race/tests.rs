@@ -266,6 +266,8 @@ impl Lab {
                     probes: Vec::new(),
                     mode: ConnectionPath::Auto,
                     kvm: false,
+                    desktop_handoff: false,
+                    companion_display: None,
                 })
             }
         );

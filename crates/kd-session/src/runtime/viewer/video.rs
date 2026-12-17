@@ -14,6 +14,9 @@ use tokio::{
     time::Instant,
 };
 
+use super::presentation::{
+    SurfaceDecodeError, SurfaceDecoder, SurfaceDecoderFactory, SurfaceTarget,
+};
 use super::{Inbound, MessageReceiver, PresentationFrame, PresentedFrame, SecureSession, message};
 use crate::{
     Error, Result,
@@ -31,6 +34,7 @@ const SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PENDING_PTS: usize = 256;
 const DECODE_REPORT_INTERVAL: Duration = Duration::from_millis(100);
 const DECODE_PRESSURE_INTERVAL: Duration = Duration::from_millis(30);
+const SURFACE_INPUT_BUSY: &str = "queue mobile surface input";
 
 pub(super) struct FrameArrival {
     pub(super) channel: usize,
@@ -305,7 +309,7 @@ struct Submitted {
 }
 
 pub(super) struct Output {
-    pub(super) pixels: DecoderOutput,
+    pub(super) pixels: DecodePixels,
     pub(super) layout_generation: u64,
     pub(super) bytes: usize,
     pub(super) decode_time: Duration,
@@ -314,8 +318,29 @@ pub(super) struct Output {
     native_fallback: Option<Arc<str>>,
 }
 
+pub(super) enum DecodePixels {
+    Owned(DecoderOutput),
+    Submitted((u32, u32), i64),
+}
+
+impl DecodePixels {
+    pub(super) fn geometry(&self) -> (u32, u32, i64) {
+        match self {
+            Self::Owned(output) => output.geometry(),
+            Self::Submitted((width, height), pts) => (*width, *height, *pts),
+        }
+    }
+
+    fn path(&self) -> Option<DecodePath> {
+        match self {
+            Self::Owned(output) => Some(output.path()),
+            Self::Submitted(..) => None,
+        }
+    }
+}
+
 struct DecodeCompletion {
-    pixels: Option<DecoderOutput>,
+    pixels: Option<DecodePixels>,
     at: WallClock,
     native_fallback: Option<Arc<str>>,
 }
@@ -328,11 +353,7 @@ struct BufferedFrames {
 }
 
 impl BufferedFrames {
-    fn take(
-        &mut self,
-        codec: Codec,
-        pixels: &DecoderOutput,
-    ) -> kd_codec::Result<Option<Submitted>> {
+    fn take(&mut self, codec: Codec, pixels: &DecodePixels) -> kd_codec::Result<Option<Submitted>> {
         let (width, height, pts) = pixels.geometry();
         if self.last_processed.is_some_and(|(last, _)| pts <= last) {
             return Ok(None);
@@ -471,13 +492,53 @@ impl Drop for DecoderLease {
 
 pub(super) struct StreamDecoder {
     codec: Codec,
-    decoder: SessionCodec<Box<dyn VideoDecoder>>,
+    decoder: SessionCodec<Backend>,
     hardware: bool,
+    surface: bool,
     buffered: BufferedFrames,
     polls: bool,
     feedback: Option<DecodeFeedback>,
     minimum_decode_time: Duration,
     lease: Option<DecoderLease>,
+}
+
+enum Backend {
+    Pixels(Box<dyn VideoDecoder>),
+    Surface(Box<dyn SurfaceDecoder>, (u32, u32)),
+}
+
+impl Backend {
+    fn output(&mut self, packet: Option<&EncodedPacket>) -> kd_codec::Result<Option<DecodePixels>> {
+        match self {
+            Self::Pixels(decoder) => {
+                let output = match packet {
+                    Some(packet) => decoder.decode_for_presentation(packet),
+                    None => decoder.poll_for_presentation(),
+                }?;
+                Ok(output.map(DecodePixels::Owned))
+            }
+            Self::Surface(decoder, size) => {
+                let result = match packet {
+                    Some(packet) => decoder.decode(packet),
+                    None => decoder.poll(),
+                };
+                result
+                    .map(|pts| pts.map(|pts| DecodePixels::Submitted(*size, pts)))
+                    .map_err(|error| match error {
+                        SurfaceDecodeError::Backlog => kd_codec::Error::Codec {
+                            operation: SURFACE_INPUT_BUSY,
+                            message: "no input buffer available".into(),
+                        },
+                        SurfaceDecodeError::Failed => {
+                            kd_codec::Error::NativeDecode(Box::new(kd_codec::Error::Codec {
+                                operation: "decode into mobile texture",
+                                message: "platform decoder or texture rejected the frame".into(),
+                            }))
+                        }
+                    })
+            }
+        }
+    }
 }
 
 impl StreamDecoder {
@@ -531,8 +592,9 @@ impl StreamDecoder {
         Self {
             lease: None,
             codec,
-            decoder: SessionCodec::Inline(decoder),
+            decoder: SessionCodec::Inline(Backend::Pixels(decoder)),
             hardware: false,
+            surface: false,
             buffered: BufferedFrames::default(),
             polls,
             feedback: None,
@@ -548,7 +610,7 @@ impl StreamDecoder {
             SessionCodec::start("initialize video decoder", CODEC_TIMEOUT, move || {
                 let (decoder, hardware) = initialize()?;
                 let polls = decoder.buffers_frames();
-                Ok((decoder, (polls, hardware)))
+                Ok((Backend::Pixels(decoder), (polls, hardware)))
             })
             .await?;
         Ok(Self {
@@ -556,6 +618,7 @@ impl StreamDecoder {
             codec,
             decoder,
             hardware,
+            surface: false,
             buffered: BufferedFrames::default(),
             polls,
             feedback: None,
@@ -563,20 +626,55 @@ impl StreamDecoder {
         })
     }
 
+    async fn surface(
+        codec: Codec,
+        size: (u32, u32),
+        factory: SurfaceDecoderFactory,
+    ) -> kd_codec::Result<Option<Self>> {
+        let kind = codec_kind(codec)
+            .map_err(|_| kd_codec::Error::InvalidPacket("invalid mobile codec"))?;
+        let worker = SessionCodec::start(
+            "initialize mobile surface decode",
+            CODEC_TIMEOUT,
+            move || {
+                let decoder = factory(kind, size).ok_or(kd_codec::Error::UnsupportedCodec(kind))?;
+                Ok((Backend::Surface(decoder, size), ()))
+            },
+        )
+        .await;
+        let (worker, ()) = match worker {
+            Ok(worker) => worker,
+            Err(kd_codec::Error::UnsupportedCodec(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(Self {
+            codec,
+            decoder: worker,
+            hardware: true,
+            surface: true,
+            polls: true,
+            buffered: BufferedFrames::default(),
+            feedback: None,
+            minimum_decode_time: Duration::ZERO,
+            lease: None,
+        }))
+    }
+
     async fn decode(
         &mut self,
         operation: &'static str,
-        call: impl FnOnce(&mut dyn VideoDecoder) -> kd_codec::Result<Option<DecoderOutput>>
-        + Send
-        + 'static,
+        packet: Option<EncodedPacket>,
     ) -> kd_codec::Result<DecodeCompletion> {
         let result = self
             .decoder
             .call(operation, move |decoder| {
-                let pixels = call(decoder.as_mut())?;
+                let pixels = decoder.output(packet.as_ref())?;
                 let at = WallClock::now();
-                let native_fallback = match &pixels {
-                    Some(DecoderOutput::Cpu(_)) => decoder.native_output_fallback(),
+                let native_fallback = match (&pixels, decoder) {
+                    (
+                        Some(DecodePixels::Owned(DecoderOutput::Cpu(_))),
+                        Backend::Pixels(decoder),
+                    ) => decoder.native_output_fallback(),
                     _ => None,
                 };
                 Ok(DecodeCompletion {
@@ -613,11 +711,7 @@ impl StreamDecoder {
             keyframe: frame.keyframe,
             pts: input.pts,
         };
-        let mut completed = self
-            .decode("decode video", move |decoder| {
-                decoder.decode_for_presentation(&packet)
-            })
-            .await;
+        let mut completed = self.decode("decode video", Some(packet)).await;
         if let Ok(completed) = &mut completed {
             let delay = self
                 .minimum_decode_time
@@ -644,11 +738,7 @@ impl StreamDecoder {
 
     async fn poll(&mut self) -> Result<Option<Output>> {
         let start = WallClock::now();
-        let completed = self
-            .decode("poll video decoder", |decoder| {
-                decoder.poll_for_presentation()
-            })
-            .await;
+        let completed = self.decode("poll video decoder", None).await;
         self.finish_decode(completed, start)
     }
 
@@ -704,6 +794,7 @@ type Delivery<'a> = (
     &'a mpsc::Sender<Inbound>,
     broadcast::Sender<Arc<PresentedFrame>>,
     Arc<Mutex<DecodeTarget>>,
+    SurfaceTarget,
     Arc<DecoderResources>,
 );
 
@@ -711,7 +802,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
     (channel, mut receiver): (usize, MessageReceiver),
     session: &SecureSession,
     codecs: &VideoCodecs,
-    (incoming, diagnostic_frames, decode_target, resources): Delivery<'_>,
+    (incoming, diagnostic_frames, decode_target, surface_target, resources): Delivery<'_>,
     (mut selection, mut hidden): (
         watch::Receiver<Option<Vec<u64>>>,
         watch::Receiver<HashSet<u64>>,
@@ -759,11 +850,13 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
     let frame_slot = Arc::new(FrameSlot::default());
     let latest_pts = Arc::new(AtomicI64::new(i64::MIN));
     let mut active_target = DecodeTarget::Cpu;
+    let mut active_surface = false;
     let mut requested_target = None;
     let mut native_failure: Option<Arc<str>> = None;
+    let mut last_surface_pressure = None::<(Instant, u64)>;
     loop {
         let waiting = decoder.as_ref().is_some_and(StreamDecoder::waiting);
-        let poll_interval = if matches!(active_target, DecodeTarget::D3d11(_)) {
+        let poll_interval = if active_surface || matches!(active_target, DecodeTarget::D3d11(_)) {
             Duration::from_millis(1)
         } else {
             OUTPUT_POLL
@@ -838,11 +931,17 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 } else {
                     *decode_target.lock().expect("decoder target poisoned")
                 };
-                if decoder.is_some() && target != active_target {
+                let surface = if native_failure.is_none() && !software_only {
+                    surface_target.lock().expect("surface decoder target poisoned").clone()
+                } else {
+                    None
+                };
+                let use_surface = surface.is_some();
+                if decoder.is_some() && (target != active_target || use_surface != active_surface) {
                     if frame.keyframe {
                         decode_pending.record(0);
                         decoder = None;
-                    } else if requested_target.replace(target) != Some(target) {
+                    } else if requested_target.replace((target, use_surface)) != Some((target, use_surface)) {
                         control.send(message(Payload::KeyframeRequest(wire::KeyframeRequest { display_id: frame.display_id }))).await?;
                     }
                 }
@@ -853,13 +952,23 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                     control.send(message(Payload::KeyframeRequest(wire::KeyframeRequest { display_id: frame.display_id }))).await?;
                 }
                 let _decode = session.timings().decode.start();
-                let retry_keyframe = (frame.keyframe && target != DecodeTarget::Cpu).then(|| frame.clone());
+                let retry_keyframe = (frame.keyframe && (target != DecodeTarget::Cpu || use_surface)).then(|| frame.clone());
                 let mut decoded = if let Some(active) = &mut decoder {
                     active.submit(frame, received_at).await
                 } else {
                     active_target = target;
+                    active_surface = use_surface;
                     requested_target = None;
-                    match create_decoder(codec, software_only, target).await.map(|decoder| configure(decoder, display.expect("received video display"))) {
+                    let surface = match surface {
+                        Some(factory) => StreamDecoder::surface(codec, (frame.width, frame.height), factory).await,
+                        None => Ok(None),
+                    };
+                    let created = match surface {
+                        Ok(Some(decoder)) => Ok(decoder),
+                        Ok(None) => create_decoder(codec, software_only, target).await,
+                        Err(error) => Err(kd_codec::Error::NativeDecode(Box::new(error)).into()),
+                    };
+                    match created.map(|decoder| configure(decoder, frame.display_id)) {
                         Ok(created) => {
                             tracing::debug!(display_id = frame.display_id, ?codec,
                                 hardware = created.hardware, "video decoder started");
@@ -873,6 +982,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                         "retrying keyframe with CPU decoder output");
                     native_failure = Some(error.to_string().into());
                     active_target = DecodeTarget::Cpu;
+                    active_surface = false;
                     drop(decoder.take());
                     decoded = match create_decoder(codec, software_only, active_target).await.map(|decoder| configure(decoder, display.expect("received video display"))) {
                         Ok(created) => decoder.insert(created).submit(keyframe, received_at).await,
@@ -919,8 +1029,9 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                     let (_, _, pts) = output.pixels.geometry();
                     latest_pts.store(pts, Ordering::Release);
                     can_retry = true;
-                    if let Some((observer, _)) = measurement {
-                        let path = output.pixels.path();
+                    if let Some((observer, _)) = measurement
+                        && let Some(path) = output.pixels.path()
+                    {
                         let requested_native =
                             *decode_target.lock().expect("decoder target poisoned")
                                 != DecodeTarget::Cpu;
@@ -1038,6 +1149,7 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
             decode_pending.record(0);
             let stopped = decoder.take();
             let synchronous = stopped.as_ref().is_some_and(|decoder| !decoder.polls);
+            let mobile_surface = stopped.as_ref().is_some_and(|decoder| decoder.surface);
             let tried_native = match active_target {
                 DecodeTarget::Cpu => false,
                 DecodeTarget::Macos => stopped.as_ref().is_none_or(|decoder| decoder.hardware),
@@ -1051,7 +1163,39 @@ pub(super) async fn receive<F: Future<Output = Result<StreamDecoder>> + Send>(
                 .send(Inbound::Dropped)
                 .await
                 .map_err(|_| Error::Closed)?;
-            if matches!(error, kd_codec::Error::NativeDecode(_))
+            if mobile_surface
+                && matches!(
+                    error,
+                    kd_codec::Error::Codec {
+                        operation: SURFACE_INPUT_BUSY | "realtime decode",
+                        ..
+                    }
+                )
+            {
+                let now = Instant::now();
+                let previous = last_surface_pressure
+                    .filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(2));
+                if decode_feedback
+                    && previous
+                        .is_none_or(|(at, _)| now.duration_since(at) >= DECODE_REPORT_INTERVAL)
+                {
+                    let delay = previous.map_or(18_000, |(_, delay)| (delay * 3 / 2).min(150_000));
+                    last_surface_pressure = Some((now, delay));
+                    control
+                        .send(message(Payload::VideoFeedback(wire::VideoFeedback {
+                            display_id,
+                            decode_delay_us: delay,
+                            ..Default::default()
+                        })))
+                        .await?;
+                }
+                control
+                    .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
+                        display_id,
+                    })))
+                    .await?;
+            } else if matches!(error, kd_codec::Error::NativeDecode(_))
+                || (mobile_surface && matches!(error, kd_codec::Error::WorkerTimedOut { .. }))
                 || (tried_native
                     && matches!(
                         error,
@@ -1132,7 +1276,9 @@ mod tests {
                 9,
                 1,
                 Output {
-                    pixels: DecoderOutput::Cpu(DecodedFrame::new(2, 2, generation as i64).unwrap()),
+                    pixels: DecodePixels::Owned(DecoderOutput::Cpu(
+                        DecodedFrame::new(2, 2, generation as i64).unwrap(),
+                    )),
                     layout_generation: generation,
                     bytes: 1,
                     decode_time: Duration::ZERO,
@@ -1219,6 +1365,46 @@ mod tests {
             data: vec![0; pts as usize],
             ..Default::default()
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mobile_surface_retires_old_timestamps_without_reading_pixels() {
+        #[derive(Default)]
+        struct Texture(Option<i64>);
+        impl SurfaceDecoder for Texture {
+            fn decode(
+                &mut self,
+                packet: &EncodedPacket,
+            ) -> std::result::Result<Option<i64>, SurfaceDecodeError> {
+                self.0 = Some(packet.pts);
+                Ok(None)
+            }
+            fn poll(&mut self) -> std::result::Result<Option<i64>, SurfaceDecodeError> {
+                Ok(self.0.take())
+            }
+        }
+        let factory = Arc::new(|_, _| Some(Box::<Texture>::default() as Box<dyn SurfaceDecoder>));
+        let mut decoder = StreamDecoder::surface(Codec::H264, (2, 2), factory)
+            .await
+            .unwrap()
+            .unwrap();
+        for pts in [1, 2, 3] {
+            assert!(
+                decoder
+                    .submit(frame(pts, Codec::H264, pts == 1), WallClock::now())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_eq!(decoder.pending_frames(), 3);
+        let output = decoder.poll().await.unwrap().unwrap();
+        assert_eq!(decoder.pending_frames(), 0);
+        let frame =
+            PresentationFrame::new(1, 0, output, Arc::new(AtomicI64::new(3)), Arc::default());
+        assert_eq!((frame.width, frame.height, frame.pts_us), (2, 2, 3));
+        assert!(frame.surface_submitted());
+        assert!(frame.cpu().is_none());
     }
 
     struct Block {
@@ -1433,6 +1619,7 @@ mod tests {
                         (
                             &incoming,
                             broadcast::channel(1).0,
+                            Arc::default(),
                             Arc::default(),
                             Arc::new(DecoderResources::new(&viewer)),
                         ),

@@ -7,10 +7,32 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kd_codec::{DecodeTarget, DecoderOutput, NativeDecodedFrame};
+use kd_codec::{CodecKind, DecodeTarget, DecoderOutput, EncodedPacket, NativeDecodedFrame};
 use tokio::sync::watch;
 
 use super::{PresentedFrame, app_view::AppViewStageLayout};
+
+/// Local decoder that publishes directly to a native texture and reports the
+/// timestamp of the newest published frame.
+pub trait SurfaceDecoder: Send {
+    /// Submits one access unit and presents the newest available output.
+    fn decode(&mut self, packet: &EncodedPacket) -> Result<Option<i64>, SurfaceDecodeError>;
+    /// Presents available output without queuing an access unit.
+    fn poll(&mut self) -> Result<Option<i64>, SurfaceDecodeError>;
+}
+
+/// Failures of a platform texture decoder.
+pub enum SurfaceDecodeError {
+    /// The codec cannot accept more input. Resume from an independent frame.
+    Backlog,
+    /// A native codec or texture failed. Switch to system-memory output.
+    Failed,
+}
+
+/// Opens a platform texture decoder for the negotiated codec and visible size.
+pub type SurfaceDecoderFactory =
+    Arc<dyn Fn(CodecKind, (u32, u32)) -> Option<Box<dyn SurfaceDecoder>> + Send + Sync>;
+pub(super) type SurfaceTarget = Arc<Mutex<Option<SurfaceDecoderFactory>>>;
 
 /// Decoded frame and metadata for renderers that can use native video surfaces.
 pub struct PresentationFrame {
@@ -28,6 +50,7 @@ pub struct PresentationFrame {
     latest_pts: Arc<AtomicI64>,
     target: Arc<Mutex<DecodeTarget>>,
     surface: Option<NativeDecodedFrame>,
+    surface_submitted: bool,
     cpu: OnceLock<Option<Arc<PresentedFrame>>>,
 }
 
@@ -54,13 +77,19 @@ impl PresentationFrame {
             latest_pts,
             target,
             surface: None,
+            surface_submitted: false,
             cpu: OnceLock::new(),
         };
+        use super::video::DecodePixels;
         match output.pixels {
-            DecoderOutput::Cpu(pixels) => {
+            DecodePixels::Owned(DecoderOutput::Cpu(pixels)) => {
                 frame.cpu = OnceLock::from(Some(frame.with_pixels(pixels)))
             }
-            DecoderOutput::Native(surface) => frame.surface = Some(surface),
+            DecodePixels::Owned(DecoderOutput::Native(surface)) => frame.surface = Some(surface),
+            DecodePixels::Submitted(..) => {
+                frame.surface_submitted = true;
+                frame.cpu = OnceLock::from(None);
+            }
         }
         frame
     }
@@ -92,6 +121,11 @@ impl PresentationFrame {
         self.surface.as_ref()
     }
 
+    /// True when the decoder has already published the frame to its texture.
+    pub fn surface_submitted(&self) -> bool {
+        self.surface_submitted
+    }
+
     /// Request system-memory decode after a native surface can no longer be read.
     pub fn request_cpu_output(&self) {
         *self.target.lock().expect("decoder target poisoned") = DecodeTarget::Cpu;
@@ -102,15 +136,14 @@ impl PresentationFrame {
         if let Some(surface) = &self.surface {
             return surface.read_bgra();
         }
-        kd_codec::i420_to_bgra(
-            &self
-                .cpu
+        let frame =
+            self.cpu
                 .get()
                 .and_then(Option::as_deref)
-                .expect("decoded CPU pixels")
-                .pixels
-                .as_raw(),
-        )
+                .ok_or(kd_codec::Error::InvalidFrame(
+                    "frame is owned by the native texture",
+                ))?;
+        kd_codec::i420_to_bgra(&frame.pixels.as_raw())
     }
 
     pub(super) fn cpu(&self) -> Option<Arc<PresentedFrame>> {
@@ -149,6 +182,7 @@ pub struct VideoPresentation {
     pub(super) primary: watch::Receiver<Option<Arc<PresentationFrame>>>,
     pub(super) displays: watch::Receiver<DisplayFrames>,
     pub(super) target: Arc<Mutex<DecodeTarget>>,
+    pub(super) surface_target: SurfaceTarget,
 }
 
 impl std::fmt::Debug for VideoPresentation {
@@ -163,6 +197,14 @@ impl VideoPresentation {
     /// Select native output compatible with the active texture registry.
     pub fn set_decode_target(&self, target: DecodeTarget) {
         *self.target.lock().expect("decoder target poisoned") = target;
+    }
+
+    /// Uses a surface decoder for subsequent keyframes on this single-display viewer.
+    pub fn set_surface_decoder(&self, factory: SurfaceDecoderFactory) {
+        *self
+            .surface_target
+            .lock()
+            .expect("surface decoder target poisoned") = Some(factory);
     }
 
     /// Receive the newest decoded frame, using native video storage where available.

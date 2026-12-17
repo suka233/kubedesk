@@ -265,10 +265,14 @@ impl Root {
                 let result = node
                     .set_cast_screen(screen)
                     .map_err(|cause| error(core::status(&cause)));
-                if !enabled && let Some(mut listener) = self.casting.listener.take() {
+                if !enabled
+                    && node.near_desktop_identity().is_none()
+                    && let Some(mut listener) = self.casting.listener.take()
+                {
                     let _ = listener.stop().await;
                     let _ = node.set_controller_only(true).await;
                 }
+                self.update_near_discovery().await;
                 self.casting.refresh_trust(account);
                 result.map(|_| receiver_json(Some(&desk)).to_string())
             }
@@ -413,6 +417,11 @@ fn remember_account_devices(
 }
 
 async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient>) -> Vec<Target> {
+    let service = desk.core_node().near_desktop_identity();
+    let own = |id: &str| {
+        desk.device_id().as_deref() == Some(id)
+            || service.as_ref().is_some_and(|service| service.id == id)
+    };
     let address_books = async {
         let Some(account) = account
             .as_ref()
@@ -434,7 +443,7 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
                     || desk
                         .core_node()
                         .cast_previously_allowed(&entry.device_id, None);
-                if desk.device_id().as_deref() == Some(&entry.device_id) {
+                if own(&entry.device_id) {
                     continue;
                 }
                 out.entry(entry.device_id.clone())
@@ -455,6 +464,26 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
                     });
             }
         }
+        for device in &devices {
+            if !own(&device.id)
+                && device
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| user.as_ref().is_some_and(|user| owner.id == user.id))
+            {
+                out.entry(device.id.clone()).or_insert_with(|| Target {
+                    id: device.id.clone(),
+                    name: device.alias.clone().unwrap_or_else(|| device.name.clone()),
+                    platform: device.platform.clone(),
+                    reach: "server".into(),
+                    accepts_casts: false,
+                    trusted: true,
+                    online: Some(device.online),
+                    addresses: Vec::new(),
+                    fingerprint: None,
+                });
+            }
+        }
         out.into_values().collect::<Vec<_>>()
     };
     let (book, found) = tokio::join!(
@@ -467,7 +496,10 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
         .collect();
     for entry in found.unwrap_or_default() {
         let device = entry.device;
-        if device.fingerprint == desk.fingerprint() || device.addresses.is_empty() {
+        if own(&device.id)
+            || device.fingerprint == desk.fingerprint()
+            || device.addresses.is_empty()
+        {
             continue;
         }
         if let Some(existing) = targets.get_mut(&device.id) {
@@ -617,6 +649,7 @@ pub(super) fn error(status: Status) -> BridgeError {
         Status::Busy => ("castBusy", "The device is unavailable to receive a cast"),
         Status::Unsupported => ("castUnsupported", "Casting this source is unsupported"),
         Status::PolicyDenied => ("castPolicyDenied", "The current policy blocks casting"),
+        Status::AppClosed => ("nearAppClosed", "KubeDesk is not open on the other device"),
         _ => ("castUnreachable", "The cast device could not be reached"),
     };
     BridgeError::new(code, message)
@@ -633,12 +666,19 @@ pub(super) async fn register_receiver(
 ) -> Result<(), BridgeError> {
     let inventory = displays(session.displays().await.map_err(kd_sdk::Error::from)?);
     let dedicated = session.second_screen();
-    let mut presentation = session
+    let diagnostics = session
         .take_diagnostics()
-        .and_then(|diagnostics| diagnostics.video_presentation)
         .ok_or_else(|| error(Status::Unreachable))?;
+    let mut presentation = diagnostics
+        .video_presentation
+        .ok_or_else(|| error(Status::Unreachable))?;
+    let pen = diagnostics.second_screen_pen;
     let texture_id = texture::register_video().await?;
     presentation.set_decode_target(texture::target(texture_id));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(factory) = texture::mobile::decoder_factory(texture_id) {
+        presentation.set_surface_decoder(factory);
+    }
     let id = session.session_id().to_owned();
     let mut display = inventory.first().map(|display| display.id).unwrap_or(1);
     let stats = session.statistics();
@@ -667,7 +707,8 @@ pub(super) async fn register_receiver(
         supports_multiple_displays: Some(false),
         can_add_virtual_display: Some(false),
         video_codecs: None,
-        game_mode: dedicated.as_ref().map(|_| session.game_mode().into()),
+        game_mode: (dedicated.is_some() || session.game_mode().supported)
+            .then(|| session.game_mode().into()),
         native_input_handle: None,
     };
     let (commands, mut inputs) = mpsc::channel::<ViewerCommand>(128);
@@ -685,10 +726,9 @@ pub(super) async fn register_receiver(
         },
     );
     let (kind, metadata) = if let Some(screen) = &dedicated {
-        (
-            "second_screen_incoming",
-            super::second_screen::session_json(screen),
-        )
+        let mut metadata = super::second_screen::session_json(screen);
+        metadata["supports_pen"] = json!(pen.is_some());
+        ("second_screen_incoming", metadata)
     } else {
         (
             "cast_incoming",
@@ -717,6 +757,9 @@ pub(super) async fn register_receiver(
         }
         let mut keys = BTreeSet::new();
         let mut buttons = BTreeSet::new();
+        if cfg!(any(target_os = "android", target_os = "ios")) && session.game_mode().supported {
+            let _ = session.set_game_mode(true, 60).await;
+        }
         let reply = loop {
             tokio::select! {
                 queued = close.recv() => break queued,
@@ -741,7 +784,17 @@ pub(super) async fn register_receiver(
                 Some((command, reply, _)) = inputs.recv() => {
                     let result = if command.kind == "view_only" {
                         session.set_view_only(command.down).await.map_err(kd_sdk::Error::from).map_err(Into::into)
+                    } else if command.kind == "game_mode" && cfg!(any(target_os = "android", target_os = "ios")) {
+                        let result = session.set_game_mode(command.down, command.code).await
+                            .map_err(kd_sdk::Error::from).map_err(Into::into);
+                        if result.is_ok() {
+                            emit(NativeEvent { kind: "game_mode".into(), session_id: id.clone(), game_mode: Some(session.game_mode().into()), ..Default::default() });
+                        }
+                        result
+                    } else if command.kind == "pen" {
+                        send_pen(pen.as_ref(), display, &command).await
                     } else if command.kind == "release" {
+                        if let Some(pen) = &pen { let _ = pen.release().await; }
                         let keys = std::mem::take(&mut keys);
                         let buttons = std::mem::take(&mut buttons);
                         for code in keys { let _ = session.send_input(kd_sdk::InputEvent::Key { code, down: false }).await; }
@@ -780,6 +833,32 @@ pub(super) async fn register_receiver(
         }
     });
     Ok(())
+}
+
+async fn send_pen(
+    pen: Option<&kd_sdk::unstable_internal::internal::kd_session::runtime::SecondScreenPen>,
+    display_id: u64,
+    command: &SessionCommand,
+) -> Result<(), BridgeError> {
+    use kd_core::internal::kd_proto::v1::{PenEvent, PenPhase};
+    let pen = pen.ok_or_else(|| BridgeError::unsupported("second screen pen"))?;
+    let invalid = || BridgeError::new("invalid_argument", "Invalid pen sample");
+    let (pressure, tilt_x, tilt_y) = serde_json::from_str(&command.text).map_err(|_| invalid())?;
+    let phase = PenPhase::try_from(command.code as i32)
+        .ok()
+        .filter(|phase| *phase != PenPhase::Unspecified)
+        .ok_or_else(invalid)?;
+    pen.send(PenEvent {
+        display_id,
+        x: command.x as f32,
+        y: command.y as f32,
+        phase: phase as i32,
+        pressure,
+        tilt_x,
+        tilt_y,
+    })
+    .await
+    .map_err(|error| kd_sdk::Error::from(kd_core::Error::from(error)).into())
 }
 
 async fn cast_audio(session: &kd_core::RemoteSession, payload: &str) -> Result<(), BridgeError> {

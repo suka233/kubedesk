@@ -1,9 +1,9 @@
 use std::{
     sync::{
-        Arc, Weak,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use kd_capture::{CaptureOptions, Capturer, FrameDemand, WindowTarget};
@@ -28,8 +28,49 @@ struct Shared {
     keyframe: Arc<AtomicBool>,
     task: Option<AbortHandle>,
     ready: watch::Receiver<bool>,
+    rates: Arc<CastRates>,
     #[cfg(feature = "audio")]
     audio: Arc<super::super::features::SharedCastAudio>,
+}
+
+#[derive(Default)]
+struct CastRates(Mutex<Vec<Weak<AtomicU32>>>);
+
+impl CastRates {
+    fn target(&self) -> Option<u32> {
+        let mut requests = self.0.lock().expect("cast rates poisoned");
+        let mut target = None;
+        requests.retain(|request| {
+            if let Some(request) = request.upgrade() {
+                let fps = request.load(Ordering::Relaxed);
+                if fps != 0 {
+                    target = Some(target.map_or(fps, |current: u32| current.min(fps)));
+                }
+                true
+            } else {
+                false
+            }
+        });
+        target
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cast_rate_is_limited_by_the_slowest_active_mobile_viewer() {
+    let fast = Arc::new(AtomicU32::new(120));
+    let slow = Arc::new(AtomicU32::new(60));
+    let unused = Arc::new(AtomicU32::new(0));
+    let rates = CastRates(Mutex::new(
+        [&fast, &slow, &unused].map(Arc::downgrade).to_vec(),
+    ));
+    assert_eq!(rates.target(), Some(60));
+    slow.store(34, Ordering::Relaxed);
+    assert_eq!(rates.target(), Some(34));
+    drop(slow);
+    assert_eq!(rates.target(), Some(120));
+    drop(fast);
+    assert_eq!(rates.target(), None);
 }
 
 impl Drop for Shared {
@@ -70,6 +111,8 @@ impl CastVideoSource {
         let keyframe = Arc::new(AtomicBool::new(true));
         let sink = packets.clone();
         let requested = keyframe.clone();
+        let rates = Arc::new(CastRates::default());
+        let requested_rates = rates.clone();
         let (started, ready) = watch::channel(false);
         let task = tokio::task::spawn_local(async move {
             let result = produce(
@@ -79,6 +122,7 @@ impl CastVideoSource {
                 encoders,
                 codec,
                 (&sink, &requested, &started),
+                &requested_rates,
             )
             .await;
             if let Err(error) = result {
@@ -90,6 +134,7 @@ impl CastVideoSource {
             keyframe,
             task: Some(task.abort_handle()),
             ready,
+            rates,
             #[cfg(feature = "audio")]
             audio: Arc::default(),
         });
@@ -109,16 +154,20 @@ async fn produce(
         &AtomicBool,
         &watch::Sender<bool>,
     ),
+    rates: &CastRates,
 ) -> Result<()> {
-    let options = CaptureOptions {
-        target_fps: FPS,
-        ..Default::default()
-    };
     let codec_kind = codec_kind(codec)?;
-    let mut frames = match window {
-        Some(window) => capture.start_window(window, options)?,
-        None => capture.start(&display, options)?,
+    let start_capture = |capture: &mut dyn Capturer, target_fps| {
+        let options = CaptureOptions {
+            target_fps,
+            ..Default::default()
+        };
+        match window {
+            Some(window) => capture.start_window(window, options),
+            None => capture.start(&display, options),
+        }
     };
+    let mut frames = start_capture(&mut *capture, FPS)?;
     frames.set_demand(FrameDemand {
         target_fps: FPS,
         accepts_native: true,
@@ -127,22 +176,79 @@ async fn produce(
     let mut dimensions = (0, 0);
     let mut encoder: Option<SessionCodec<(Box<dyn VideoEncoder>, bool)>> = None;
     let mut pts = 0_i64;
+    let mut last_frame = None;
+    let mut high_rate_capture = false;
+    let mut encoder_fps = FPS;
+    let mut accepts_native = true;
     while let Some(frame) = frames.recv().await {
+        let requested = rates.target();
+        if requested.is_some() != high_rate_capture {
+            high_rate_capture = requested.is_some();
+            // The native capture configuration establishes the upper limit.
+            // Demand below it controls pacing without reopening on feedback.
+            drop(encoder.take());
+            let ceiling = if high_rate_capture { 120 } else { FPS };
+            frames = match start_capture(&mut *capture, ceiling) {
+                Ok(frames) => frames,
+                Err(error) if high_rate_capture => {
+                    tracing::debug!(%error, "cast capture using its default frame rate");
+                    start_capture(&mut *capture, FPS)?
+                }
+                Err(error) => return Err(error.into()),
+            };
+            accepts_native = true;
+            frames.set_demand(FrameDemand {
+                target_fps: requested.unwrap_or(FPS),
+                accepts_native: true,
+            });
+            dimensions = (0, 0);
+            last_frame = None;
+            continue;
+        }
+        let fps = requested.unwrap_or(FPS);
+        let timestamp = frame.timestamp;
+        if requested.is_some()
+            && last_frame.is_some_and(|last| {
+                timestamp.saturating_duration_since(last) + Duration::from_micros(500)
+                    < Duration::from_secs(1) / fps
+            })
+        {
+            frames.set_demand(FrameDemand {
+                target_fps: fps,
+                accepts_native,
+            });
+            continue;
+        }
         let size = (frame.width, frame.height);
+        let configured_fps = if high_rate_capture
+            && cfg!(windows)
+            && super::super::media::hardware_encoder_codec(codec)
+        {
+            120
+        } else {
+            fps
+        };
         if size != dimensions {
             encoder.take();
             let config = EncoderConfig {
                 width: size.0,
                 height: size.1,
                 bitrate_kbps: 8_000,
-                framerate: FPS,
+                framerate: configured_fps,
                 text_content: true,
                 ..Default::default()
             };
             let instance = encoders.create_async(codec_kind, config).await?;
-            let accepts_native = instance.supports_native_frames();
+            #[cfg(target_os = "macos")]
+            let mut instance = instance;
+            #[cfg(target_os = "macos")]
+            if high_rate_capture && let Err(error) = instance.set_game_mode(true) {
+                tracing::debug!(%error, "cast encoder kept its default rate control");
+            }
+            accepts_native = instance.supports_native_frames();
+            encoder_fps = configured_fps;
             frames.set_demand(FrameDemand {
-                target_fps: FPS,
+                target_fps: fps,
                 accepts_native,
             });
             let (worker, ()) = SessionCodec::start(
@@ -156,11 +262,19 @@ async fn produce(
             keyframe.store(true, Ordering::Relaxed);
         }
         pts = (frame.timestamp.saturating_duration_since(start).as_micros() as i64).max(pts + 1);
+        last_frame = Some(timestamp);
         let force = keyframe.swap(false, Ordering::Relaxed);
-        let (output, accepts_native) = encoder
+        let new_rate = (encoder_fps != configured_fps).then_some(configured_fps);
+        encoder_fps = configured_fps;
+        let (output, native) = encoder
             .as_mut()
             .expect("matching encoder geometry")
             .submit("encode cast video", move |(encoder, accepts_native)| {
+                if let Some(fps) = new_rate
+                    && let Err(error) = encoder.set_framerate(fps)
+                {
+                    tracing::debug!(%error, fps, "cast encoder could not change its frame rate");
+                }
                 if force {
                     encoder.request_keyframe();
                 }
@@ -175,8 +289,9 @@ async fn produce(
                 Ok::<_, Error>((packets, *accepts_native))
             })
             .await??;
+        accepts_native = native;
         frames.set_demand(FrameDemand {
-            target_fps: FPS,
+            target_fps: fps,
             accepts_native,
         });
         for packet in output {
@@ -244,6 +359,7 @@ impl CastVideo {
             keyframe,
             task: None,
             ready,
+            rates: Arc::default(),
             #[cfg(feature = "audio")]
             audio: Arc::default(),
         }));
@@ -272,11 +388,29 @@ impl CastVideo {
         self.0.keyframe.store(true, Ordering::Relaxed);
     }
 
+    pub(in crate::runtime) fn rate_request(&self) -> Arc<AtomicU32> {
+        let request = Arc::new(AtomicU32::new(0));
+        self.0
+            .rates
+            .0
+            .lock()
+            .expect("cast rates poisoned")
+            .push(Arc::downgrade(&request));
+        request
+    }
+
     pub(in crate::runtime) async fn serve(&self, session: &SecureSession) -> Result<()> {
         let (mut sender, mut _receiver) = session.open_channel(ChannelKind::Video).await?;
         let mut packets = self.0.packets.subscribe();
         let mut producer = self.0.ready.clone();
         let mut need_keyframe = true;
+        let low_latency = session.ready().is_some_and(|ready| {
+            ready.negotiated.game_mode
+                && matches!(
+                    ready.peer_platform,
+                    kd_proto::v1::Platform::Android | kd_proto::v1::Platform::Ios
+                )
+        });
         self.request_keyframe();
         loop {
             let packet = tokio::select! {
@@ -291,6 +425,9 @@ impl CastVideo {
                 Ok(packet) => packet,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     need_keyframe = true;
+                    if low_latency {
+                        packets = packets.resubscribe();
+                    }
                     self.request_keyframe();
                     continue;
                 }
@@ -298,7 +435,7 @@ impl CastVideo {
             };
             let keyframe = packet.keyframe;
             let message = message(Payload::VideoFrame(packet));
-            let sent = if self.0.task.is_none() {
+            let sent = if self.0.task.is_none() || low_latency {
                 // Leave the latest-frame slot available while one access unit
                 // is in flight. Lag recovery requests an independent frame.
                 sender.send_wait(message).await
