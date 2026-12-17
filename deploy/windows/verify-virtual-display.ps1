@@ -19,8 +19,12 @@ try {
     & $manage -Action Install -PackageDir $PackageDir -Cli $Cli
     $verifyArgs = @('virtual-display', 'verify')
     if ($TestPrimary) { $verifyArgs += '--primary' }
-    & $Cli @verifyArgs
-    if ($LASTEXITCODE -ne 0) { throw "The virtual display capture check returned $LASTEXITCODE" }
+    # Windows PowerShell 5.1 turns native stderr into terminating errors under 'Stop'.
+    $ErrorActionPreference = 'Continue'
+    & $Cli @verifyArgs 2>&1 | ForEach-Object { Write-Host "$_" }
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) { throw "The virtual display capture check returned $code" }
 } finally {
     & $manage -Action Uninstall
     & $manage -Action AssertAbsent
