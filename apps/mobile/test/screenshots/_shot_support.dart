@@ -10,9 +10,11 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_mobile/shell/kd_app.dart';
 
 import '../features/account/_account_harness.dart';
+import '../support/cast_fakes.dart';
 import '../support/harness.dart';
 
 final shotDir = Platform.environment['KD_SHOT_DIR'];
@@ -98,6 +100,7 @@ Future<AccountSpyClient> startShot(
     RepaintBoundary(
       key: _boundary,
       child: KdApp(
+        casts: client.cast,
         home: Builder(
           builder: (context) =>
               Theme(data: _withLabelFont(Theme.of(context)), child: home(context)),
@@ -123,4 +126,88 @@ Future<void> saveShot(WidgetTester tester, String name) async {
       ..createSync(recursive: true)
       ..writeAsBytesSync(data!.buffer.asUint8List());
   });
+}
+
+/// Starts the app on a client whose casting is [cast] (a new [FakeCast] when null) with [home]
+/// inside the frame of the picture, in the look asked for. Unlike [startShot] it does not wait
+/// for the page to come to rest, since the pages of casting have bars and spinners that move for
+/// ever; it lets the first animations run instead.
+Future<FakeCast> startCastShot(
+  WidgetTester tester,
+  Widget Function(BuildContext) home, {
+  FakeCast? cast,
+  required LanguageSetting language,
+  required ThemeSetting theme,
+  Size size = const Size(390, 844),
+  double textScale = 1,
+  DevicePlatform platform = DevicePlatform.android,
+}) async {
+  final fake = cast ?? FakeCast();
+  final settings = AppSettings(serverAddress: kTestServer, language: language, theme: theme);
+  final client = await pumpMobileApp(
+    tester,
+    const SizedBox.shrink(),
+    settings: settings,
+    account: null,
+    platform: platform,
+    devicePixelRatio: 2,
+    size: size,
+    textScale: textScale,
+    createClient: (options) => FakeCastClient(fake, options: options),
+  );
+  await tester.pumpWidget(
+    RepaintBoundary(
+      key: _boundary,
+      child: KdApp(
+        casts: client.cast,
+        home: Builder(
+          builder: (context) =>
+              Theme(data: _withLabelFont(Theme.of(context)), child: home(context)),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+  return fake;
+}
+
+/// The same for a plain mock client, for the pages that need the mock's own casts; [prepare] runs
+/// before the page is built.
+Future<MockKubeDeskClient> startMockShot(
+  WidgetTester tester,
+  Widget Function(BuildContext) home, {
+  required LanguageSetting language,
+  required ThemeSetting theme,
+  Size size = const Size(390, 844),
+  double textScale = 1,
+  Future<void> Function(MockKubeDeskClient client)? prepare,
+}) async {
+  final settings = AppSettings(serverAddress: kTestServer, language: language, theme: theme);
+  final client = await pumpMobileApp(
+    tester,
+    const SizedBox.shrink(),
+    settings: settings,
+    account: null,
+    devicePixelRatio: 2,
+    size: size,
+    textScale: textScale,
+  );
+  // What the page needs from the client before it is built (a cast on offer).
+  await prepare?.call(client);
+  await tester.pumpWidget(
+    RepaintBoundary(
+      key: _boundary,
+      child: KdApp(
+        casts: client.cast,
+        home: Builder(
+          builder: (context) =>
+              Theme(data: _withLabelFont(Theme.of(context)), child: home(context)),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+  return client;
 }

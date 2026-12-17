@@ -2356,6 +2356,403 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get nearbyEntryTooltip => '附近设备';
+
+  @override
+  String get nearbyTitle => '附近设备';
+
+  @override
+  String get nearbySubtitle => '在身边的设备之间投屏、扩展屏幕、共用键盘和鼠标。';
+
+  @override
+  String get nearbyComingSoon => '即将推出';
+
+  @override
+  String get nearbySecondScreenTitle => '副屏';
+
+  @override
+  String get nearbySecondScreenBody => '把平板、手机或另一台电脑当作这台设备的扩展屏。';
+
+  @override
+  String get nearbyKeyboardTitle => '键鼠跨屏';
+
+  @override
+  String get nearbyKeyboardBody => '用同一套键盘和鼠标，在几台电脑之间无缝切换。';
+
+  @override
+  String get castTitle => '投屏';
+
+  @override
+  String get castBody => '把这台设备的屏幕或窗口投到附近的设备，或接收别人投来的画面。';
+
+  @override
+  String get castSendTitle => '投到其他设备';
+
+  @override
+  String get castSearching => '正在寻找设备…';
+
+  @override
+  String get castGroupLan => '本地网络中';
+
+  @override
+  String get castGroupBook => '我的设备';
+
+  @override
+  String get castReachLan => '局域网';
+
+  @override
+  String get castReachServer => '经服务器';
+
+  @override
+  String get castTargetReady => '正在接收投屏';
+
+  @override
+  String get castTargetNotReady => '未打开接收投屏';
+
+  @override
+  String get castTargetNotReadyTip => '这台设备没有表明自己在接收投屏，可能需要先在它上面打开「接收投屏」。';
+
+  @override
+  String get castTargetOffline => '离线';
+
+  @override
+  String get castTargetTrusted => '已信任';
+
+  @override
+  String get castTargetAction => '投屏';
+
+  @override
+  String get castEmptyTitle => '附近还没有可投屏的设备';
+
+  @override
+  String get castEmptyBody => '在对方设备上打开「接收投屏」，它就会出现在这里。两台设备需要在同一个局域网，或登录同一个账号。';
+
+  @override
+  String castDialogTitle(String name) {
+    return '投屏到 $name';
+  }
+
+  @override
+  String get castContentTitle => '投屏内容';
+
+  @override
+  String get castContentScreens => '屏幕';
+
+  @override
+  String get castContentWindows => '窗口';
+
+  @override
+  String get castContentSingle => '整个屏幕';
+
+  @override
+  String get castContentLoading => '正在读取可投屏的内容…';
+
+  @override
+  String get castContentNone => '这台设备现在没有可投屏的内容。请检查系统是否允许 KubeDesk 录制屏幕。';
+
+  @override
+  String castContentSize(int width, int height) {
+    return '$width × $height';
+  }
+
+  @override
+  String get castOptionsTitle => '选项';
+
+  @override
+  String get castOptionAudio => '带声音';
+
+  @override
+  String get castOptionAudioBody => '把这台设备播放的声音一起传过去。';
+
+  @override
+  String get castOptionControl => '允许对方操作';
+
+  @override
+  String get castOptionControlBody => '对方可以用键盘和鼠标操作这台设备。只对完全信任的人打开。默认关闭。';
+
+  @override
+  String get castCodeTitle => '投屏码';
+
+  @override
+  String get castCodeHint => '在对方设备的「接收投屏」里查看 6 位数字。不填的话，要等对方点击允许。';
+
+  @override
+  String get castCodeTrusted => '这是你信任的设备，可以不输入投屏码直接发起。如果对方没有打开「信任的设备直接投屏」，需要对方点击允许。';
+
+  @override
+  String get castCodeUse => '改用投屏码';
+
+  @override
+  String get castCodeInvalid => '投屏码是 6 位数字。';
+
+  @override
+  String get castCodeSemantics => '投屏码，6 位数字';
+
+  @override
+  String get castStart => '开始投屏';
+
+  @override
+  String castPhaseConnecting(String name) {
+    return '正在连接 $name…';
+  }
+
+  @override
+  String castPhaseWaiting(String name) {
+    return '等待 $name 确认…';
+  }
+
+  @override
+  String get castPhaseWaitingBody => '请对方在他们的屏幕上点击「允许」。';
+
+  @override
+  String castPhaseLive(String name) {
+    return '正在投屏给 $name';
+  }
+
+  @override
+  String get castPhaseEnded => '投屏已结束';
+
+  @override
+  String get castEndedLocal => '你已停止投屏。';
+
+  @override
+  String get castEndedRemote => '对方结束了投屏。';
+
+  @override
+  String get castEndedOther => '和对方设备的连接已断开。';
+
+  @override
+  String get castSendingTitle => '正在投屏';
+
+  @override
+  String castSendingScreen(int width, int height, int rate) {
+    return '对方屏幕：$width × $height，$rate Hz';
+  }
+
+  @override
+  String get castStopShort => '停止';
+
+  @override
+  String get castStopAll => '全部停止';
+
+  @override
+  String get castDismiss => '知道了';
+
+  @override
+  String get castRetry => '重试';
+
+  @override
+  String get castChangeCode => '重新输入投屏码';
+
+  @override
+  String get castErrorCodeWrongTitle => '投屏码不对';
+
+  @override
+  String get castErrorCodeWrongBody => '请核对对方屏幕上的 6 位数字后重新输入。连续输错 5 次，对方会换一个新码。';
+
+  @override
+  String get castErrorCodeExpiredTitle => '投屏码已过期';
+
+  @override
+  String get castErrorCodeExpiredBody => '这个码已经用过或已更换。请看一下对方屏幕上现在的码，再试一次。';
+
+  @override
+  String get castErrorRejectedTitle => '对方拒绝了投屏';
+
+  @override
+  String get castErrorRejectedBody => '对方点了「拒绝」，或没有及时确认。先和对方说一声，再试一次。';
+
+  @override
+  String get castErrorBusyTitle => '对方设备正忙';
+
+  @override
+  String get castErrorBusyBody => '它正在处理别的请求，或正在接收另一路投屏。稍后再试。';
+
+  @override
+  String get castErrorUnsupportedTitle => '暂不支持';
+
+  @override
+  String get castErrorUnsupportedBody => '对方的版本还不能接收投屏，或这台设备暂时不能发起投屏。请把两台设备都更新到最新版本。';
+
+  @override
+  String get castErrorUnsupportedIosBody => '暂不支持从 iPhone/iPad 发起投屏。你仍然可以在它上面接收别人投来的画面。';
+
+  @override
+  String get castErrorPolicyTitle => '投屏被策略禁止';
+
+  @override
+  String get castErrorPolicyBody => '管理员关闭了发送或接收投屏。请联系管理员。';
+
+  @override
+  String get castErrorUnreachableTitle => '连不上对方设备';
+
+  @override
+  String get castErrorUnreachableBody => '请确认对方在线，与你在同一个局域网或能连上服务器，并且防火墙没有拦截。';
+
+  @override
+  String get castErrorUnknownTitle => '无法开始投屏';
+
+  @override
+  String get castErrorUnknownBody => '连接时出了问题。请重试。';
+
+  @override
+  String get castReceiveTitle => '接收投屏';
+
+  @override
+  String get castReceiveBody => '打开后，附近的设备可以把画面投到这台设备上。';
+
+  @override
+  String get castReceiveOffNote => '关闭时，这台设备不会出现在其他设备的投屏列表里。';
+
+  @override
+  String get castCodeLabel => '投屏码';
+
+  @override
+  String get castCodeHow => '让对方在「投屏」里输入这个码，或用手机扫描二维码。每个码只能用一次，用过会自动更换。';
+
+  @override
+  String get castCodeFresh => '已更换';
+
+  @override
+  String get castCodeCopy => '复制投屏码';
+
+  @override
+  String get castCodeCopied => '投屏码已复制';
+
+  @override
+  String get castQrLabel => '带投屏码的二维码';
+
+  @override
+  String get castTrustedTitle => '信任的设备直接投屏';
+
+  @override
+  String get castTrustedBody => '同一账号的设备，和你以前允许过的设备，不用输入投屏码、也不用点确认，直接投到这台设备。默认关闭。';
+
+  @override
+  String castReceivingNow(String name) {
+    return '正在接收 $name 的画面';
+  }
+
+  @override
+  String get castReceivingShow => '查看';
+
+  @override
+  String get castStopReceiving => '停止接收';
+
+  @override
+  String castOfferHeadline(String name) {
+    return '$name 想把画面投到这台设备';
+  }
+
+  @override
+  String get castOfferSource => '投屏内容';
+
+  @override
+  String get castOfferSound => '声音';
+
+  @override
+  String get castOfferSoundOn => '在这台设备上播放';
+
+  @override
+  String get castOfferSoundOff => '不带声音';
+
+  @override
+  String get castOfferControl => '操作';
+
+  @override
+  String get castOfferControlOn => '对方允许你用键盘和鼠标操作这个画面。';
+
+  @override
+  String get castOfferControlOff => '只能观看';
+
+  @override
+  String get castOfferReplaces => '允许后，正在接收的投屏会结束。';
+
+  @override
+  String get castOfferFirstContact => '这台设备以前没有向你投过屏。认识对方再允许。';
+
+  @override
+  String get castOfferAllow => '允许投屏';
+
+  @override
+  String get castViewerCanControl => '可以操作这个画面';
+
+  @override
+  String get castViewerViewOnly => '只能观看';
+
+  @override
+  String get castViewerWaiting => '正在等待画面…';
+
+  @override
+  String get castViewerEnded => '投屏已结束';
+
+  @override
+  String castBarOne(String name) {
+    return '正在投屏给 $name';
+  }
+
+  @override
+  String castBarMany(String name, int total, int others) {
+    return '正在投屏给 $name 等 $total 台设备';
+  }
+
+  @override
+  String get nearbyEntrySubtitle => '投屏、副屏、键鼠跨屏';
+
+  @override
+  String get nearbyStatusCasting => '正在投屏';
+
+  @override
+  String get nearbyStatusReceiving => '接收已开启';
+
+  @override
+  String get castScan => '扫码投屏';
+
+  @override
+  String get scanTitleCast => '扫码投屏';
+
+  @override
+  String get scanHintCast => '扫描对方设备「接收投屏」页面里的二维码';
+
+  @override
+  String get castDone => '完成';
+
+  @override
+  String get castCancel => '取消';
+
+  @override
+  String get castViewerMinimize => '收起画面';
+
+  @override
+  String castBarStopSemantics(String name) {
+    return '停止投屏给 $name';
+  }
+
+  @override
+  String get castBarOpenSemantics => '打开附近设备';
+
+  @override
+  String get castTargetsError => '无法查找设备';
+
+  @override
+  String get castScanConnecting => '正在连接…';
+
+  @override
+  String get castScanAgain => '重新扫码';
+
+  @override
+  String get scanNoticeNeedCast => '这不是投屏码。请扫描对方设备「接收投屏」里的二维码。';
+
+  @override
+  String get castScanBody => '扫描对方设备「接收投屏」页面里的二维码，直接投屏。';
+
+  @override
+  String get castReceiveSectionTitle => '接收其他设备的投屏';
+
+  @override
+  String get castViewerCanControlShort => '可操作';
+
+  @override
   String get serverSetupAddressLabel => '服务器地址';
 
   @override

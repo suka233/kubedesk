@@ -2494,6 +2494,433 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get nearbyEntryTooltip => 'Nearby devices';
+
+  @override
+  String get nearbyTitle => 'Nearby devices';
+
+  @override
+  String get nearbySubtitle =>
+      'Cast, extend your screen and share a keyboard and mouse between devices close to you.';
+
+  @override
+  String get nearbyComingSoon => 'Coming soon';
+
+  @override
+  String get nearbySecondScreenTitle => 'Second screen';
+
+  @override
+  String get nearbySecondScreenBody =>
+      'Use a tablet, a phone or another computer as an extra display for this one.';
+
+  @override
+  String get nearbyKeyboardTitle => 'Keyboard and mouse across screens';
+
+  @override
+  String get nearbyKeyboardBody =>
+      'Move one keyboard and mouse between several computers as if they were one.';
+
+  @override
+  String get castTitle => 'Cast';
+
+  @override
+  String get castBody =>
+      'Show a screen or a window of this device on another one nearby, or receive what others cast to this one.';
+
+  @override
+  String get castSendTitle => 'Cast to another device';
+
+  @override
+  String get castSearching => 'Looking for devices…';
+
+  @override
+  String get castGroupLan => 'On this network';
+
+  @override
+  String get castGroupBook => 'Your devices';
+
+  @override
+  String get castReachLan => 'On this network';
+
+  @override
+  String get castReachServer => 'Over the internet';
+
+  @override
+  String get castTargetReady => 'Ready to receive';
+
+  @override
+  String get castTargetNotReady => 'Receiving is off';
+
+  @override
+  String get castTargetNotReadyTip =>
+      'This device doesn\'t say it is receiving casts. It may need “Receive casts” turned on first.';
+
+  @override
+  String get castTargetOffline => 'Offline';
+
+  @override
+  String get castTargetTrusted => 'Trusted';
+
+  @override
+  String get castTargetAction => 'Cast';
+
+  @override
+  String get castEmptyTitle => 'No devices to cast to yet';
+
+  @override
+  String get castEmptyBody =>
+      'On the other device, turn on “Receive casts” and it will show up here. Both devices need to be on the same network, or signed in to the same account.';
+
+  @override
+  String castDialogTitle(String name) {
+    return 'Cast to $name';
+  }
+
+  @override
+  String get castContentTitle => 'What to cast';
+
+  @override
+  String get castContentScreens => 'Screens';
+
+  @override
+  String get castContentWindows => 'Windows';
+
+  @override
+  String get castContentSingle => 'The whole screen';
+
+  @override
+  String get castContentLoading => 'Reading what can be cast…';
+
+  @override
+  String get castContentNone =>
+      'Nothing can be cast from this device right now. Check that KubeDesk may record the screen.';
+
+  @override
+  String castContentSize(int width, int height) {
+    return '$width × $height';
+  }
+
+  @override
+  String get castOptionsTitle => 'Options';
+
+  @override
+  String get castOptionAudio => 'Include sound';
+
+  @override
+  String get castOptionAudioBody => 'Play the sound of this device on the other one.';
+
+  @override
+  String get castOptionControl => 'Let them control this device';
+
+  @override
+  String get castOptionControlBody =>
+      'They can use their keyboard and mouse on this device. Only turn this on for someone you fully trust. Off by default.';
+
+  @override
+  String get castCodeTitle => 'Cast code';
+
+  @override
+  String get castCodeHint =>
+      'Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.';
+
+  @override
+  String get castCodeTrusted =>
+      'This is one of your trusted devices, so you can start without a code. If it has not turned on “Trusted devices cast directly”, the other side has to tap Allow.';
+
+  @override
+  String get castCodeUse => 'Use a code instead';
+
+  @override
+  String get castCodeInvalid => 'A cast code has 6 digits.';
+
+  @override
+  String get castCodeSemantics => 'Cast code, 6 digits';
+
+  @override
+  String get castStart => 'Start casting';
+
+  @override
+  String castPhaseConnecting(String name) {
+    return 'Connecting to $name…';
+  }
+
+  @override
+  String castPhaseWaiting(String name) {
+    return 'Waiting for $name to accept…';
+  }
+
+  @override
+  String get castPhaseWaitingBody => 'Ask them to tap Allow on their screen.';
+
+  @override
+  String castPhaseLive(String name) {
+    return 'Casting to $name';
+  }
+
+  @override
+  String get castPhaseEnded => 'Cast ended';
+
+  @override
+  String get castEndedLocal => 'You stopped casting.';
+
+  @override
+  String get castEndedRemote => 'The other device stopped the cast.';
+
+  @override
+  String get castEndedOther => 'The connection to the other device ended.';
+
+  @override
+  String get castSendingTitle => 'Casting now';
+
+  @override
+  String castSendingScreen(int width, int height, int rate) {
+    return 'Their screen: $width × $height, $rate Hz';
+  }
+
+  @override
+  String get castStopShort => 'Stop';
+
+  @override
+  String get castStopAll => 'Stop all';
+
+  @override
+  String get castDismiss => 'Dismiss';
+
+  @override
+  String get castRetry => 'Try again';
+
+  @override
+  String get castChangeCode => 'Enter the code again';
+
+  @override
+  String get castErrorCodeWrongTitle => 'That cast code is wrong';
+
+  @override
+  String get castErrorCodeWrongBody =>
+      'Check the 6 digits on the other screen and try again. After 5 wrong tries the other device switches to a new code.';
+
+  @override
+  String get castErrorCodeExpiredTitle => 'The cast code has expired';
+
+  @override
+  String get castErrorCodeExpiredBody =>
+      'The code was used or has been replaced. Look at the code on the other screen now and try again.';
+
+  @override
+  String get castErrorRejectedTitle => 'The other side declined the cast';
+
+  @override
+  String get castErrorRejectedBody =>
+      'They tapped Decline, or didn\'t answer in time. Talk to them first, then try again.';
+
+  @override
+  String get castErrorBusyTitle => 'The other device is busy';
+
+  @override
+  String get castErrorBusyBody =>
+      'It is answering another request or receiving another cast. Try again in a moment.';
+
+  @override
+  String get castErrorUnsupportedTitle => 'Casting isn\'t supported here';
+
+  @override
+  String get castErrorUnsupportedBody =>
+      'The other device is on a version that can\'t receive casts, or this device can\'t start one. Update both to the latest version.';
+
+  @override
+  String get castErrorUnsupportedIosBody =>
+      'Casting from an iPhone or iPad isn\'t supported yet. You can still receive casts on it.';
+
+  @override
+  String get castErrorPolicyTitle => 'Casting is turned off by policy';
+
+  @override
+  String get castErrorPolicyBody =>
+      'An administrator has turned off sending or receiving casts. Contact your administrator.';
+
+  @override
+  String get castErrorUnreachableTitle => 'Can\'t reach the other device';
+
+  @override
+  String get castErrorUnreachableBody =>
+      'Make sure it is online, on the same network or able to reach the server, and that no firewall blocks it.';
+
+  @override
+  String get castErrorUnknownTitle => 'Couldn\'t start the cast';
+
+  @override
+  String get castErrorUnknownBody => 'Something went wrong while connecting. Try again.';
+
+  @override
+  String get castReceiveTitle => 'Receive casts';
+
+  @override
+  String get castReceiveBody => 'While on, devices nearby can show their screen on this one.';
+
+  @override
+  String get castReceiveOffNote =>
+      'While it is off, this device doesn\'t appear in other devices\' cast lists.';
+
+  @override
+  String get castCodeLabel => 'Cast code';
+
+  @override
+  String get castCodeHow =>
+      'Ask the sender to type this code under Cast, or to scan the QR code with a phone. A code works once and changes after it is used.';
+
+  @override
+  String get castCodeFresh => 'New code';
+
+  @override
+  String get castCodeCopy => 'Copy code';
+
+  @override
+  String get castCodeCopied => 'Code copied';
+
+  @override
+  String get castQrLabel => 'QR code with the cast code';
+
+  @override
+  String get castTrustedTitle => 'Trusted devices cast directly';
+
+  @override
+  String get castTrustedBody =>
+      'Devices on your account and devices you allowed before can cast here without a code or a confirmation. Off by default.';
+
+  @override
+  String castReceivingNow(String name) {
+    return 'Receiving $name';
+  }
+
+  @override
+  String get castReceivingShow => 'Show';
+
+  @override
+  String get castStopReceiving => 'Stop receiving';
+
+  @override
+  String castOfferHeadline(String name) {
+    return '$name wants to cast to this device';
+  }
+
+  @override
+  String get castOfferSource => 'Showing';
+
+  @override
+  String get castOfferSound => 'Sound';
+
+  @override
+  String get castOfferSoundOn => 'Plays on this device';
+
+  @override
+  String get castOfferSoundOff => 'No sound';
+
+  @override
+  String get castOfferControl => 'Control';
+
+  @override
+  String get castOfferControlOn =>
+      'The sender lets you operate the picture with your keyboard and mouse.';
+
+  @override
+  String get castOfferControlOff => 'View only';
+
+  @override
+  String get castOfferReplaces => 'Allowing ends the cast you are receiving now.';
+
+  @override
+  String get castOfferFirstContact =>
+      'This device has never cast to you before. Allow it only if you know who it is.';
+
+  @override
+  String get castOfferAllow => 'Allow cast';
+
+  @override
+  String get castViewerCanControl => 'You can operate this screen';
+
+  @override
+  String get castViewerViewOnly => 'View only';
+
+  @override
+  String get castViewerWaiting => 'Waiting for the picture…';
+
+  @override
+  String get castViewerEnded => 'The cast has ended';
+
+  @override
+  String castBarOne(String name) {
+    return 'Casting to $name';
+  }
+
+  @override
+  String castBarMany(String name, int total, int others) {
+    String _temp0 = intl.Intl.pluralLogic(
+      others,
+      locale: localeName,
+      other: '$others other devices',
+      one: '1 other device',
+    );
+    return 'Casting to $name and $_temp0';
+  }
+
+  @override
+  String get nearbyEntrySubtitle => 'Cast, second screen, keyboard and mouse';
+
+  @override
+  String get nearbyStatusCasting => 'Casting';
+
+  @override
+  String get nearbyStatusReceiving => 'Receiving on';
+
+  @override
+  String get castScan => 'Scan to cast';
+
+  @override
+  String get scanTitleCast => 'Scan to cast';
+
+  @override
+  String get scanHintCast => 'Scan the code under “Receive casts” on the other device';
+
+  @override
+  String get castDone => 'Done';
+
+  @override
+  String get castCancel => 'Cancel';
+
+  @override
+  String get castViewerMinimize => 'Hide the picture';
+
+  @override
+  String castBarStopSemantics(String name) {
+    return 'Stop casting to $name';
+  }
+
+  @override
+  String get castBarOpenSemantics => 'Open Nearby devices';
+
+  @override
+  String get castTargetsError => 'Couldn\'t look for devices';
+
+  @override
+  String get castScanConnecting => 'Connecting…';
+
+  @override
+  String get castScanAgain => 'Scan again';
+
+  @override
+  String get scanNoticeNeedCast =>
+      'This isn\'t a cast code. Scan the code under “Receive casts” on the other device.';
+
+  @override
+  String get castScanBody => 'Scan the QR code shown under “Receive casts” on the other device.';
+
+  @override
+  String get castReceiveSectionTitle => 'Receive from another device';
+
+  @override
+  String get castViewerCanControlShort => 'Can operate';
+
+  @override
   String get serverSetupAddressLabel => 'Server address';
 
   @override

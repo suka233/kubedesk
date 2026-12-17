@@ -5,12 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
-import '../../shell/routes.dart';
 import '../../shell/settings_controller.dart';
 import '../host/host_approval_watcher.dart';
 import '../host/host_end_watcher.dart';
+import '../nearby/cast_view_page.dart';
 import '../onboarding/onboarding_page.dart';
-import '../session/session_page.dart';
 import 'home_page.dart';
 
 /// Root page: the first-run server setup until a server is configured (or the
@@ -34,7 +33,6 @@ class _HomeGateState extends State<HomeGate> {
   final _castOffer = ValueNotifier<IncomingRequest?>(null);
   StreamSubscription<CastOffer>? _offers;
   StreamSubscription<CastReceiverState>? _receiving;
-  Route<void>? _castRoute;
   String? _castId;
 
   @override
@@ -58,26 +56,10 @@ class _HomeGateState extends State<HomeGate> {
 
   void _showCast(IncomingCast? incoming) {
     if (_castId == incoming?.sessionId) return;
-    final navigator = Navigator.of(context);
-    final previous = _castRoute;
     _castId = incoming?.sessionId;
-    _castRoute = null;
-    if (previous?.isActive ?? false) navigator.removeRoute(previous!);
+    CastViewer.dismiss();
     if (incoming == null || incoming.session.currentState.isClosed) return;
-    final route = MaterialPageRoute<void>(
-      fullscreenDialog: true,
-      settings: const RouteSettings(name: AppRoutes.sessionRouteName),
-      builder: (_) => SessionPage(session: incoming.session),
-    );
-    _castRoute = route;
-    unawaited(
-      navigator.push(route).then((_) {
-        if (identical(_castRoute, route)) {
-          _castRoute = null;
-          unawaited(incoming.stop().catchError((Object _) {}));
-        }
-      }),
-    );
+    CastViewer.show(Navigator.of(context), incoming);
   }
 
   @override

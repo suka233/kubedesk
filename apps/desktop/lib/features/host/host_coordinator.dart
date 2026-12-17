@@ -8,9 +8,12 @@ import '../../l10n/l10n.dart';
 import '../../shell/kd_app.dart';
 import '../../shell/settings_controller.dart';
 import '../../windowing/workspace.dart';
+import '../nearby/cast_hub.dart';
+import '../nearby/cast_sender_panel.dart';
 import '../session/session_view_state.dart';
 import 'agent_confirmation_page.dart';
 import 'camera_request_page.dart';
+import 'cast_offer_page.dart';
 import 'control_switch_request_page.dart';
 import 'elevation_request_page.dart';
 import 'host_admin_mode.dart';
@@ -45,6 +48,7 @@ class HostCoordinator {
     this.windowSize = const Size(440, 660),
     this.elevationWindowSize = const Size(440, 640),
     this.controlSwitchWindowSize = const Size(440, 640),
+    this.castOfferWindowSize = const Size(440, 620),
     this.callWindowSize = const Size(420, 380),
     this.cameraWindowSize = const Size(440, 640),
     this.sessionPanel = true,
@@ -64,6 +68,13 @@ class HostCoordinator {
   /// Size of the window that asks about swapping who controls whom.
   final Size controlSwitchWindowSize;
 
+  /// Size of the window that asks about a device that wants to cast, and the height added
+  /// for the note about a device never seen before and for the note that allowing ends the cast
+  /// that shows now.
+  final Size castOfferWindowSize;
+  static const double castOfferFirstContactExtraHeight = 76;
+  static const double castOfferReplacesExtraHeight = 76;
+
   /// Size of the window that rings for a voice call.
   final Size callWindowSize;
 
@@ -74,6 +85,10 @@ class HostCoordinator {
   /// The window that shows who controls this computer; null until [start] or
   /// when [sessionPanel] is off.
   HostPanelController? panel;
+
+  /// The small window that says this computer casts, while it does; null until [start], when
+  /// [sessionPanel] is off or where there is no casting.
+  CastSenderPanel? castPanel;
 
   StreamSubscription<IncomingRequest>? _subscription;
   StreamSubscription<IncomingCast?>? _castSubscription;
@@ -121,6 +136,13 @@ class HostCoordinator {
     }
     if (sessionPanel && panel == null) {
       panel = HostPanelController(client: client, workspace: workspace, l10n: () => _l10n)..start();
+    }
+    if (sessionPanel && castPanel == null && casts != null) {
+      castPanel = CastSenderPanel(
+        hub: CastHub.of(casts!),
+        workspace: workspace,
+        l10n: () => _l10n,
+      )..start();
     }
     _subscription ??= client.incomingRequests.listen((r) => unawaited(_show(r)));
     _castSubscription ??= casts?.receiverState
@@ -186,6 +208,8 @@ class HostCoordinator {
     _switchSubscription = null;
     panel?.dispose();
     panel = null;
+    castPanel?.dispose();
+    castPanel = null;
     await Future.wait([for (final subscription in subscriptions) ?subscription?.cancel()]);
   }
 
@@ -552,7 +576,7 @@ class HostCoordinator {
         incoming.session.currentState.isClosed) {
       return;
     }
-    final tab = workspace.openSession(incoming.session, title: incoming.sourceName);
+    final tab = workspace.openCast(incoming);
     _castTab = tab.id;
     final window = await workspace.detachTab(tab.id) ?? workspace.windowOfTab(tab.id);
     if (_castTab != tab.id || window == null) return;
@@ -564,6 +588,7 @@ class HostCoordinator {
 
   Future<void> _show(IncomingRequest request) async {
     final tracked = _TrackedRequest(request);
+    final cast = request is CastOffer ? request : null;
     var closed = false;
     unawaited(
       request.closed.then((_) {
@@ -576,24 +601,33 @@ class HostCoordinator {
     int? viewId;
     try {
       viewId = await workspace.openAuxWindow(
-        title: _l10n.hostWindowTitle,
+        title: cast != null ? _l10n.castOfferWindowTitle : _l10n.hostWindowTitle,
         // The note about the others who are already in, and the scam warning for a controller
         // never seen before, take some room.
-        size: Size(
-          windowSize.width,
-          windowSize.height +
-              (tracked.onlineParticipants.isEmpty ? 0 : 136) +
-              (tracked.firstContact ? scamWarningExtraHeight : 0),
-        ),
+        size: cast != null
+            ? Size(
+                castOfferWindowSize.width,
+                castOfferWindowSize.height +
+                    (cast.firstContact ? castOfferFirstContactExtraHeight : 0) +
+                    (cast.replacesCurrent ? castOfferReplacesExtraHeight : 0),
+              )
+            : Size(
+                windowSize.width,
+                windowSize.height +
+                    (tracked.onlineParticipants.isEmpty ? 0 : 136) +
+                    (tracked.firstContact ? scamWarningExtraHeight : 0),
+              ),
         alwaysOnTop: true,
-        builder: (context) => IncomingRequestPage(
-          request: tracked,
-          cast: request is CastOffer ? request : null,
-          onClose: () {
+        builder: (context) {
+          void close() {
             final id = viewId;
             if (id != null) workspace.closeAuxWindow(id);
-          },
-        ),
+          }
+
+          return cast != null
+              ? CastOfferPage(request: tracked, offer: cast, onClose: close)
+              : IncomingRequestPage(request: tracked, onClose: close);
+        },
         // The window went away (close button, quit): treat it as a refusal.
         onClosed: () {
           _windows.remove(request);

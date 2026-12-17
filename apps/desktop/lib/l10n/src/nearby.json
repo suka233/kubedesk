@@ -1,0 +1,276 @@
+{
+  "nearbyEntryTooltip": {"en": "Nearby devices", "zh": "附近设备"},
+  "nearbyTitle": {"en": "Nearby devices", "zh": "附近设备"},
+  "nearbySubtitle": {
+    "en": "Cast, extend your screen and share a keyboard and mouse between devices close to you.",
+    "zh": "在身边的设备之间投屏、扩展屏幕、共用键盘和鼠标。"
+  },
+  "nearbyBack": {"en": "Back", "zh": "返回"},
+  "nearbyComingSoon": {"en": "Coming soon", "zh": "即将推出"},
+  "nearbySecondScreenTitle": {"en": "Second screen", "zh": "副屏"},
+  "nearbySecondScreenBody": {
+    "en": "Use a tablet, a phone or another computer as an extra display for this one.",
+    "zh": "把平板、手机或另一台电脑当作这台设备的扩展屏。"
+  },
+  "nearbyKeyboardTitle": {"en": "Keyboard and mouse across screens", "zh": "键鼠跨屏"},
+  "nearbyKeyboardBody": {
+    "en": "Move one keyboard and mouse between several computers as if they were one.",
+    "zh": "用同一套键盘和鼠标，在几台电脑之间无缝切换。"
+  },
+  "nearbyLanHint": {
+    "en": "Want to show this screen on a device nearby? Open Nearby devices.",
+    "zh": "想把这台电脑的画面投到附近的设备？打开「附近设备」。"
+  },
+  "nearbyLanAction": {"en": "Nearby devices", "zh": "附近设备"},
+
+  "castTitle": {"en": "Cast", "zh": "投屏"},
+  "castBody": {
+    "en": "Show a screen or a window of this device on another one nearby, or receive what others cast to this one.",
+    "zh": "把这台设备的屏幕或窗口投到附近的设备，或接收别人投来的画面。"
+  },
+  "castSendTitle": {"en": "Cast to other devices", "zh": "投到其他设备"},
+  "castReceiveHeading": {"en": "Receive from other devices", "zh": "接收别人投来的画面"},
+  "castSearching": {"en": "Looking for devices…", "zh": "正在寻找设备…"},
+  "castGroupLan": {"en": "On this network", "zh": "本地网络中"},
+  "castGroupBook": {"en": "Your devices", "zh": "我的设备"},
+  "castReachServer": {"en": "Via the server", "zh": "经服务器"},
+  "castTargetReady": {"en": "Ready to receive", "zh": "正在接收投屏"},
+  "castTargetNotReady": {"en": "Receiving is off", "zh": "未打开接收投屏"},
+  "castTargetNotReadyTip": {
+    "en": "This device doesn't say it is receiving casts. It may need “Receive casts” turned on first.",
+    "zh": "这台设备没有表明自己在接收投屏，可能需要先在它上面打开「接收投屏」。"
+  },
+  "castTargetOffline": {"en": "Offline", "zh": "离线"},
+  "castTargetTrusted": {"en": "Trusted", "zh": "已信任"},
+  "castTargetAction": {"en": "Cast", "zh": "投屏"},
+  "castTargetActionTo": {
+    "en": "Cast to {name}",
+    "zh": "投屏到 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "castEmptyTitle": {"en": "No devices to cast to yet", "zh": "附近还没有可投屏的设备"},
+  "castEmptyBody": {
+    "en": "On the other device, turn on “Receive casts” and it will show up here. Both devices need to be on the same network, or signed in to the same account.",
+    "zh": "在对方设备上打开「接收投屏」，它就会出现在这里。两台设备需要在同一个局域网，或登录同一个账号。"
+  },
+
+  "castDialogTitle": {
+    "en": "Cast to {name}",
+    "zh": "投屏到 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "castContentTitle": {"en": "What to cast", "zh": "投屏内容"},
+  "castContentScreens": {"en": "Screens", "zh": "屏幕"},
+  "castContentWindows": {"en": "Windows", "zh": "窗口"},
+  "castContentSingle": {"en": "The whole screen", "zh": "整个屏幕"},
+  "castContentLoading": {"en": "Reading what can be cast…", "zh": "正在读取可投屏的内容…"},
+  "castContentNone": {
+    "en": "Nothing can be cast from this device right now. Check that KubeDesk may record the screen.",
+    "zh": "这台设备现在没有可投屏的内容。请检查系统是否允许 KubeDesk 录制屏幕。"
+  },
+  "castContentSize": {
+    "en": "{width} × {height}",
+    "zh": "{width} × {height}",
+    "placeholders": {"width": "int", "height": "int"}
+  },
+  "castOptionsTitle": {"en": "Options", "zh": "选项"},
+  "castOptionAudio": {"en": "Include sound", "zh": "带声音"},
+  "castOptionAudioBody": {
+    "en": "Play the sound of this device on the other one.",
+    "zh": "把这台设备播放的声音一起传过去。"
+  },
+  "castOptionControl": {"en": "Let them control this device", "zh": "允许对方操作"},
+  "castOptionControlBody": {
+    "en": "They can use their keyboard and mouse on this device. Only turn this on for someone you fully trust. Off by default.",
+    "zh": "对方可以用键盘和鼠标操作这台设备。只对完全信任的人打开。默认关闭。"
+  },
+  "castCodeTitle": {"en": "Cast code", "zh": "投屏码"},
+  "castCodeHint": {
+    "en": "Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.",
+    "zh": "在对方设备的「接收投屏」里查看 6 位数字。不填的话，要等对方点击允许。"
+  },
+  "castCodeTrusted": {
+    "en": "This is one of your trusted devices, so you can start without a code. If it has not turned on “Trusted devices cast directly”, the other side has to tap Allow.",
+    "zh": "这是你信任的设备，可以不输入投屏码直接发起。如果对方没有打开「信任的设备直接投屏」，需要对方点击允许。"
+  },
+  "castCodeUse": {"en": "Use a code instead", "zh": "改用投屏码"},
+  "castCodeInvalid": {"en": "A cast code has 6 digits.", "zh": "投屏码是 6 位数字。"},
+  "castCodeSemantics": {"en": "Cast code, 6 digits", "zh": "投屏码，6 位数字"},
+  "castStart": {"en": "Start casting", "zh": "开始投屏"},
+
+  "castPhaseConnecting": {
+    "en": "Connecting to {name}…",
+    "zh": "正在连接 {name}…",
+    "placeholders": {"name": "String"}
+  },
+  "castPhaseWaiting": {
+    "en": "Waiting for {name} to accept…",
+    "zh": "等待 {name} 确认…",
+    "placeholders": {"name": "String"}
+  },
+  "castPhaseWaitingBody": {
+    "en": "Ask them to tap Allow on their screen.",
+    "zh": "请对方在他们的屏幕上点击「允许」。"
+  },
+  "castPhaseLive": {
+    "en": "Casting to {name}",
+    "zh": "正在投屏给 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "castPhaseEnded": {"en": "Cast ended", "zh": "投屏已结束"},
+  "castEndedLocal": {"en": "You stopped casting.", "zh": "你已停止投屏。"},
+  "castEndedRemote": {"en": "The other device stopped the cast.", "zh": "对方结束了投屏。"},
+  "castEndedOther": {"en": "The connection to the other device ended.", "zh": "和对方设备的连接已断开。"},
+  "castSendingTitle": {"en": "Casting now", "zh": "正在投屏"},
+  "castSendingScreen": {
+    "en": "Their screen: {width} × {height}, {rate} Hz",
+    "zh": "对方屏幕：{width} × {height}，{rate} Hz",
+    "placeholders": {"width": "int", "height": "int", "rate": "int"}
+  },
+  "castStop": {"en": "Stop casting", "zh": "停止投屏"},
+  "castStopShort": {"en": "Stop", "zh": "停止"},
+  "castStopAll": {"en": "Stop all", "zh": "全部停止"},
+  "castDismiss": {"en": "Dismiss", "zh": "知道了"},
+  "castRetry": {"en": "Try again", "zh": "重试"},
+  "castChangeCode": {"en": "Enter the code again", "zh": "重新输入投屏码"},
+
+  "castErrorCodeWrongTitle": {"en": "That cast code is wrong", "zh": "投屏码不对"},
+  "castErrorCodeWrongBody": {
+    "en": "Check the 6 digits on the other screen and try again. After 5 wrong tries the other device switches to a new code.",
+    "zh": "请核对对方屏幕上的 6 位数字后重新输入。连续输错 5 次，对方会换一个新码。"
+  },
+  "castErrorCodeExpiredTitle": {"en": "The cast code has expired", "zh": "投屏码已过期"},
+  "castErrorCodeExpiredBody": {
+    "en": "The code was used or has been replaced. Look at the code on the other screen now and try again.",
+    "zh": "这个码已经用过或已更换。请看一下对方屏幕上现在的码，再试一次。"
+  },
+  "castErrorRejectedTitle": {"en": "The other side declined the cast", "zh": "对方拒绝了投屏"},
+  "castErrorRejectedBody": {
+    "en": "They tapped Decline, or didn't answer in time. Talk to them first, then try again.",
+    "zh": "对方点了「拒绝」，或没有及时确认。先和对方说一声，再试一次。"
+  },
+  "castErrorBusyTitle": {"en": "The other device is busy", "zh": "对方设备正忙"},
+  "castErrorBusyBody": {
+    "en": "It is answering another request or receiving another cast. Try again in a moment.",
+    "zh": "它正在处理别的请求，或正在接收另一路投屏。稍后再试。"
+  },
+  "castErrorUnsupportedTitle": {"en": "Casting isn't supported here", "zh": "暂不支持"},
+  "castErrorUnsupportedBody": {
+    "en": "The other device is on a version that can't receive casts, or this device can't start one. Update both to the latest version.",
+    "zh": "对方的版本还不能接收投屏，或这台设备暂时不能发起投屏。请把两台设备都更新到最新版本。"
+  },
+  "castErrorUnsupportedIosBody": {
+    "en": "Casting from an iPhone or iPad isn't supported yet. You can still receive casts on it.",
+    "zh": "暂不支持从 iPhone/iPad 发起投屏。你仍然可以在它上面接收别人投来的画面。"
+  },
+  "castErrorPolicyTitle": {"en": "Casting is turned off by policy", "zh": "投屏被策略禁止"},
+  "castErrorPolicyBody": {
+    "en": "An administrator has turned off sending or receiving casts. Contact your administrator.",
+    "zh": "管理员关闭了发送或接收投屏。请联系管理员。"
+  },
+  "castErrorUnreachableTitle": {"en": "Can't reach the other device", "zh": "连不上对方设备"},
+  "castErrorUnreachableBody": {
+    "en": "Make sure it is online, on the same network or able to reach the server, and that no firewall blocks it.",
+    "zh": "请确认对方在线，与你在同一个局域网或能连上服务器，并且防火墙没有拦截。"
+  },
+  "castErrorUnknownTitle": {"en": "Couldn't start the cast", "zh": "无法开始投屏"},
+  "castErrorUnknownBody": {
+    "en": "Something went wrong while connecting. Try again.",
+    "zh": "连接时出了问题。请重试。"
+  },
+
+  "castReceiveTitle": {"en": "Receive casts", "zh": "接收投屏"},
+  "castReceiveBody": {
+    "en": "While on, devices nearby can show their screen on this one.",
+    "zh": "打开后，附近的设备可以把画面投到这台设备上。"
+  },
+  "castReceiveOffNote": {
+    "en": "While it is off, this device doesn't appear in other devices' cast lists.",
+    "zh": "关闭时，这台设备不会出现在其他设备的投屏列表里。"
+  },
+  "castCodeLabel": {"en": "Cast code", "zh": "投屏码"},
+  "castCodeHow": {
+    "en": "Ask the sender to type this code under Cast, or to scan the QR code with a phone. A code works once and changes after it is used.",
+    "zh": "让对方在「投屏」里输入这个码，或用手机扫描二维码。每个码只能用一次，用过会自动更换。"
+  },
+  "castCodeFresh": {"en": "New code", "zh": "已更换"},
+  "castCodeCopy": {"en": "Copy code", "zh": "复制投屏码"},
+  "castCodeCopied": {"en": "Code copied", "zh": "投屏码已复制"},
+  "castQrLabel": {"en": "QR code with the cast code", "zh": "带投屏码的二维码"},
+  "castTrustedTitle": {"en": "Trusted devices cast directly", "zh": "信任的设备直接投屏"},
+  "castTrustedBody": {
+    "en": "Devices on your account and devices you allowed before can cast here without a code or a confirmation. Off by default.",
+    "zh": "同一账号的设备，和你以前允许过的设备，不用输入投屏码、也不用点确认，直接投到这台设备。默认关闭。"
+  },
+  "castReceivingNow": {
+    "en": "Receiving {name}",
+    "zh": "正在接收 {name} 的画面",
+    "placeholders": {"name": "String"}
+  },
+  "castReceivingControl": {
+    "en": "You can operate it",
+    "zh": "你可以操作它"
+  },
+  "castReceivingShow": {"en": "Show", "zh": "查看"},
+  "castStopReceiving": {"en": "Stop receiving", "zh": "停止接收"},
+
+  "castOfferWindowTitle": {"en": "Incoming cast", "zh": "收到投屏请求"},
+  "castOfferHeadline": {
+    "en": "{name} wants to cast to this device",
+    "zh": "{name} 想把画面投到这台设备",
+    "placeholders": {"name": "String"}
+  },
+  "castOfferSource": {"en": "Showing", "zh": "投屏内容"},
+  "castOfferSound": {"en": "Sound", "zh": "声音"},
+  "castOfferSoundOn": {"en": "Plays on this device", "zh": "在这台设备上播放"},
+  "castOfferSoundOff": {"en": "No sound", "zh": "不带声音"},
+  "castOfferControl": {"en": "Control", "zh": "操作"},
+  "castOfferControlOn": {
+    "en": "The sender lets you operate the picture with your keyboard and mouse.",
+    "zh": "对方允许你用键盘和鼠标操作这个画面。"
+  },
+  "castOfferControlOff": {"en": "View only", "zh": "只能观看"},
+  "castOfferReplaces": {
+    "en": "Allowing ends the cast you are receiving now.",
+    "zh": "允许后，正在接收的投屏会结束。"
+  },
+  "castOfferFirstContact": {
+    "en": "This device has never cast to you before. Allow it only if you know who it is.",
+    "zh": "这台设备以前没有向你投过屏。认识对方再允许。"
+  },
+  "castOfferAllow": {"en": "Allow cast", "zh": "允许投屏"},
+
+  "castViewerTitle": {
+    "en": "{name} · {source}",
+    "zh": "{name} · {source}",
+    "placeholders": {"name": "String", "source": "String"}
+  },
+  "castViewerCanControl": {"en": "You can operate this screen", "zh": "可以操作这个画面"},
+  "castViewerViewOnly": {"en": "View only", "zh": "只能观看"},
+  "castViewerControlHint": {
+    "en": "The sender lets you operate this screen.",
+    "zh": "对方允许你操作这个画面。"
+  },
+  "castViewerExitFullscreen": {"en": "Exit full screen", "zh": "退出全屏"},
+  "castViewerEnterFullscreen": {"en": "Full screen", "zh": "全屏"},
+  "castViewerWaiting": {"en": "Waiting for the picture…", "zh": "正在等待画面…"},
+  "castViewerEnded": {"en": "The cast has ended", "zh": "投屏已结束"},
+
+  "castBarOne": {
+    "en": "Casting to {name}",
+    "zh": "正在投屏给 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "castBarMany": {
+    "en": "Casting to {name} and {others, plural, =1{1 other device} other{{others} other devices}}",
+    "zh": "正在投屏给 {name} 等 {total} 台设备",
+    "placeholders": {"name": "String", "total": "int", "others": "int"}
+  },
+  "castBarSource": {
+    "en": "Showing {source}",
+    "zh": "投屏内容：{source}",
+    "placeholders": {"source": "String"}
+  },
+  "castBarOpen": {"en": "Open", "zh": "打开"},
+  "castWindowTitle": {"en": "Casting", "zh": "正在投屏"}
+}

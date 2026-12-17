@@ -1,0 +1,187 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kubedesk_desktop/features/home/home_navigation.dart';
+import 'package:kubedesk_desktop/features/home/home_page.dart';
+import 'package:kubedesk_desktop/features/nearby/nearby_page.dart';
+
+import '_cast_fakes.dart';
+import '_nearby_env.dart';
+
+Finder _row(String id) => find.byKey(ValueKey('target-$id'));
+
+void main() {
+  group('the way in', () {
+    testWidgets('the home header opens Nearby devices and the back button leaves it', (
+      tester,
+    ) async {
+      await NearbyEnv.create(tester);
+      await pumpNearby(tester, const HomePage());
+
+      expect(find.byKey(const ValueKey('nearby-entry')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('nearby-entry')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(HomeNavigation.route.value, HomeRoute.nearby);
+      expect(find.byType(NearbyPage), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('nearby-back')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(HomeNavigation.route.value, HomeRoute.home);
+    });
+
+    testWidgets('a dot on the entry tells that this computer casts', (tester) async {
+      final env = await NearbyEnv.create(tester);
+      await pumpNearby(tester, const HomePage());
+      expect(find.byKey(const ValueKey('nearby-entry-dot')), findsNothing);
+
+      env.cast!.startCast(castTestTargets.first, const CastOptions(source: castTestScreen));
+      env.cast!.goLive();
+      await flush(tester);
+      expect(find.byKey(const ValueKey('nearby-entry-dot')), findsOneWidget);
+
+      await env.cast!.stopSending();
+      await flush(tester);
+      expect(find.byKey(const ValueKey('nearby-entry-dot')), findsNothing);
+    });
+
+    testWidgets('the card of devices on the network leads to it', (tester) async {
+      await NearbyEnv.create(tester);
+      await pumpNearby(tester, const HomePage());
+      final link = find.byKey(const ValueKey('lan-nearby-link'));
+      await tester.ensureVisible(link);
+      await tester.pump();
+      await tester.tap(link);
+      await tester.pump();
+      expect(HomeNavigation.route.value, HomeRoute.nearby);
+    });
+
+    testWidgets('Escape goes back', (tester) async {
+      await NearbyEnv.create(tester);
+      var back = 0;
+      await pumpNearby(tester, NearbyPage(onBack: () => back++));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      expect(back, 1);
+    });
+  });
+
+  group('the page', () {
+    testWidgets('has the cast card and a placeholder for each of the other two', (tester) async {
+      await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+
+      expect(find.byKey(const ValueKey('nearby-cast')), findsOneWidget);
+      expect(find.byKey(const ValueKey('nearby-second-screen')), findsOneWidget);
+      expect(find.byKey(const ValueKey('nearby-keyboard')), findsOneWidget);
+      expect(find.text('Coming soon'), findsNWidgets(2));
+      expect(find.text('Second screen'), findsOneWidget);
+      expect(find.text('Keyboard and mouse across screens'), findsOneWidget);
+    });
+
+    for (final size in const [Size(1180, 860), Size(640, 900), Size(420, 900)]) {
+      testWidgets('fits a window of ${size.width.round()} wide', (tester) async {
+        await NearbyEnv.create(tester);
+        await pumpNearby(tester, NearbyPage(onBack: () {}), size: size);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('lists the devices by where they are and tells what each one does', (
+      tester,
+    ) async {
+      await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+
+      expect(find.text('ON THIS NETWORK'), findsOneWidget);
+      expect(find.text('YOUR DEVICES'), findsOneWidget);
+      expect(_row('living-room'), findsOneWidget);
+      expect(find.text('Living Room PC'), findsOneWidget);
+      // Ready, trusted, not receiving and offline each have their word.
+      expect(find.text('Ready to receive'), findsNWidgets(2));
+      expect(find.text('Trusted'), findsNWidgets(2));
+      expect(find.text('Receiving is off'), findsOneWidget);
+      expect(find.text('Offline'), findsOneWidget);
+    });
+
+    testWidgets('a device that is offline cannot be cast to', (tester) async {
+      await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      final cast = find.descendant(of: _row('office'), matching: find.byType(OutlinedButton));
+      expect(tester.widget<OutlinedButton>(cast).onPressed, isNull);
+    });
+
+    testWidgets('tells how to make a device appear when there is none', (tester) async {
+      await NearbyEnv.create(tester, cast: FakeCast(targetList: const []));
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      expect(find.byKey(const ValueKey('cast-empty')), findsOneWidget);
+      expect(find.text('No devices to cast to yet'), findsOneWidget);
+      expect(find.textContaining('turn on “Receive casts”'), findsOneWidget);
+    });
+
+    testWidgets('says it is looking before the first list comes', (tester) async {
+      await NearbyEnv.create(tester, cast: FakeCast(searching: true));
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      expect(find.text('Looking for devices…'), findsOneWidget);
+      expect(find.byKey(const ValueKey('cast-empty')), findsNothing);
+    });
+
+    testWidgets('lists the casts that run, with their state, and stops one', (tester) async {
+      final env = await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      final fake = env.cast!;
+
+      fake.startCast(castTestTargets[1], const CastOptions(source: castTestScreen));
+      await flush(tester);
+      expect(find.text('Connecting to Kitchen Tablet…'), findsOneWidget);
+      fake.active.last.moveTo(CastSendingPhase.waitingApproval);
+      await flush(tester);
+      expect(find.text('Waiting for Kitchen Tablet to accept…'), findsOneWidget);
+      fake.goLive();
+      await flush(tester);
+      expect(find.text('Casting to Kitchen Tablet'), findsWidgets);
+      expect(find.textContaining('Their screen: 1920 × 1080, 60 Hz'), findsOneWidget);
+
+      await tester.tap(find.byKey(ValueKey('cast-stop-${fake.active.single.id}')));
+      await flush(tester);
+      expect(fake.active, isEmpty);
+      expect(find.byKey(const ValueKey('cast-ended-note')), findsNothing);
+    });
+
+    testWidgets('stops all the casts at once when there are several', (tester) async {
+      final env = await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      final fake = env.cast!;
+      for (var i = 0; i < 2; i++) {
+        fake.startCast(castTestTargets[i], const CastOptions(source: castTestScreen));
+        fake.goLive();
+      }
+      await flush(tester);
+      await tester.tap(find.byKey(const ValueKey('cast-stop-all')));
+      await flush(tester);
+      expect(fake.stopAllCalls, 1);
+      expect(fake.active, isEmpty);
+    });
+
+    testWidgets('tells how a cast ended that the other side ended, until it is dismissed', (
+      tester,
+    ) async {
+      final env = await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      final fake = env.cast!;
+      fake.startCast(castTestTargets[0], const CastOptions(source: castTestScreen));
+      final live = fake.goLive();
+      await flush(tester);
+
+      live.moveTo(CastSendingPhase.ended, reason: KdErrorCode.disconnectedByHost);
+      await flush(tester);
+      expect(find.byKey(const ValueKey('cast-ended-note')), findsOneWidget);
+      expect(find.text('The other device stopped the cast.'), findsOneWidget);
+
+      await tester.tap(find.text('Dismiss'));
+      await flush(tester);
+      expect(find.byKey(const ValueKey('cast-ended-note')), findsNothing);
+    });
+  });
+}

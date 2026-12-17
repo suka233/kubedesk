@@ -8,7 +8,8 @@
 //                    incoming-allow|permissions|status-error|minsize|
 //                    lan|lan-empty|lan-scanning|wake-notfound|guest-link|
 //                    connect-candidates|connect-duplicates|connect-nomatch|recent-pinned|
-//                    recent-menu|recent-alias-dialog|recent-addbook|recent-addbook-signin
+//                    recent-menu|recent-alias-dialog|recent-addbook|recent-addbook-signin|
+//                    nearby|nearby-receiving|nearby-sending|cast-offer|cast-offer-control
 //   KD_PREVIEW_THEME=dark|light   KD_PREVIEW_LANG=zh|en
 //   KD_PREVIEW_SERVER=<address>   (default https://example.com; empty = first run)
 //   KD_PREVIEW_PERMISSIONS=missing|granted   (default granted)
@@ -38,6 +39,7 @@ import '../account/add_to_address_book.dart';
 import '../connect/connect_flow.dart';
 import '../host/host_banner.dart';
 import '../host/host_coordinator.dart';
+import 'home_navigation.dart';
 import 'home_page.dart';
 import 'lan_card.dart';
 import 'recent_actions.dart';
@@ -82,7 +84,7 @@ Future<void> main() async {
   Workspace.instance = Workspace();
   await Workspace.instance.init();
   if (_scene != 'banner') {
-    HostCoordinator(client: client, workspace: Workspace.instance).start();
+    HostCoordinator(client: client, workspace: Workspace.instance, casts: client.cast).start();
   }
 
   runWidget(
@@ -156,6 +158,19 @@ class _SceneState extends State<_Scene> {
         unawaited(ConnectFlow.run(context, const ConnectRequest(peerId: 'timeout')));
       case 'incoming':
         client.simulateIncomingRequest();
+      case 'nearby':
+        HomeNavigation.openNearby();
+      case 'nearby-receiving':
+        HomeNavigation.openNearby();
+        await client.mockCast.setReceiving(true);
+      case 'nearby-sending':
+        HomeNavigation.openNearby();
+        final target = (await client.mockCast.targets.first).first;
+        final sources = await client.mockCast.sources();
+        await client.mockCast.startCast(target, CastOptions(source: sources.first)).result;
+      case 'cast-offer' || 'cast-offer-control':
+        await client.mockCast.setReceiving(true);
+        client.mockCast.simulateOffer(allowControl: _scene == 'cast-offer-control');
       case 'banner':
         final session = await client.connect(const ConnectRequest(peerId: 'demo'));
         Workspace.instance.openSession(session, title: session.peerName);

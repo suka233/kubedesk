@@ -8,6 +8,7 @@ import '../features/account/address_book_page.dart';
 import '../features/chat/chat_sheet.dart';
 import '../features/files/files_page.dart';
 import '../features/host/host_entry_page.dart';
+import '../features/nearby/nearby_page.dart';
 import '../features/scan/scan_page.dart';
 import '../features/session/session_page.dart';
 import '../features/settings/settings_page.dart';
@@ -21,6 +22,15 @@ abstract final class AppRoutes {
   static Future<void> openAddressBook(BuildContext context) => Navigator.of(
     context,
   ).push(MaterialPageRoute<void>(builder: (_) => const AddressBookPage()));
+
+  static Future<void> openNearby(BuildContext context) => openNearbyOn(Navigator.of(context));
+
+  static Future<void> openNearbyOn(NavigatorState navigator) => navigator.push(
+    MaterialPageRoute<void>(
+      settings: const RouteSettings(name: nearbyRouteName),
+      builder: (_) => const NearbyPage(),
+    ),
+  );
 
   static Future<void> openScan(BuildContext context, {ScanIntent intent = ScanIntent.any}) =>
       Navigator.of(context).push(

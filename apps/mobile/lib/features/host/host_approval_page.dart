@@ -8,6 +8,7 @@ import '../../l10n/l10n.dart';
 import '../../shell/settings_controller.dart';
 import '../../util/labels.dart';
 import '../home/home_styles.dart';
+import 'cast_offer_content.dart';
 import 'host_approval_widgets.dart';
 
 /// How long Allow stays locked when the controller has never connected before, so that the
@@ -143,13 +144,10 @@ class _HostApprovalPageState extends State<HostApprovalPage> with WidgetsBinding
     final r = widget.request;
     final urgent = _remaining <= 10;
     final progress = (_remaining * 1000 / _total.inMilliseconds).clamp(0.0, 1.0);
-    final headline = r is CastOffer
-        ? (Localizations.localeOf(context).languageCode == 'zh'
-              ? '${r.fromName} 请求投屏 · ${r.sourceName}'
-              : '${r.fromName} wants to cast ${r.sourceName}')
-        : l.hostApprovalHeadline(
-            deviceDisplayName(l, name: r.controllerName, id: r.controllerId),
-          );
+    final cast = r is CastOffer ? r : null;
+    final headline = l.hostApprovalHeadline(
+      deviceDisplayName(l, name: r.controllerName, id: r.controllerId),
+    );
 
     return PopScope(
       // Going back is an answer: nobody gets in by accident.
@@ -172,79 +170,89 @@ class _HostApprovalPageState extends State<HostApprovalPage> with WidgetsBinding
                     KdTokens.s16,
                     KdTokens.s16,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (r.firstContact) ...[
-                        const HostScamWarning(),
-                        const SizedBox(height: KdTokens.s16),
-                      ],
-                      Semantics(
-                        header: true,
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: t.accentSoft,
-                                borderRadius: BorderRadius.circular(KdTokens.rCard),
-                              ),
-                              child: Icon(Icons.cast_connected_rounded, color: t.accent, size: 24),
-                            ),
-                            const SizedBox(width: KdTokens.s12),
-                            Expanded(
-                              child: Text(
-                                headline,
-                                key: const ValueKey('host-approval-headline'),
-                                maxLines: 3,
-                                overflow: TextOverflow.ellipsis,
-                                style: text.titleLarge!.copyWith(fontSize: 19),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: KdTokens.s16),
-                      _SecurityCode(sas: r.sas),
-                      const SizedBox(height: KdTokens.s12),
-                      KdCard(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: KdTokens.s16,
-                          vertical: 14,
-                        ),
-                        child: Column(
+                  child: cast != null
+                      ? CastOfferContent(offer: cast)
+                      : Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            HostApprovalField(
-                              label: l.hostFieldId,
-                              child: SelectableText(
-                                r.controllerId,
-                                style: monoStyle(context, size: 14.5, weight: FontWeight.w500),
+                            if (r.firstContact) ...[
+                              const HostScamWarning(),
+                              const SizedBox(height: KdTokens.s16),
+                            ],
+                            Semantics(
+                              header: true,
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color: t.accentSoft,
+                                      borderRadius: BorderRadius.circular(KdTokens.rCard),
+                                    ),
+                                    child: Icon(
+                                      Icons.cast_connected_rounded,
+                                      color: t.accent,
+                                      size: 24,
+                                    ),
+                                  ),
+                                  const SizedBox(width: KdTokens.s12),
+                                  Expanded(
+                                    child: Text(
+                                      headline,
+                                      key: const ValueKey('host-approval-headline'),
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: text.titleLarge!.copyWith(fontSize: 19),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: KdTokens.s16),
+                            HostSecurityCode(sas: r.sas),
+                            const SizedBox(height: KdTokens.s12),
+                            KdCard(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: KdTokens.s16,
+                                vertical: 14,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  HostApprovalField(
+                                    label: l.hostFieldId,
+                                    child: SelectableText(
+                                      r.controllerId,
+                                      style: monoStyle(
+                                        context,
+                                        size: 14.5,
+                                        weight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: KdTokens.s12),
+                                  HostApprovalField(
+                                    label: l.hostFieldFingerprint,
+                                    child: HostApprovalFingerprint(r.fingerprint),
+                                  ),
+                                ],
                               ),
                             ),
                             const SizedBox(height: KdTokens.s12),
-                            HostApprovalField(
-                              label: l.hostFieldFingerprint,
-                              child: HostApprovalFingerprint(r.fingerprint),
+                            HostPermissionsCard(
+                              listed: _listed,
+                              granted: _granted,
+                              onChanged: (p, on) => setState(() {
+                                if (on) {
+                                  _granted.add(p);
+                                } else {
+                                  _granted.remove(p);
+                                }
+                              }),
                             ),
                           ],
                         ),
-                      ),
-                      const SizedBox(height: KdTokens.s12),
-                      HostPermissionsCard(
-                        listed: _listed,
-                        granted: _granted,
-                        onChanged: (p, on) => setState(() {
-                          if (on) {
-                            _granted.add(p);
-                          } else {
-                            _granted.remove(p);
-                          }
-                        }),
-                      ),
-                    ],
-                  ),
                 ),
               ),
             ),
@@ -310,7 +318,9 @@ class _HostApprovalPageState extends State<HostApprovalPage> with WidgetsBinding
                                   ? null
                                   : () => unawaited(_decide(approve: true)),
                               child: Text(
-                                _allowLocked > 0 ? l.hostAllowLocked(_allowLocked) : l.hostAllow,
+                                _allowLocked > 0
+                                    ? l.hostAllowLocked(_allowLocked)
+                                    : (cast != null ? l.castOfferAllow : l.hostAllow),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -325,61 +335,6 @@ class _HostApprovalPageState extends State<HostApprovalPage> with WidgetsBinding
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-/// The short authentication string, big: the person compares it with the one the other side shows.
-class _SecurityCode extends StatelessWidget {
-  const _SecurityCode({required this.sas});
-
-  final String sas;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    final t = context.kd;
-    final text = Theme.of(context).textTheme;
-    return KdCard(
-      color: t.accentSoft,
-      padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16, vertical: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            l.hostSasLabel.toUpperCase(),
-            textAlign: TextAlign.center,
-            style: text.labelSmall!.copyWith(color: t.accent, letterSpacing: 0.8),
-          ),
-          const SizedBox(height: 4),
-          Semantics(
-            label: '${l.hostSasLabel}: $sas',
-            excludeSemantics: true,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                sas,
-                key: const ValueKey('host-sas'),
-                softWrap: false,
-                textAlign: TextAlign.center,
-                style: monoStyle(
-                  context,
-                  size: 32,
-                  weight: FontWeight.w700,
-                  color: t.textPrimary,
-                  letterSpacing: 7,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: KdTokens.s8),
-          Text(
-            l.hostSasHint,
-            textAlign: TextAlign.center,
-            style: text.bodySmall!.copyWith(color: t.textSecondary),
-          ),
-        ],
       ),
     );
   }

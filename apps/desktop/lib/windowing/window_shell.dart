@@ -274,7 +274,9 @@ class _WindowShellState extends State<WindowShell> {
                 _FullscreenHint(
                   shown: _hintShown,
                   withToolbar:
-                      tab != null && (tab.kind == TabKind.session || tab.kind == TabKind.display),
+                      tab != null &&
+                      tab.cast == null &&
+                      (tab.kind == TabKind.session || tab.kind == TabKind.display),
                 ),
             ],
           ),
