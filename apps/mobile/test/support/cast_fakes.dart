@@ -76,9 +76,9 @@ class FakeSending implements CastSending {
     output.onCancel = sub.cancel;
   });
 
-  void moveTo(CastSendingPhase phase, {String? reason}) {
+  void moveTo(CastSendingPhase phase, {String? reason, String? sas}) {
     if (_current.phase == CastSendingPhase.ended) return;
-    _current = CastSendingState(phase, reason: reason);
+    _current = CastSendingState(phase, reason: reason, sas: sas);
     _changes.add(_current);
     if (phase == CastSendingPhase.ended) {
       unawaited(_changes.close());
@@ -165,6 +165,9 @@ class FakeCast implements CastApi {
 
   @override
   Future<List<CastSource>> sources() async => sourceList;
+
+  @override
+  List<CastSending> get currentSending => List.unmodifiable(active);
 
   @override
   Stream<List<CastSending>> get sending => Stream<List<CastSending>>.multi((output) {

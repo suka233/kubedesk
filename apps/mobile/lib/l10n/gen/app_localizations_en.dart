@@ -2663,7 +2663,39 @@ class AppLocalizationsEn extends AppLocalizations {
   String get castEndedRemote => 'The other device stopped the cast.';
 
   @override
+  String get castEndedBroadcast => 'The screen broadcast ended.';
+
+  @override
   String get castEndedOther => 'The connection to the other device ended.';
+
+  @override
+  String get nearbySasTitle => 'Security code';
+
+  @override
+  String nearbySasSenderHint(String name) {
+    return 'Ask $name to check that its screen shows the same code before it allows.';
+  }
+
+  @override
+  String nearbySasReceiverHint(String name) {
+    return 'Check that $name\'s screen shows the same code. If it differs, decline.';
+  }
+
+  @override
+  String get castEndedReplaced =>
+      'The other device started receiving a cast from another device, so this cast has ended.';
+
+  @override
+  String get castErrorReplacedTitle => 'The other device switched to another cast';
+
+  @override
+  String get castErrorReplacedBody =>
+      'It accepted a cast from another device while yours was still connecting. Cast again if you want your screen shown there.';
+
+  @override
+  String castScanWaitingSas(String name, String code) {
+    return 'Waiting for $name to accept · code $code';
+  }
 
   @override
   String get castSendingTitle => 'Casting now';
@@ -3353,6 +3385,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String secondSessionDisplay(String name) {
     return 'This device is a second screen of $name';
+  }
+
+  @override
+  String secondSessionSideRate(String side, int width, int height, int rate) {
+    return '$side of the main screen · $width × $height · $rate Hz';
   }
 
   @override

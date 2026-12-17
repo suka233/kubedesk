@@ -85,6 +85,9 @@ class _CastViewPageState extends State<CastViewPage> {
   final Map<int, Offset> _downs = {};
   bool _dragged = false;
 
+  /// The first picture is on its way to the screen; until then the page says it waits.
+  bool _pictureShown = false;
+
   IncomingCast get _incoming => widget.incoming;
 
   /// The picture can be operated: the sender allows it and the session does not hold it back.
@@ -102,6 +105,11 @@ class _CastViewPageState extends State<CastViewPage> {
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
     unawaited(ScreenAwake.hold());
     _restartTimer();
+    unawaited(
+      _incoming.firstFrame.then((shown) {
+        if (mounted && shown) setState(() => _pictureShown = true);
+      }),
+    );
   }
 
   @override
@@ -246,7 +254,7 @@ class _CastViewPageState extends State<CastViewPage> {
               listenable: Listenable.merge([_live.displays, _live.frames, _live.state]),
               builder: (context, _) => _Status(
                 live: _live,
-                session: _incoming.session,
+                pictureShown: _pictureShown,
                 onLeave: _leave,
               ),
             ),
@@ -294,10 +302,10 @@ class _CastViewPageState extends State<CastViewPage> {
 
 /// What lies over the picture while there is none, or after the cast ended.
 class _Status extends StatelessWidget {
-  const _Status({required this.live, required this.session, required this.onLeave});
+  const _Status({required this.live, required this.pictureShown, required this.onLeave});
 
   final SessionLive live;
-  final RemoteSession session;
+  final bool pictureShown;
   final VoidCallback onLeave;
 
   @override
@@ -305,8 +313,7 @@ class _Status extends StatelessWidget {
     final l = context.l10n;
     final text = Theme.of(context).textTheme;
     final closed = live.state.value.isClosed;
-    final hasPicture = live.currentDisplay != null || session.latestFrame != null;
-    if (!closed && hasPicture) return const SizedBox.shrink();
+    if (!closed && pictureShown) return const SizedBox.shrink();
     // The picture is dark in either theme, so what is said over it is in the dark theme's
     // colours, and not hard to read in the light one.
     return Theme(

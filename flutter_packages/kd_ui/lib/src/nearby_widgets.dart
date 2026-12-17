@@ -5,7 +5,13 @@ import 'theme.dart';
 import 'tokens.dart';
 import 'widgets.dart';
 
-const List<String> _monoFallback = ['SF Mono', 'Consolas', 'Cascadia Mono', 'Courier New', 'monospace'];
+const List<String> _monoFallback = [
+  'SF Mono',
+  'Consolas',
+  'Cascadia Mono',
+  'Courier New',
+  'monospace',
+];
 
 /// Monospace digits that keep their width, for codes that people read aloud
 /// or type from another screen.
@@ -192,6 +198,139 @@ class KdPairingCode extends StatelessWidget {
             maxLines: 1,
             style: kdCodeStyle(context, size: fontSize, color: t.textPrimary, letterSpacing: 3),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The short security code that two devices show each other while one of them waits for the
+/// other to allow: the person compares the two codes by eye. A six-digit code is shown in two
+/// groups of three; anything else as it came.
+///
+/// Full size it is a card with a [title], the code large and a [hint] under it, for the page
+/// or the dialog that waits or asks. With [dense] it is one line (a small shield, the [title]
+/// and the code), for a row of a list.
+class KdSafetyCode extends StatelessWidget {
+  const KdSafetyCode({
+    super.key,
+    required this.code,
+    required this.title,
+    this.hint,
+    this.dense = false,
+    this.semanticsLabel,
+  });
+
+  final String code;
+  final String title;
+
+  /// What to do with the code; only the full size shows it.
+  final String? hint;
+  final bool dense;
+
+  /// Spoken in place of the title and the digits.
+  final String? semanticsLabel;
+
+  /// [code] as it is shown: six digits in two groups of three, anything else unchanged.
+  static String format(String code) {
+    final trimmed = code.trim();
+    return RegExp(r'^\d{6}$').hasMatch(trimmed)
+        ? '${trimmed.substring(0, 3)}  ${trimmed.substring(3)}'
+        : trimmed;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    final spoken =
+        semanticsLabel ?? '$title: ${code.replaceAll(RegExp(r'\s'), '').split('').join(' ')}';
+    if (dense) {
+      // The title and the code share a line while they fit, and the code goes under the title
+      // when they do not (a narrow list in large text).
+      return Semantics(
+        label: spoken,
+        excludeSemantics: true,
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: KdTokens.s8,
+          runSpacing: 2,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.verified_user_outlined, size: 15, color: t.accent),
+                const SizedBox(width: KdTokens.s4),
+                Flexible(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.bodySmall!.copyWith(color: t.textSecondary),
+                  ),
+                ),
+              ],
+            ),
+            Text(
+              format(code),
+              maxLines: 1,
+              style: kdCodeStyle(context, size: 14, color: t.textPrimary, letterSpacing: 1),
+            ),
+          ],
+        ),
+      );
+    }
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: t.accentSoft.withValues(alpha: t.isDark ? 0.85 : 0.9),
+        borderRadius: BorderRadius.circular(KdTokens.rCard),
+        border: Border.all(color: t.accent.withValues(alpha: 0.28)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(KdTokens.s20, KdTokens.s16, KdTokens.s20, KdTokens.s16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.verified_user_outlined, size: 16, color: t.accent),
+                const SizedBox(width: KdTokens.s8),
+                Flexible(
+                  child: Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: text.labelLarge!.copyWith(color: t.accent),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: KdTokens.s8),
+            Semantics(
+              label: spoken,
+              excludeSemantics: true,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  format(code),
+                  key: const ValueKey('safety-code'),
+                  maxLines: 1,
+                  softWrap: false,
+                  textAlign: TextAlign.center,
+                  style: kdCodeStyle(context, size: 36, color: t.textPrimary, letterSpacing: 5),
+                ),
+              ),
+            ),
+            if (hint != null) ...[
+              const SizedBox(height: KdTokens.s8),
+              Text(
+                hint!,
+                textAlign: TextAlign.center,
+                style: text.bodySmall!.copyWith(color: t.textSecondary),
+              ),
+            ],
+          ],
         ),
       ),
     );

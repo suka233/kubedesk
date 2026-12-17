@@ -177,6 +177,55 @@ void main() {
       expect(fake.active, hasLength(1));
     });
 
+    testWidgets('while the other device is asked to allow, the security code is there to compare', (
+      tester,
+    ) async {
+      final fake = await _open(tester, _tablet);
+      await _start(tester);
+      // Connecting: there is no code yet.
+      expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+
+      fake.active.last.moveTo(CastSendingPhase.waitingApproval, sas: '314159');
+      await flush(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.widget<Text>(find.byKey(const ValueKey('safety-code'))).data, '314  159');
+      // The page behind the dialog lists the cast with the code too, so look in the dialog.
+      expect(
+        find.descendant(of: find.byType(CastDialog), matching: find.text('Security code')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Ask Kitchen Tablet to check that its screen shows the same code before it allows.',
+        ),
+        findsOneWidget,
+      );
+
+      // A new code replaces the old one, and the code goes when the cast does.
+      fake.active.last.moveTo(CastSendingPhase.waitingApproval, sas: '271828');
+      await flush(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.widget<Text>(find.byKey(const ValueKey('safety-code'))).data, '271  828');
+
+      fake.goLive();
+      await flush(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+    });
+
+    testWidgets('a cast that goes in without being allowed by a person shows no code', (
+      tester,
+    ) async {
+      final fake = await _open(tester, _tablet);
+      await _start(tester);
+      fake.active.last.moveTo(CastSendingPhase.waitingApproval);
+      await flush(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Waiting for Kitchen Tablet to accept…'), findsWidgets);
+      expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+      expect(find.text('Security code'), findsNothing);
+    });
+
     testWidgets('Stop casting on the live view ends it', (tester) async {
       final fake = await _open(tester, _tablet);
       await _start(tester);
@@ -218,6 +267,8 @@ void main() {
       KdErrorCode.castPolicyDenied: ('Casting is turned off by policy', 'Try again'),
       KdErrorCode.castUnreachable: ("Can't reach the other device", 'Try again'),
       KdErrorCode.nearAppClosed: ("KubeDesk isn't open on the other computer", 'Try again'),
+      // Another device's cast took the place of this one while it was still connecting.
+      'replaced': ('The other device switched to another cast', 'Try again'),
     };
     for (final entry in reasons.entries) {
       testWidgets('${entry.key} is told in words, with what to do', (tester) async {

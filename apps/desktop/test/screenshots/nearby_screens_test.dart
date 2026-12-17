@@ -272,9 +272,9 @@ void main() {
         await cast.setReceiving(false);
       }
 
-      await offerShot('cast-offer-first-contact-$look', height: 700);
-      await offerShot('cast-offer-control-$look', control: true, audio: false, height: 700);
-      await offerShot('cast-offer-replaces-$look', replaces: true, height: 780);
+      await offerShot('cast-offer-first-contact-$look', height: 816);
+      await offerShot('cast-offer-control-$look', control: true, audio: false, height: 816);
+      await offerShot('cast-offer-replaces-$look', replaces: true, height: 892);
     }, skip: !canShoot);
 
     testWidgets('a received cast with its bar ($look)', (tester) async {

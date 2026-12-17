@@ -136,12 +136,7 @@ class _SessionRow extends StatelessWidget {
         : KdTone.neutral;
     final detail = [
       secondPhaseLabel(l, phase),
-      if (screen.pixelWidth > 0)
-        l.secondSessionSide(
-          sideLabel(l, screen.side),
-          screen.pixelWidth,
-          screen.pixelHeight,
-        ),
+      if (screen.pixelWidth > 0) secondSessionDetail(l, screen),
     ].join(' · ');
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 72),
@@ -188,6 +183,15 @@ class _SessionRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: text.bodySmall!.copyWith(color: t.textTertiary),
                     ),
+                    if (phase == SecondScreenPhase.waitingApproval && screen.sas != null) ...[
+                      const SizedBox(height: KdTokens.s4),
+                      KdSafetyCode(
+                        key: ValueKey('second-sas-${screen.id}'),
+                        code: screen.sas!,
+                        title: l.nearbySasTitle,
+                        dense: true,
+                      ),
+                    ],
                   ],
                 ),
               ),

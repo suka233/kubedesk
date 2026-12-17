@@ -8,7 +8,6 @@ import '../../l10n/l10n.dart';
 import '../../windowing/window_controls.dart';
 import '../session/remote_video_view.dart';
 import '../session/session_input_state.dart';
-import '../session/session_load_watch.dart';
 import '../session/session_streams.dart';
 import '../session/video_geometry.dart';
 
@@ -39,12 +38,14 @@ class CastViewPage extends StatefulWidget {
 
 class _CastViewPageState extends State<CastViewPage> {
   late final SessionLive _live = SessionLive(widget.cast.session);
-  late final SessionLoadWatch _load = SessionLoadWatch(widget.cast.session, _live);
   late final InputBlockLive _inputBlock = InputBlockLive(_live, null);
   final FocusNode _focus = FocusNode(debugLabel: 'cast picture');
   Timer? _hide;
   bool _barVisible = true;
   bool _overBar = false;
+
+  /// The first picture is on its way to the screen; until then the window says it waits.
+  bool _pictureShown = false;
 
   bool get _canOperate => widget.cast.controlAllowed;
 
@@ -53,6 +54,11 @@ class _CastViewPageState extends State<CastViewPage> {
     super.initState();
     // The bar is there when the cast opens, so that what it offers is seen once.
     _scheduleHide();
+    unawaited(
+      widget.cast.firstFrame.then((shown) {
+        if (mounted && shown) setState(() => _pictureShown = true);
+      }),
+    );
   }
 
   @override
@@ -60,7 +66,6 @@ class _CastViewPageState extends State<CastViewPage> {
     _hide?.cancel();
     _focus.dispose();
     _inputBlock.dispose();
-    _load.dispose();
     _live.dispose();
     super.dispose();
   }
@@ -108,11 +113,12 @@ class _CastViewPageState extends State<CastViewPage> {
               onBlockedInput: (_) => _reveal(),
             ),
             ListenableBuilder(
-              listenable: Listenable.merge([_live.state, _load]),
+              listenable: _live.state,
               builder: (context, _) {
-                final state = _live.state.value;
-                if (state.isClosed) return _Overlay(text: context.l10n.castViewerEnded);
-                if (!_load.pictureReceived) {
+                if (_live.state.value.isClosed) {
+                  return _Overlay(text: context.l10n.castViewerEnded);
+                }
+                if (!_pictureShown) {
                   return IgnorePointer(child: _Overlay(text: context.l10n.castViewerWaiting));
                 }
                 return const SizedBox.shrink();

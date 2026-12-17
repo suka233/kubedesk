@@ -234,6 +234,44 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets('shows the code that the computer shows too, while it is asked to allow', (
+      tester,
+    ) async {
+      final fake = await _open(tester);
+      await _openSheet(tester);
+      await tester.enterText(find.byKey(const ValueKey('second-id')), 'office-pc');
+      await _connect(tester);
+      fake.stage(SessionStateKind.authenticating);
+      await _step(tester);
+      expect(find.byKey(const ValueKey('second-sas')), findsNothing);
+
+      fake.stage(SessionStateKind.waitingApproval);
+      fake.sas('271828');
+      await _step(tester);
+      expect(tester.widget<Text>(find.byKey(const ValueKey('safety-code'))).data, '271  828');
+      expect(find.text('Security code'), findsWidgets);
+      expect(
+        find.text('Ask office-pc to check that its screen shows the same code before it allows.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('second-cancel')));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('a connection that needs no allowing shows no code', (tester) async {
+      final fake = await _open(tester);
+      await _openSheet(tester);
+      await tester.enterText(find.byKey(const ValueKey('second-id')), 'office-pc');
+      await _connect(tester);
+      fake.stage(SessionStateKind.waitingApproval);
+      await _step(tester);
+      expect(_phase(tester), 'Waiting for office-pc to accept…');
+      expect(find.byKey(const ValueKey('second-sas')), findsNothing);
+      expect(find.byKey(const ValueKey('safety-code')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('second-cancel')));
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('Cancel while it connects gives up and goes back to the form', (tester) async {
       final fake = await _open(tester);
       await _openSheet(tester);
@@ -320,6 +358,47 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.textContaining('In use'), findsOneWidget);
+    });
+
+    testWidgets('one that waits to be allowed shows its code in the list, until it is live', (
+      tester,
+    ) async {
+      final fake = await _open(tester);
+      final waiting = fake.waitForApproval(sas: '314159');
+      await tester.pump();
+      await tester.pump();
+      // The row has a spinner that never rests, so time is moved by hand.
+      await tester.ensureVisible(find.byKey(const ValueKey('nearby-second-screen')));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(ValueKey('second-sas-${waiting.id}')), findsOneWidget);
+      expect(find.text('314  159'), findsOneWidget);
+      expect(find.textContaining('Waiting for the other side to accept'), findsOneWidget);
+      // It has no picture yet, so it does not take the screen.
+      expect(find.byKey(const ValueKey('second-screen-view')), findsNothing);
+
+      fake.connect();
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('second-sas-${waiting.id}')), findsNothing);
+      expect(find.byKey(const ValueKey('second-screen-view')), findsNothing);
+    });
+
+    testWidgets('says the refresh rate after the size when the computer reports it', (
+      tester,
+    ) async {
+      final fake = await _open(tester);
+      fake.connect(width: 2732, height: 2048, refreshHz: 120);
+      await tester.pumpAndSettle();
+      await _show(tester, find.byKey(const ValueKey('nearby-second-screen')));
+      expect(
+        find.textContaining('Right of the main screen · 2732 × 2048 · 120 Hz'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('has no rate where the computer does not say one', (tester) async {
+      final (_, _) = await live(tester);
+      expect(find.textContaining('2560 × 1440'), findsOneWidget);
+      expect(find.textContaining(' Hz'), findsNothing);
     });
 
     testWidgets('Stop ends it, and says nothing about it', (tester) async {

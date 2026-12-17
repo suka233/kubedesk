@@ -45,6 +45,9 @@ class _CastDialogState extends State<CastDialog> {
 
   _Step _step = _Step.form;
   CastSendingPhase _phase = CastSendingPhase.connecting;
+
+  /// The security code to compare with the other device while it is asked to allow.
+  String? _sas;
   Object? _error;
   ClientAttempt<CastSending>? _attempt;
   Set<String> _before = const {};
@@ -103,6 +106,7 @@ class _CastDialogState extends State<CastDialog> {
     setState(() {
       _step = _Step.working;
       _phase = CastSendingPhase.connecting;
+      _sas = null;
       _error = null;
       _codeInvalid = false;
     });
@@ -136,7 +140,12 @@ class _CastDialogState extends State<CastDialog> {
         .firstOrNull;
     if (mine == null) return;
     final phase = widget.hub.phaseOf(mine.id);
-    if (phase != _phase && phase != CastSendingPhase.ended) setState(() => _phase = phase);
+    final sas = widget.hub.sasOf(mine.id);
+    if (phase == CastSendingPhase.ended || (phase == _phase && sas == _sas)) return;
+    setState(() {
+      _phase = phase;
+      _sas = sas;
+    });
   }
 
   Future<void> _giveUp() async {
@@ -217,7 +226,11 @@ class _CastDialogState extends State<CastDialog> {
             alignment: Alignment.topCenter,
             children: [...previous, ?current],
           ),
-          child: KeyedSubtree(key: ValueKey(_step), child: body),
+          child: KeyedSubtree(
+            key: ValueKey(_step),
+            // Every step is as wide as the dialog, so that what is short sits in its middle.
+            child: SizedBox(width: double.infinity, child: body),
+          ),
         ),
       ),
     );
@@ -482,6 +495,19 @@ class _CastDialogState extends State<CastDialog> {
                 textAlign: TextAlign.center,
                 style: text.bodyMedium!.copyWith(color: t.textSecondary),
               ),
+              // Only a cast that is allowed by a person has a code; one with a cast code or from
+              // a trusted device goes in without.
+              if (_sas != null) ...[
+                const SizedBox(height: KdTokens.s16),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 380),
+                  child: KdSafetyCode(
+                    code: _sas!,
+                    title: l.nearbySasTitle,
+                    hint: l.nearbySasSenderHint(name),
+                  ),
+                ),
+              ],
             ],
             const SizedBox(height: KdTokens.s20),
             ConstrainedBox(

@@ -37,7 +37,8 @@ class CastScope extends StatelessWidget {
         builder: (context, _) {
           final live = tracker.live;
           final waiting = tracker.awaitingBroadcast;
-          final shown = live.isNotEmpty || waiting.isNotEmpty;
+          final approval = tracker.awaitingApproval;
+          final shown = live.isNotEmpty || waiting.isNotEmpty || approval.isNotEmpty;
           // The same tree whether the bar is up or not, so that the pages keep their state.
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -51,18 +52,21 @@ class CastScope extends StatelessWidget {
                     : CastSendingBar(
                         live: live,
                         waiting: waiting,
+                        approval: approval,
+                        approvalCode: approval.isEmpty ? null : tracker.sasOf(approval.first.id),
                         onStop: () => unawaited(casts.stopSending()),
                         onOpen: () {
                           final navigator = navigatorKey.currentState;
                           if (live.isEmpty) {
-                            // Only a cast that waits for the broadcast: its step is the place.
+                            // Only a cast that waits for the broadcast or for the other device
+                            // to allow: its step is the place.
                             final context = navigatorKey.currentContext;
                             if (context != null) {
                               unawaited(
                                 showCastSendSheet(
                                   context,
                                   tracker: tracker,
-                                  existing: waiting.first,
+                                  existing: (waiting.isNotEmpty ? waiting : approval).first,
                                 ),
                               );
                             }
@@ -96,6 +100,8 @@ class CastSendingBar extends StatelessWidget {
     required this.onStop,
     required this.onOpen,
     this.waiting = const [],
+    this.approval = const [],
+    this.approvalCode,
   });
 
   final List<CastSending> live;
@@ -103,6 +109,12 @@ class CastSendingBar extends StatelessWidget {
   /// Casts of an iPhone or iPad that wait for the person to start the system broadcast. They
   /// are what the bar tells while nothing is live.
   final List<CastSending> waiting;
+
+  /// Casts that wait for the other device to allow them, with [approvalCode] to compare with
+  /// the one it shows. Once the broadcast of an iPhone has started the cast goes on in the
+  /// background, so the bar is where the code stays in sight.
+  final List<CastSending> approval;
+  final String? approvalCode;
   final VoidCallback onStop;
   final VoidCallback onOpen;
 
@@ -110,13 +122,25 @@ class CastSendingBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final t = context.kd;
-    final broadcast = live.isEmpty;
-    final name = (broadcast ? waiting : live).first.target.name;
-    final title = broadcast
+    final broadcast = live.isEmpty && waiting.isNotEmpty;
+    final approving = live.isEmpty && waiting.isEmpty;
+    final name =
+        (live.isNotEmpty
+                ? live
+                : waiting.isNotEmpty
+                ? waiting
+                : approval)
+            .first
+            .target
+            .name;
+    final title = approving
+        ? l.castPhaseWaiting(name)
+        : broadcast
         ? l.castBarBroadcast(name)
         : live.length == 1
         ? l.castBarOne(name)
         : l.castBarMany(name, live.length, live.length - 1);
+    final code = approving ? approvalCode : null;
     final dark = ThemeData.estimateBrightnessForColor(t.accent) == Brightness.dark;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
@@ -136,7 +160,7 @@ class CastSendingBar extends StatelessWidget {
                     button: true,
                     liveRegion: true,
                     label:
-                        '$title. ${broadcast ? l.castBarBroadcastSemantics(name) : l.castBarOpenSemantics}',
+                        '$title. ${code == null ? '' : '${l.nearbySasTitle}: ${code.replaceAll(RegExp(r'\s'), '').split('').join(' ')}. '}${broadcast ? l.castBarBroadcastSemantics(name) : l.castBarOpenSemantics}',
                     excludeSemantics: true,
                     child: InkWell(
                       onTap: onOpen,
@@ -147,20 +171,44 @@ class CastSendingBar extends StatelessWidget {
                         child: Row(
                           children: [
                             Icon(
-                              broadcast ? Icons.sensors_rounded : Icons.cast_connected_rounded,
+                              approving
+                                  ? Icons.hourglass_top_rounded
+                                  : broadcast
+                                  ? Icons.sensors_rounded
+                                  : Icons.cast_connected_rounded,
                               size: 20,
                               color: t.onAccent,
                             ),
                             const SizedBox(width: KdTokens.s12),
                             Expanded(
-                              child: Text(
-                                title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelLarge!.copyWith(
-                                  color: t.onAccent,
-                                  fontSize: 14,
-                                ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context).textTheme.labelLarge!.copyWith(
+                                      color: t.onAccent,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  if (code != null)
+                                    Text(
+                                      '${l.nearbySasTitle}  ${KdSafetyCode.format(code)}',
+                                      key: const ValueKey('cast-bar-sas'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: kdCodeStyle(
+                                        context,
+                                        size: 13,
+                                        weight: FontWeight.w600,
+                                        color: t.onAccent,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ],
@@ -192,7 +240,7 @@ class CastSendingBar extends StatelessWidget {
                             child: Padding(
                               padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16),
                               child: Text(
-                                broadcast ? l.castCancel : l.castStopShort,
+                                broadcast || approving ? l.castCancel : l.castStopShort,
                                 style: Theme.of(context).textTheme.labelLarge!.copyWith(
                                   color: t.onAccent,
                                 ),

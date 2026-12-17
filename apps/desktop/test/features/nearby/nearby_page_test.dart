@@ -161,6 +161,30 @@ void main() {
       expect(find.byKey(const ValueKey('cast-ended-note')), findsNothing);
     });
 
+    testWidgets('a cast that waits to be allowed shows its security code in the list', (
+      tester,
+    ) async {
+      final env = await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      final fake = env.cast!;
+      fake.startCast(castTestTargets[1], const CastOptions(source: castTestScreen));
+      final cast = fake.active.last;
+      cast.moveTo(CastSendingPhase.waitingApproval);
+      await flush(tester);
+      // Allowed without a person (a cast code, a trusted device): nothing to compare.
+      expect(find.byKey(ValueKey('cast-sas-${cast.id}')), findsNothing);
+
+      cast.moveTo(CastSendingPhase.waitingApproval, sas: '314159');
+      await flush(tester);
+      final row = find.byKey(ValueKey('cast-sas-${cast.id}'));
+      expect(row, findsOneWidget);
+      expect(find.descendant(of: row, matching: find.text('314  159')), findsOneWidget);
+
+      fake.goLive();
+      await flush(tester);
+      expect(find.byKey(ValueKey('cast-sas-${cast.id}')), findsNothing);
+    });
+
     testWidgets('stops all the casts at once when there are several', (tester) async {
       final env = await NearbyEnv.create(tester);
       await pumpNearby(tester, NearbyPage(onBack: () {}));
@@ -174,6 +198,51 @@ void main() {
       await flush(tester);
       expect(fake.stopAllCalls, 1);
       expect(fake.active, isEmpty);
+    });
+
+    testWidgets('says that the other device took another cast when it replaces this one', (
+      tester,
+    ) async {
+      final env = await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      final fake = env.cast!;
+      fake.startCast(castTestTargets[0], const CastOptions(source: castTestScreen));
+      final live = fake.goLive();
+      await flush(tester);
+
+      live.moveTo(CastSendingPhase.ended, reason: 'replaced');
+      await flush(tester);
+      expect(find.byKey(const ValueKey('cast-ended-note')), findsOneWidget);
+      expect(
+        find.text(
+          'The other device started receiving a cast from another device, so this cast has ended.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('says each way a cast can end in its own words', (tester) async {
+      final env = await NearbyEnv.create(tester);
+      await pumpNearby(tester, NearbyPage(onBack: () {}));
+      final fake = env.cast!;
+      const ways = <String, String>{
+        'network': 'The connection to the other device ended.',
+        'remote': 'The other device stopped the cast.',
+        'normal': 'The other device stopped the cast.',
+        KdErrorCode.castPolicyDenied: 'Casting is turned off by policy',
+        KdErrorCode.nearAppClosed: "KubeDesk isn't open on the other computer",
+        'something_new': 'The connection to the other device ended.',
+      };
+      for (final entry in ways.entries) {
+        fake.startCast(castTestTargets[0], const CastOptions(source: castTestScreen));
+        final live = fake.goLive();
+        await flush(tester);
+        live.moveTo(CastSendingPhase.ended, reason: entry.key);
+        await flush(tester);
+        expect(find.text(entry.value), findsOneWidget, reason: entry.key);
+        await tester.tap(find.text('Dismiss'));
+        await flush(tester);
+      }
     });
 
     testWidgets('tells how a cast ended that the other side ended, until it is dismissed', (

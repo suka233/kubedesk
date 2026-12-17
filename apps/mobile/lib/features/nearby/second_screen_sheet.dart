@@ -64,6 +64,9 @@ class _SecondScreenSheetState extends State<SecondScreenSheet> {
 
   _Step _step = _Step.form;
   SessionStateKind _stage = SessionStateKind.connecting;
+
+  /// The security code to compare with the one the computer shows in its approval window.
+  String? _sas;
   Object? _error;
   String _peer = '';
   ClientAttempt<SecondScreenSession>? _attempt;
@@ -164,6 +167,7 @@ class _SecondScreenSheetState extends State<SecondScreenSheet> {
     setState(() {
       _step = _Step.working;
       _stage = SessionStateKind.connecting;
+      _sas = null;
       _error = null;
       _noHost = false;
     });
@@ -174,6 +178,9 @@ class _SecondScreenSheetState extends State<SecondScreenSheet> {
         path: host?.lan ?? false ? ConnectPath.direct : ConnectPath.auto,
         onStage: (stage) {
           if (mounted && _step == _Step.working) setState(() => _stage = stage);
+        },
+        onSas: (code) {
+          if (mounted && _step == _Step.working) setState(() => _sas = code);
         },
       ),
       side: secondSideOf(_side),
@@ -426,6 +433,15 @@ class _SecondScreenSheetState extends State<SecondScreenSheet> {
                     textAlign: TextAlign.center,
                     style: text.bodyMedium!.copyWith(color: t.textSecondary),
                   ),
+                  if (_sas != null) ...[
+                    const SizedBox(height: KdTokens.s16),
+                    KdSafetyCode(
+                      key: const ValueKey('second-sas'),
+                      code: _sas!,
+                      title: l.nearbySasTitle,
+                      hint: l.nearbySasSenderHint(_peer),
+                    ),
+                  ],
                 ],
               ],
             ),

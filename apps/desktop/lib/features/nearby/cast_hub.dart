@@ -11,8 +11,8 @@ class CastEnd {
   final CastTarget target;
   final CastSource source;
 
-  /// Close reason or error code reported with the end; null when none was given.
-  final String? reason;
+  /// Why the cast ended; null when no reason was given.
+  final CastEndReason? reason;
 }
 
 /// What the application knows about casting right now: whether this computer receives, which
@@ -25,6 +25,8 @@ class CastHub extends ChangeNotifier {
       _receiver = state;
       notifyListeners();
     });
+    // What is sending already is known at once, not when the first report arrives.
+    _onSending(cast.currentSending);
     _sendingSub = cast.sending.listen(_onSending);
     _targetsSub = cast.targets.listen((list) {
       _targets = list;
@@ -71,6 +73,10 @@ class CastHub extends ChangeNotifier {
   /// The phase of the cast with [id]; ended when it is not (or no longer) known.
   CastSendingPhase phaseOf(String id) => _tracked[id]?.phase ?? CastSendingPhase.ended;
 
+  /// The security code of the cast with [id], to compare with the one the other device shows
+  /// while it is asked to allow; null when it is not waiting for that.
+  String? sasOf(String id) => _tracked[id]?.sas;
+
   /// The last cast that ran and then ended without being stopped here; null when there is none
   /// or it was dismissed.
   CastEnd? get lastEnd => _lastEnd;
@@ -101,17 +107,19 @@ class CastHub extends ChangeNotifier {
 
   void _onState(_Tracked tracked, CastSendingState state) {
     if (state.phase == CastSendingPhase.ended) {
-      _forget(tracked, state.reason);
+      _forget(tracked, state.endReason);
     } else {
-      tracked.phase = state.phase;
+      tracked
+        ..phase = state.phase
+        ..sas = state.sas;
     }
     notifyListeners();
   }
 
-  void _forget(_Tracked tracked, String? reason) {
+  void _forget(_Tracked tracked, CastEndReason? reason) {
     unawaited(tracked.sub?.cancel());
     if (_tracked.remove(tracked.cast.id) == null) return;
-    if (tracked.phase == CastSendingPhase.live && reason != 'local') {
+    if (tracked.phase == CastSendingPhase.live && reason != CastEndReason.localStop) {
       _lastEnd = CastEnd(target: tracked.cast.target, source: tracked.cast.source, reason: reason);
     }
   }
@@ -132,9 +140,10 @@ class CastHub extends ChangeNotifier {
 }
 
 class _Tracked {
-  _Tracked(this.cast) : phase = cast.currentState.phase;
+  _Tracked(this.cast) : phase = cast.currentState.phase, sas = cast.currentState.sas;
 
   final CastSending cast;
   CastSendingPhase phase;
+  String? sas;
   StreamSubscription<CastSendingState>? sub;
 }

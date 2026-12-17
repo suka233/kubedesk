@@ -124,7 +124,7 @@ void main() {
     await tester.pumpAndSettle();
     // Once in the sheet, once in the note the page keeps.
     expect(find.text('Cast ended'), findsWidgets);
-    expect(find.text('You stopped casting.'), findsOneWidget);
+    expect(find.text('The screen broadcast ended.'), findsOneWidget);
     expect(find.byKey(const ValueKey('cast-retry')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('cast-close')));
     await tester.pumpAndSettle();

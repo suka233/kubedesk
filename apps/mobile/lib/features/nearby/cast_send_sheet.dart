@@ -58,6 +58,9 @@ class _CastSendSheetState extends State<CastSendSheet> {
 
   _Step _step = _Step.form;
   CastSendingPhase _phase = CastSendingPhase.connecting;
+
+  /// The security code to compare with the other device while it is asked to allow.
+  String? _sas;
   Object? _error;
   ClientAttempt<CastSending>? _attempt;
   CastSending? _sending;
@@ -67,7 +70,10 @@ class _CastSendSheetState extends State<CastSendSheet> {
   bool _resolved = false;
 
   /// How a cast that was going on came to an end, when that is what the sheet tells.
-  String? _endedReason;
+  CastEndReason? _endedReason;
+
+  /// The cast waited for a system broadcast (an iPhone or iPad).
+  bool _wasBroadcast = false;
   Set<String> _before = const {};
 
   CastApi get _cast => widget.tracker.cast;
@@ -82,6 +88,8 @@ class _CastSendSheetState extends State<CastSendSheet> {
       _resolved = true;
       _step = _stepOf(existing.currentState.phase);
       _phase = existing.currentState.phase;
+      _wasBroadcast = _phase == CastSendingPhase.waitingBroadcast;
+      _sas = existing.currentState.sas;
       _follow(existing);
     } else {
       unawaited(_loadSources());
@@ -134,6 +142,7 @@ class _CastSendSheetState extends State<CastSendSheet> {
     setState(() {
       _step = _Step.working;
       _phase = CastSendingPhase.connecting;
+      _sas = null;
       _error = null;
       _codeInvalid = false;
     });
@@ -171,7 +180,12 @@ class _CastSendSheetState extends State<CastSendSheet> {
     if (mine == null) return;
     _sending = mine;
     final phase = widget.tracker.phaseOf(mine.id);
-    if (phase != _phase && phase != CastSendingPhase.ended) setState(() => _phase = phase);
+    final sas = widget.tracker.sasOf(mine.id);
+    if (phase == CastSendingPhase.ended || (phase == _phase && sas == _sas)) return;
+    setState(() {
+      _phase = phase;
+      _sas = sas;
+    });
   }
 
   /// Shows the step the cast is at and follows it to the end.
@@ -192,16 +206,21 @@ class _CastSendSheetState extends State<CastSendSheet> {
     if (!mounted) return;
     switch (state.phase) {
       case CastSendingPhase.waitingBroadcast || CastSendingPhase.live:
-        setState(() => _step = _stepOf(state.phase));
+        setState(() {
+          _step = _stepOf(state.phase);
+          _wasBroadcast |= state.phase == CastSendingPhase.waitingBroadcast;
+        });
       case CastSendingPhase.connecting || CastSendingPhase.waitingApproval:
         setState(() {
           _step = _Step.working;
           _phase = state.phase;
+          _sas = state.sas;
         });
       case CastSendingPhase.ended:
         setState(() {
-          _error = kCastErrorCodes.contains(state.reason) ? KdError(state.reason!) : null;
-          _endedReason = state.reason;
+          final reason = state.endReason;
+          _error = kCastFailureReasons.contains(reason) ? KdError(state.reason!) : null;
+          _endedReason = reason;
           _step = _Step.failed;
         });
     }
@@ -593,6 +612,17 @@ class _CastSendSheetState extends State<CastSendSheet> {
                     textAlign: TextAlign.center,
                     style: text.bodyMedium!.copyWith(color: t.textSecondary),
                   ),
+                  // Only a cast that is allowed by a person has a code; one with a cast code or
+                  // from a trusted device goes in without.
+                  if (_sas != null) ...[
+                    const SizedBox(height: KdTokens.s16),
+                    KdSafetyCode(
+                      key: const ValueKey('cast-sas'),
+                      code: _sas!,
+                      title: l.nearbySasTitle,
+                      hint: l.nearbySasSenderHint(_target.name),
+                    ),
+                  ],
                 ],
               ],
             ),
@@ -673,7 +703,7 @@ class _CastSendSheetState extends State<CastSendSheet> {
             icon: Icons.cast_rounded,
             tone: KdTone.neutral,
             title: l.castPhaseEnded,
-            body: castEndedText(l, _endedReason),
+            body: castEndedText(l, _endedReason, broadcast: _wasBroadcast),
           )
         : describeCastError(l, _error ?? const KdError('unknown'));
     return Padding(

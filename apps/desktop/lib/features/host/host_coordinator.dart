@@ -55,7 +55,7 @@ class HostCoordinator {
     this.windowSize = const Size(440, 660),
     this.elevationWindowSize = const Size(440, 640),
     this.controlSwitchWindowSize = const Size(440, 640),
-    this.castOfferWindowSize = const Size(440, 620),
+    this.castOfferWindowSize = const Size(440, 740),
     this.callWindowSize = const Size(420, 380),
     this.cameraWindowSize = const Size(440, 640),
     this.sessionPanel = true,

@@ -4,7 +4,9 @@ import 'package:kd_ui/kd_ui.dart';
 
 Widget _host(Widget child, {ThemeData? theme}) => MaterialApp(
   theme: theme ?? KdTheme.light(),
-  home: Scaffold(body: Center(child: SizedBox(width: 420, child: child))),
+  home: Scaffold(
+    body: Center(child: SizedBox(width: 420, child: child)),
+  ),
 );
 
 void main() {
@@ -114,5 +116,43 @@ void main() {
     expect(find.text('Main screen'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('side-top')));
     expect(picked, KdSide.top);
+  });
+
+  testWidgets(
+    'KdSafetyCode shows six digits in two groups, with its hint, and reads them one by one',
+    (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _host(const KdSafetyCode(code: '314159', title: 'Security code', hint: 'Compare it')),
+      );
+      expect(find.byKey(const ValueKey('safety-code')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('safety-code'))).data,
+        '314  159',
+      );
+      expect(find.text('Security code'), findsOneWidget);
+      expect(find.text('Compare it'), findsOneWidget);
+      expect(find.bySemanticsLabel('Security code: 3 1 4 1 5 9'), findsOneWidget);
+    },
+  );
+
+  testWidgets('KdSafetyCode shows a code of another shape as it came, and a dense one in a line', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        const Column(
+          children: [
+            KdSafetyCode(code: '7B-31-E0', title: 'Code'),
+            KdSafetyCode(code: '271828', title: 'Code', hint: 'hidden', dense: true),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('7B-31-E0'), findsOneWidget);
+    expect(find.text('271  828'), findsOneWidget);
+    // Only the full size has the hint.
+    expect(find.text('hidden'), findsNothing);
   });
 }

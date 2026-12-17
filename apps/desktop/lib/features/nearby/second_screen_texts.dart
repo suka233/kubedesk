@@ -31,6 +31,16 @@ Map<KdSide, String> sideLabels(AppLocalizations l) => {
 String sideLabel(AppLocalizations l, SecondScreenSide side) => sideLabels(l)[kdSideOf(side)]!;
 
 /// What a second screen is doing, in a word or two.
+/// Where a second screen sits and how big it is, with its refresh rate when the computer says
+/// it ("Right of the main screen · 2732 × 2048 · 120 Hz").
+String secondSessionDetail(AppLocalizations l, SecondScreenSession screen) {
+  final rate = screen.refreshHz;
+  final side = sideLabel(l, screen.side);
+  return rate == null || rate <= 0
+      ? l.secondSessionSide(side, screen.pixelWidth, screen.pixelHeight)
+      : l.secondSessionSideRate(side, screen.pixelWidth, screen.pixelHeight, rate);
+}
+
 String secondPhaseLabel(AppLocalizations l, SecondScreenPhase phase) => switch (phase) {
   SecondScreenPhase.connecting => l.secondPhaseConnecting,
   SecondScreenPhase.waitingApproval => l.secondPhaseWaiting,
