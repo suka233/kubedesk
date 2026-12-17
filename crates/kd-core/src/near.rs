@@ -793,13 +793,11 @@ async fn serve_dial(node: &Arc<Node>, attached: Arc<Attached>, request: DialRequ
         Kind::Cast => policy.cast_send,
         Kind::ExtendedDisplay => policy.cast_send && policy.second_screen,
     };
+    let mut policy = node.cast_policy.subscribe();
     let stop = async {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        loop {
-            tokio::select! {
-                _ = desktop.retired.wait_for(|closed| *closed) => break CloseReason::HostShutdown,
-                _ = tick.tick() => if !allowed(&node.cast_policy()) { break CloseReason::EndedByPolicy; },
-            }
+        tokio::select! {
+            _ = desktop.retired.wait_for(|closed| *closed) => CloseReason::HostShutdown,
+            _ = policy.wait_for(|policy| !allowed(policy)) => CloseReason::EndedByPolicy,
         }
     };
     forward(

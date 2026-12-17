@@ -187,6 +187,7 @@ pub struct CongestionController {
     sample: CongestionSample,
     max_bitrate: u64,
     max_fps: u32,
+    second_screen_fps: Option<u32>,
     baseline: Option<Duration>,
     last_quic: Option<QuicPathStats>,
     decode_delay: Option<(Instant, u64)>,
@@ -215,6 +216,7 @@ impl Default for CongestionController {
             },
             max_bitrate: 4_000_000,
             max_fps: 30,
+            second_screen_fps: None,
             baseline: None,
             last_quic: None,
             decode_delay: None,
@@ -244,13 +246,32 @@ impl CongestionController {
     }
 
     fn copy_quality(&mut self, source: &Self) {
+        if let Some(refresh) = source.second_screen_fps {
+            self.second_screen_fps = Some(refresh);
+        }
         if let Some(limits) = source.requested_limits {
             self.set_quality(limits, source.automatic, source.game_mode);
+        } else if let Some(refresh) = source.second_screen_fps {
+            self.set_second_screen_refresh(refresh);
         }
     }
 
+    fn set_second_screen_refresh(&mut self, refresh: u32) {
+        self.second_screen_fps = Some(refresh);
+        let requested = self.requested_limits;
+        let limits = requested.unwrap_or((refresh, 8_000_000));
+        self.set_quality(
+            limits,
+            requested.is_none() || self.automatic,
+            self.game_mode,
+        );
+        self.requested_limits = requested;
+    }
+
     fn capture_fps(&self) -> u32 {
-        if self.game_mode {
+        if let Some(refresh) = self.second_screen_fps {
+            refresh
+        } else if self.game_mode {
             // Reopening DXGI would replace the device used by the encoder.
             if cfg!(windows) {
                 self.max_fps
@@ -274,15 +295,22 @@ impl CongestionController {
         request: &wire::QualityRequest,
         game_mode_negotiated: bool,
     ) -> Result<()> {
-        let limits = super::game_mode::validate_quality(request, game_mode_negotiated)?;
+        let limits = super::game_mode::validate_quality(
+            request,
+            game_mode_negotiated,
+            self.second_screen_fps.is_some(),
+        )?;
         self.set_quality(limits, request.automatic, request.game_mode);
         Ok(())
     }
 
     fn set_quality(&mut self, (fps, bitrate): (u32, u64), automatic: bool, game_mode: bool) {
+        self.requested_limits = Some((fps, bitrate));
+        let fps = self
+            .second_screen_fps
+            .map_or(fps, |refresh| fps.min(refresh));
         (self.max_fps, self.max_bitrate) = (fps, bitrate);
         (self.sample.fps, self.sample.bitrate_bps) = (fps, bitrate);
-        self.requested_limits = Some((fps, bitrate));
         self.game_mode = game_mode;
         self.automatic = automatic || game_mode;
         self.reset_streaks();
@@ -2209,6 +2237,9 @@ impl HostSession {
             .contains(&wire::Feature::CursorFollow)
             .then(CursorFeedback::default);
         let mut congestion = CongestionController::default();
+        if let Some(screen) = second_screen.as_deref() {
+            congestion.set_second_screen_refresh(screen.refresh_hz());
+        }
         let mut restored_video_after: Option<(u64, Instant)> = None;
         macro_rules! match_video {
             () => {
@@ -2536,6 +2567,9 @@ impl HostSession {
                     queued_input = None;
                     if let Some(screen) = second_screen.as_mut() {
                         screen.configure(configuration).await?;
+                        if congestion.second_screen_fps != Some(screen.refresh_hz()) {
+                            congestion.set_second_screen_refresh(screen.refresh_hz());
+                        }
                     }
                     if self.refresh_display_inventory().await? {
                         sender.send(message(Payload::DisplayList(self.display_list(&grants).await))).await?;
@@ -4011,6 +4045,28 @@ mod tests {
         );
         congestion.set_quality((17, 2_000_000), true, false);
         assert_eq!(congestion.capture_fps(), 60);
+        assert_eq!(congestion.sample().fps, 17);
+    }
+
+    #[test]
+    fn dedicated_capture_follows_the_applied_mode_and_caps_the_encoder() {
+        let request = wire::QualityRequest {
+            target_fps: 144,
+            game_mode: true,
+            ..Default::default()
+        };
+        let mut congestion = CongestionController::default();
+        assert!(congestion.quality(&request, true).is_err());
+        congestion.set_second_screen_refresh(120);
+        congestion.quality(&request, true).unwrap();
+        assert_eq!(congestion.capture_fps(), 120);
+        assert_eq!(congestion.sample().fps, 120);
+
+        congestion.set_second_screen_refresh(144);
+        assert_eq!(congestion.capture_fps(), 144);
+        assert_eq!(congestion.sample().fps, 144);
+        congestion.set_quality((17, 2_000_000), true, false);
+        assert_eq!(congestion.capture_fps(), 144);
         assert_eq!(congestion.sample().fps, 17);
     }
 

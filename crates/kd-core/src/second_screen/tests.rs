@@ -14,6 +14,7 @@ struct Desktop {
     current: Option<DisplayInfo>,
     creates: usize,
     changes: Vec<(Screen, Side)>,
+    capture_rates: Vec<u32>,
     releases: usize,
 }
 
@@ -100,6 +101,15 @@ impl Drop for FakeLease {
 
 #[async_trait::async_trait(?Send)]
 impl Lease for FakeLease {
+    fn refresh_hz(&self) -> u32 {
+        self.0
+            .0
+            .borrow()
+            .changes
+            .last()
+            .map_or(60, |(screen, _)| select_refresh_hz(screen.refresh_hz))
+    }
+
     async fn configure(
         &mut self,
         screen: Screen,
@@ -139,6 +149,11 @@ impl Capturer for FakeCapture {
         let mut capture = PatternCapturer::new(display.width, display.height)?;
         let native = capture.displays()?[0].id.clone();
         let frames = capture.start(&native, options)?;
+        self.desktop
+            .0
+            .borrow_mut()
+            .capture_rates
+            .push(options.target_fps);
         self.capture = Some(capture);
         Ok(frames)
     }
@@ -226,11 +241,12 @@ async fn host_initiated_code_cast_shares_only_the_leased_display_and_follows_rot
         device.set_cast_screen(Some(screen())).unwrap();
         let (code, _) = device.cast_invite().unwrap();
         let session = sender(&host, &desktop)
-            .start_second_screen(route(&device), Some(Side::Left), Some(&code), || {})
+            .start_second_screen(route(&device), Some(Side::Left), Some(&code), |_| {})
             .await
             .unwrap();
         let mut remote = casts.recv().await.unwrap().session;
         verify_view(&mut remote).await;
+        assert_eq!(desktop.0.borrow().capture_rates.first(), Some(&60));
         assert_eq!(desktop.0.borrow().changes, [(screen(), Side::Left)]);
         assert_eq!(
             desktop
@@ -263,6 +279,7 @@ async fn host_initiated_code_cast_shares_only_the_leased_display_and_follows_rot
         let rotated = Screen {
             pixel_width: 600,
             pixel_height: 800,
+            refresh_hz: 144.0,
             ..screen()
         };
         display.update_screen(rotated).unwrap();
@@ -272,17 +289,134 @@ async fn host_initiated_code_cast_shares_only_the_leased_display_and_follows_rot
             .await
             .unwrap();
         assert_eq!(
-            (state.pixel_width, state.pixel_height, state.scale),
-            (600, 800, 2.0)
+            (
+                state.pixel_width,
+                state.pixel_height,
+                state.scale,
+                state.refresh_hz
+            ),
+            (600, 800, 2.0, 144)
         );
         assert_eq!(desktop.0.borrow().creates, 1);
         assert_eq!(
             desktop.0.borrow().changes.last(),
             Some(&(rotated, Side::Top))
         );
+        loop {
+            let frame = remote.next_frame().await.expect("rotated display frame");
+            if (frame.pixels.width, frame.pixels.height) == (600, 800) {
+                break;
+            }
+        }
+        assert_eq!(desktop.0.borrow().capture_rates.last(), Some(&144));
         remote.close().await.unwrap();
         session.wait_ended().await;
         assert_eq!(desktop.0.borrow().releases, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn second_screen_policy_ends_both_roles_and_releases_the_lease() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let host = node(&root, "Host", true);
+        let display = node(&root, "Display", false);
+        let desktop = Fake::new();
+        let _host = host
+            .host_with_second_screen(
+                HostConfig {
+                    approval: Approval::Auto,
+                    resources: Some(desktop.resources()),
+                    ..Default::default()
+                },
+                HostOptions {
+                    backend: Some(Rc::new(desktop.clone())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let address = host.local_addr().unwrap().to_string();
+        for local in [&display, &host] {
+            let mut remote = display
+                .connect_second_screen(&address, ConnectConfig::default(), false, screen(), None)
+                .await
+                .unwrap();
+            let viewer = remote.second_screen().unwrap();
+            let virtual_display = host.second_screen_sessions().borrow()[0].clone();
+            verify_view(&mut remote).await;
+            local
+                .cast_policy
+                .send_modify(|policy| policy.second_screen = false);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(viewer.wait_ended(), virtual_display.wait_ended());
+            })
+            .await
+            .expect("both roles should close immediately after revocation");
+            assert_eq!(viewer.end_reason().as_deref(), Some("ended_by_policy"));
+            assert_eq!(
+                virtual_display.end_reason().as_deref(),
+                Some("ended_by_policy")
+            );
+            assert!(desktop.0.borrow().current.is_none());
+            local
+                .cast_policy
+                .send_modify(|policy| policy.second_screen = true);
+        }
+        assert_eq!(desktop.0.borrow().releases, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn second_screen_cast_approval_reports_the_receivers_sas() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let host = node(&root, "Host", true);
+        let device = node(&root, "Display", false);
+        let desktop = Fake::new();
+        let mut listener = device
+            .host(HostConfig {
+                pattern: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut casts = device.cast_incoming();
+        device.set_cast_screen(Some(screen())).unwrap();
+        let (approval, sas) = tokio::sync::oneshot::channel();
+        let approval = std::cell::Cell::new(Some(approval));
+        let sender = sender(&host, &desktop);
+        let (started, ()) = tokio::join!(
+            sender.start_second_screen(route(&device), None, None, |sas| {
+                approval.take().unwrap().send(sas.to_owned()).unwrap();
+            }),
+            async {
+                loop {
+                    if let crate::HostEvent::ConnectionRequest(request) =
+                        listener.next_event().await.unwrap()
+                    {
+                        assert!(
+                            request
+                                .cast
+                                .as_ref()
+                                .unwrap()
+                                .request
+                                .second_screen
+                                .is_some()
+                        );
+                        assert_eq!(sas.await.unwrap(), request.peer.sas);
+                        assert!(listener.approve(request.request_id, true));
+                        break;
+                    }
+                }
+            },
+        );
+        let session = started.unwrap();
+        let mut viewer = casts.recv().await.unwrap().session;
+        verify_view(&mut viewer).await;
+        session.stop().await;
     })
     .await;
 }
@@ -611,6 +745,7 @@ async fn disconnected_transport_keeps_the_same_lease_until_the_recovery_deadline
             screen: screen(),
             side: Side::Right,
             security: None,
+            requires_cast_send: false,
         }
         .start(&node)
         .await
@@ -765,7 +900,7 @@ async fn registered_service_hands_extended_display_to_the_console_and_releases_t
                 cast::Route::Server("registered-display".into()),
                 Some(Side::Left),
                 Some(&code),
-                || {},
+                |_| {},
             ).await.unwrap()
         };
         let session = start().await;

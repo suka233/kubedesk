@@ -41,6 +41,8 @@ class NativeCast implements CastApi {
   bool _projectionOwned = false;
   Future<void>? _projectionRequest;
   bool _disposed = false;
+  bool _sendAllowed = true;
+  String? _policyStoppedBroadcast;
 
   @override
   CastReceiverState get currentReceiverState => _current;
@@ -49,9 +51,10 @@ class NativeCast implements CastApi {
   @override
   Stream<CastOffer> get offers => _offers.stream;
   @override
-  Stream<List<CastSending>> get sending => castSnapshots(_sending, _sendUpdates.stream);
+  Stream<List<CastSending>> get sending => castSnapshots(() => currentSending, _sendUpdates.stream);
 
-  List<CastSending> _sending() => List.unmodifiable(_active.values);
+  @override
+  List<CastSending> get currentSending => List.unmodifiable(_active.values);
 
   Future<dynamic> _call(String action, [Map<String, Object?> args = const {}]) async => jsonDecode(
     await nativeCall(
@@ -65,6 +68,10 @@ class NativeCast implements CastApi {
   );
 
   void updateReceiver(Map<String, dynamic> data) {
+    if (data['send_allowed'] case final bool allowed when allowed != _sendAllowed) {
+      _sendAllowed = allowed;
+      if (Platform.isIOS && !allowed) unawaited(_stopDisallowedBroadcast());
+    }
     final receiving = data['receiving'] == true;
     _current = CastReceiverState(
       receiving: receiving,
@@ -79,16 +86,21 @@ class NativeCast implements CastApi {
   @override
   Future<void> setReceiving(bool on) async {
     final view = on ? secondScreenMetrics() : null;
-    updateReceiver(await _call('receive', {
-      'enabled': on,
-      'screen': view == null ? null : {
-        'pixel_width': view.pixelWidth,
-        'pixel_height': view.pixelHeight,
-        'scale': view.scale,
-        'refresh_hz': view.refreshHz,
-        'touch': view.touch,
-      },
-    }) as Map<String, dynamic>);
+    updateReceiver(
+      await _call('receive', {
+            'enabled': on,
+            'screen': view == null
+                ? null
+                : {
+                    'pixel_width': view.pixelWidth,
+                    'pixel_height': view.pixelHeight,
+                    'scale': view.scale,
+                    'refresh_hz': view.refreshHz,
+                    'touch': view.touch,
+                  },
+          })
+          as Map<String, dynamic>,
+    );
   }
 
   @override
@@ -248,9 +260,10 @@ class NativeCast implements CastApi {
 
     final cast = CastSendingController(id, target, options.source, stop);
     _active[id] = cast;
-    _sendUpdates.add(_sending());
+    _sendUpdates.add(currentSending);
     final result = () async {
       try {
+        if (!_sendAllowed) throw const KdError(KdErrorCode.castPolicyDenied);
         if (Platform.isAndroid) {
           await (_projectionRequest ??= _enableProjection()).whenComplete(
             () => _projectionRequest = null,
@@ -270,6 +283,9 @@ class NativeCast implements CastApi {
                 as Map<String, dynamic>;
         if (ios) {
           if (cancelled) throw const KdError(KdErrorCode.castRejected);
+          if (!_sendAllowed || !_active.containsKey(id)) {
+            throw const KdError(KdErrorCode.castPolicyDenied);
+          }
           final record = await _broadcastCall('prepare', {
             'id': id,
             'configuration': data['broadcast'] as String,
@@ -284,13 +300,24 @@ class NativeCast implements CastApi {
             await _stopBroadcast(id);
             throw const KdError(KdErrorCode.castRejected);
           }
+          if (!_sendAllowed || !_active.containsKey(id)) {
+            await _stopDisallowedBroadcast(id);
+            throw const KdError(KdErrorCode.castPolicyDenied);
+          }
           _broadcastStatus(record);
         } else {
           cast.receiverScreen = _screen(data['screen'] as Map<String, dynamic>);
         }
         return cast;
       } on Object catch (error) {
-        _finish(id, error is KdError ? error.code : KdErrorCode.castUnreachable);
+        _finish(
+          id,
+          cancelled
+              ? 'local'
+              : error is KdError
+              ? error.code
+              : KdErrorCode.castUnreachable,
+        );
         rethrow;
       }
     }();
@@ -331,6 +358,18 @@ class NativeCast implements CastApi {
     }
   }
 
+  Future<void> _stopDisallowedBroadcast([String? id]) async {
+    if (id == null && _active.isEmpty) await _restoreBroadcast();
+    id ??= _active.keys.firstOrNull;
+    if (id == null || _policyStoppedBroadcast == id) return;
+    _policyStoppedBroadcast = id;
+    try {
+      await _stopBroadcast(id);
+    } on KdError {
+      if (_policyStoppedBroadcast == id) _policyStoppedBroadcast = null;
+    }
+  }
+
   Future<void> _restoreBroadcast() async {
     try {
       final record = await _broadcastCall('status');
@@ -346,7 +385,7 @@ class NativeCast implements CastApi {
         () => _stopBroadcast(id),
       );
       _broadcastStatus(record);
-      _sendUpdates.add(_sending());
+      _sendUpdates.add(currentSending);
     } on KdError {
       // The user can still receive a cast when the broadcast extension is unavailable.
     }
@@ -363,6 +402,11 @@ class NativeCast implements CastApi {
     final snapshot = record['snapshot'] as Map<String, dynamic>;
     final screen = snapshot['screen'] as Map<String, dynamic>?;
     if (screen != null) cast.receiverScreen = _screen(screen);
+    if (snapshot['phase'] == CastSendingPhase.waitingApproval.name) {
+      // The shared extension status carries the approval SAS in its existing string field.
+      cast.update(CastSendingPhase.waitingApproval, sas: snapshot['reason'] as String?);
+      return;
+    }
     sendingEvent(id, snapshot);
   }
 
@@ -381,15 +425,19 @@ class NativeCast implements CastApi {
     if (phase == CastSendingPhase.ended) {
       _finish(id, data['reason'] as String?);
     } else {
-      _active[id]?.update(phase);
+      _active[id]?.update(phase, sas: data['sas'] as String?);
     }
   }
 
   void _finish(String id, String? reason) {
     _broadcastTimestamps.remove(id);
+    if (_policyStoppedBroadcast == id) {
+      _policyStoppedBroadcast = null;
+      reason = KdErrorCode.castPolicyDenied;
+    }
     final cast = _active.remove(id);
     cast?.update(CastSendingPhase.ended, reason: reason);
-    if (cast != null && !_disposed) _sendUpdates.add(_sending());
+    if (cast != null && !_disposed) _sendUpdates.add(currentSending);
     if (_active.isEmpty && _projectionOwned) {
       _projectionOwned = false;
       if (!_hostSharing()) unawaited(KdTexture.stopProjection().catchError((Object _) {}));

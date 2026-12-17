@@ -940,11 +940,7 @@ impl Node {
             .expect("authenticated")
             .peer_platform;
         let ready = candidate.session.ready().ok_or(Error::Closed)?;
-        let second_screen = ready.second_screen.is_some()
-            || ready
-                .cast
-                .as_ref()
-                .is_some_and(|cast| cast.request.second_screen.is_some());
+        let second_screen = ready.is_second_screen();
         let channel = candidate.session.second_screen_channel();
         let companion = channel
             .clone()
@@ -1129,12 +1125,6 @@ impl Node {
                 session.recovery.clone(),
                 physical_display,
             ));
-            if session.game_mode().supported {
-                let game = session.game_mode_control();
-                tokio::task::spawn_local(async move {
-                    let _ = game.set(true, 60).await;
-                });
-            }
         }
         if let Some(companion) = &session.companion {
             self.register_second_screen_companion(&session.session_id, companion.clone());
@@ -1227,11 +1217,15 @@ impl RemoteSession {
     }
 
     async fn wait_for_switch_frame(&self) -> Result<()> {
-        self.frames
-            .wait_for_frame()
+        self.wait_for_first_frame()
             .await
             .then_some(())
             .ok_or(Error::Closed)
+    }
+
+    /// Waits for a decoded frame without consuming it. Returns false if the stream closes first.
+    pub async fn wait_for_first_frame(&self) -> bool {
+        self.frames.wait_for_frame().await
     }
     /// Operating system reported in the peer's authenticated Hello.
     pub fn peer_platform(&self) -> wire::Platform {
@@ -1795,6 +1789,7 @@ impl RemoteSession {
             SessionEnd::Closed(CloseReason::IdleTimeout) => Some("idle_timeout"),
             SessionEnd::Closed(CloseReason::PermissionDenied) => Some("permission_denied"),
             SessionEnd::Closed(CloseReason::WindowsSessionEnded) => Some("windows_session_ended"),
+            SessionEnd::Closed(CloseReason::CastReplaced) => Some("replaced"),
             SessionEnd::Closed(_) => Some("remote"),
             SessionEnd::Disconnected(_) => Some("network"),
         }

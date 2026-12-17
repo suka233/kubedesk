@@ -66,7 +66,7 @@ class MockSecondScreen extends SecondScreenApi {
     target.id,
     target.name,
     side ?? _preferences[target.id] ?? SecondScreenSide.right,
-    !target.trusted,
+    !target.trusted && code == null,
   );
 
   @override
@@ -102,7 +102,8 @@ class MockSecondScreen extends SecondScreenApi {
     bool approval, {
     ConnectRequest? request,
   }) {
-    final id = 'mock-second-screen-${++_sequence}';
+    final sequence = ++_sequence;
+    final id = 'mock-second-screen-$sequence';
     late final SecondScreenState state;
 
     Future<void> stop() async {
@@ -133,7 +134,12 @@ class MockSecondScreen extends SecondScreenApi {
           state
             ..width = screen.pixelWidth
             ..height = screen.pixelHeight
-            ..scale = screen.scale;
+            ..scale = screen.scale
+            ..refreshHz = screen.refreshHz >= 144
+                ? 144
+                : screen.refreshHz >= 120
+                ? 120
+                : 60;
           _publish();
         }
       },
@@ -156,7 +162,10 @@ class MockSecondScreen extends SecondScreenApi {
         await mockWait(options.stepDelay);
         if (!_active.containsKey(id)) throw const KdError(KdErrorCode.cancelled);
         if (approval) {
+          final sas = '${100000 + sequence % 900000}';
+          state.approvalSas = sas;
           request?.onStage?.call(SessionStateKind.waitingApproval);
+          request?.onSas?.call(sas);
           state.transition(SecondScreenPhase.waitingApproval);
           _publish();
           await mockWait(options.stepDelay);
@@ -180,6 +189,7 @@ class MockSecondScreen extends SecondScreenApi {
           ..width = 1920
           ..height = 1080
           ..scale = 2
+          ..refreshHz = 60
           ..transition(SecondScreenPhase.live);
         _preferences[peer] = side;
         request?.onStage?.call(SessionStateKind.connected);

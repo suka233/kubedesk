@@ -20,6 +20,7 @@ void main() {
     expect(incoming.session.sessionId, incoming.sessionId);
     expect(incoming.controlAllowed, isFalse);
     expect(cast.currentReceiverState.code, isNot(initialCode));
+    expect(await incoming.firstFrame, isTrue);
     await incoming.stop();
     expect(cast.currentReceiverState.current, isNull);
   });
@@ -34,17 +35,33 @@ void main() {
     final options = CastOptions(source: (await cast.sources()).first);
     final active = cast.sending.firstWhere((items) => items.isNotEmpty);
     final attempt = cast.startCast(target, options);
+    final current = cast.currentSending.single;
     final observed = (await active).single;
+    expect(observed, same(current));
     expect(observed.currentState.phase, CastSendingPhase.connecting);
     final waiting = observed.state.firstWhere(
       (state) => state.phase == CastSendingPhase.waitingApproval,
     );
-    await waiting;
+    final sas = (await waiting).sas;
+    expect(sas, matches(RegExp(r'^\d{6}$')));
     expect(await attempt.result, same(observed));
     expect(observed.currentState.phase, CastSendingPhase.live);
+    expect(observed.currentState.sas, isNull);
     expect(observed.receiverScreen?.refreshHz, 60);
     await observed.stop();
     expect(observed.currentState.phase, CastSendingPhase.ended);
+    expect(observed.currentState.endReason, CastEndReason.localStop);
+    expect(cast.currentSending, isEmpty);
+
+    final retry = cast.startCast(target, options);
+    final approval = await cast.currentSending.single.state.firstWhere(
+      (state) => state.phase == CastSendingPhase.waitingApproval,
+    );
+    expect(approval.sas, isNot(sas));
+    final next = await retry.result;
+    client.mockCast.simulateSendingEnded(next.id, reason: 'replaced');
+    expect(next.currentState.endReason, CastEndReason.replaced);
+    expect(await cast.sending.first, isEmpty);
   });
 
   test('iOS prepares both destinations and waits for the system broadcast', () async {
@@ -72,7 +89,7 @@ void main() {
     expect(scanned.currentState.phase, CastSendingPhase.waitingBroadcast);
     final live = scanned.state.firstWhere((state) => state.phase == CastSendingPhase.live);
     client.mockCast.simulateBroadcastStart(scanned.id);
-    await live;
+    expect((await live).sas, isNull);
     expect(scanned.receiverScreen, isNotNull);
   });
 
@@ -81,32 +98,49 @@ void main() {
     addTearDown(client.dispose);
     final cast = client.cast;
     final options = CastOptions(source: (await cast.sources()).first);
+    const codes = {
+      KdErrorCode.castCodeWrong: CastEndReason.codeWrong,
+      KdErrorCode.castCodeExpired: CastEndReason.codeExpired,
+      KdErrorCode.castRejected: CastEndReason.rejected,
+      KdErrorCode.castBusy: CastEndReason.busy,
+      KdErrorCode.castUnsupported: CastEndReason.unsupported,
+      KdErrorCode.castPolicyDenied: CastEndReason.policyDenied,
+      KdErrorCode.castUnreachable: CastEndReason.unreachable,
+      KdErrorCode.nearAppClosed: CastEndReason.appClosed,
+    };
     await Future.wait([
-      for (final code in [
-        KdErrorCode.castCodeWrong,
-        KdErrorCode.castCodeExpired,
-        KdErrorCode.castRejected,
-        KdErrorCode.castBusy,
-        KdErrorCode.castUnsupported,
-        KdErrorCode.castPolicyDenied,
-        KdErrorCode.castUnreachable,
-      ])
-        expectLater(
-          cast
-              .startCast(
-                CastTarget(
-                  id: code,
-                  name: code,
-                  platform: 'macos',
-                  reach: CastReach.server,
-                  acceptsCasts: false,
-                  trusted: true,
-                ),
-                options,
-              )
-              .result,
-          throwsA(isA<KdError>().having((error) => error.code, 'code', code)),
-        ),
+      for (final code in codes.keys)
+        () async {
+          final attempt = cast.startCast(
+            CastTarget(
+              id: code,
+              name: code,
+              platform: 'macos',
+              reach: CastReach.server,
+              acceptsCasts: false,
+              trusted: true,
+            ),
+            options,
+          );
+          final sending = cast.currentSending.last;
+          await expectLater(
+            attempt.result,
+            throwsA(isA<KdError>().having((error) => error.code, 'code', code)),
+          );
+          expect(sending.currentState.reason, code);
+          expect(sending.currentState.endReason, codes[code]);
+        }(),
     ]);
+  });
+
+  test('a peer stop and a lost connection are distinct', () {
+    expect(
+      const CastSendingState(CastSendingPhase.ended, reason: 'normal').endReason,
+      CastEndReason.remoteStop,
+    );
+    expect(
+      const CastSendingState(CastSendingPhase.ended, reason: 'network').endReason,
+      CastEndReason.network,
+    );
   });
 }

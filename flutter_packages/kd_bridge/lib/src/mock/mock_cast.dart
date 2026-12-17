@@ -101,8 +101,9 @@ class MockCast implements CastApi {
   Future<List<CastSource>> sources() async =>
       options.platform == DevicePlatform.ios ? [sourceList.first] : sourceList;
   @override
-  Stream<List<CastSending>> get sending =>
-      castSnapshots(() => List.unmodifiable(_active.values), _sending.stream);
+  Stream<List<CastSending>> get sending => castSnapshots(() => currentSending, _sending.stream);
+  @override
+  List<CastSending> get currentSending => List.unmodifiable(_active.values);
 
   void _publish({bool? receiving, bool? trusted, IncomingCast? incoming}) {
     final on = receiving ?? _current.receiving;
@@ -143,6 +144,7 @@ class MockCast implements CastApi {
   /// Shows a cast offer in both the general approval and cast-specific streams.
   CastOffer simulateOffer({bool allowControl = false, bool withAudio = true}) {
     if (!_current.receiving) throw const KdError(KdErrorCode.castBusy);
+    final sas = _approvalSas(++_sequence);
     late final CastApproval offer;
     offer = CastApproval(
       fromId: 'mock-sender',
@@ -152,7 +154,7 @@ class MockCast implements CastApi {
       allowControl: allowControl,
       replacesCurrent: _current.current != null,
       fingerprint: 'ABCD-EFGH',
-      sas: '582196',
+      sas: sas,
       firstContact: true,
       expiresAt: DateTime.now().add(const Duration(seconds: 30)),
       decide: (accepted) async {
@@ -199,7 +201,8 @@ class MockCast implements CastApi {
       final error = _active.isEmpty ? KdErrorCode.castUnsupported : KdErrorCode.castBusy;
       return ClientAttempt(Future.error(KdError(error)), () async {});
     }
-    final id = 'mock-cast-${++_sequence}';
+    final sequence = ++_sequence;
+    final id = 'mock-cast-$sequence';
     final terminal = Completer<void>();
     void end(String reason) {
       final cast = _active.remove(id);
@@ -207,12 +210,12 @@ class MockCast implements CastApi {
       _broadcastStarts.remove(id);
       cast.update(CastSendingPhase.ended, reason: reason);
       terminal.complete();
-      _sending.add(List.unmodifiable(_active.values));
+      _sending.add(currentSending);
     }
 
     final cast = CastSendingController(id, target, options.source, () async => end('local'));
     _active[id] = cast;
-    _sending.add(List.unmodifiable(_active.values));
+    _sending.add(currentSending);
     Future<void> step(Duration time) async {
       await Future.any([Future<void>.delayed(time), terminal.future]);
       if (terminal.isCompleted) throw const KdError(KdErrorCode.castRejected);
@@ -229,12 +232,13 @@ class MockCast implements CastApi {
           KdErrorCode.castBusy => KdErrorCode.castBusy,
           KdErrorCode.castUnsupported => KdErrorCode.castUnsupported,
           KdErrorCode.castPolicyDenied => KdErrorCode.castPolicyDenied,
+          KdErrorCode.nearAppClosed => KdErrorCode.nearAppClosed,
           KdErrorCode.castUnreachable || 'office' => KdErrorCode.castUnreachable,
           _ when code != null && code != '123456' => KdErrorCode.castCodeWrong,
           _ => null,
         };
         if (!target.trusted && code == null) {
-          cast.update(CastSendingPhase.waitingApproval);
+          cast.update(CastSendingPhase.waitingApproval, sas: _approvalSas(sequence));
           await step(const Duration(milliseconds: 450));
         }
         if (error != null) throw KdError(error);
@@ -266,6 +270,17 @@ class MockCast implements CastApi {
 
   /// Simulates confirmation in the iOS system broadcast picker.
   void simulateBroadcastStart(String id) => _broadcastStarts.remove(id)?.call();
+
+  /// Simulates a live cast being closed by its viewer or losing its connection.
+  void simulateSendingEnded(String id, {String reason = 'normal'}) {
+    final cast = _active[id];
+    if (cast == null || cast.currentState.phase != CastSendingPhase.live) return;
+    _active.remove(id);
+    cast.update(CastSendingPhase.ended, reason: reason);
+    _sending.add(currentSending);
+  }
+
+  String _approvalSas(int number) => '${100000 + number % 900000}';
 
   @override
   ClientAttempt<CastSending> startCastFromQr(String payload, CastOptions options) {

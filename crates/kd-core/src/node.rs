@@ -94,7 +94,7 @@ pub struct Node {
     pub(crate) cast: crate::cast::Receiver,
     pub(crate) second_screen: crate::second_screen::Registry,
     pub(crate) near: crate::near::State,
-    pub(crate) cast_policy: Mutex<crate::policy::EffectivePolicy>,
+    pub(crate) cast_policy: watch::Sender<crate::policy::EffectivePolicy>,
     #[cfg(feature = "assist")]
     pub(crate) lan: Mutex<crate::host::LanAdvertisement>,
     #[cfg(feature = "assist")]
@@ -233,7 +233,7 @@ impl Node {
                 cast: crate::cast::Receiver::default(),
                 second_screen: Default::default(),
                 near: Default::default(),
-                cast_policy: Mutex::new(crate::policy::EffectivePolicy::local(
+                cast_policy: watch::Sender::new(crate::policy::EffectivePolicy::local(
                     &crate::HostPolicy::default(),
                 )),
                 #[cfg(feature = "assist")]

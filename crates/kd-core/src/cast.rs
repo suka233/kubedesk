@@ -240,13 +240,25 @@ impl Receiver {
 
 struct CastSlot {
     id: String,
-    stop: watch::Sender<bool>,
+    stop: watch::Sender<Option<CloseReason>>,
     finished: watch::Receiver<()>,
+}
+
+impl CastSlot {
+    fn stop(&self, reason: CloseReason) {
+        self.stop.send_if_modified(|current| {
+            if current.is_some() {
+                return false;
+            }
+            *current = Some(reason);
+            true
+        });
+    }
 }
 
 pub(crate) struct CastReservation {
     pub(crate) screen: Screen,
-    pub(crate) stopped: watch::Receiver<bool>,
+    pub(crate) stopped: watch::Receiver<Option<CloseReason>>,
     pub(crate) predecessor: Option<watch::Receiver<()>>,
     _finished: watch::Sender<()>,
 }
@@ -259,6 +271,13 @@ pub struct Incoming {
     pub screen: Screen,
     /// Session that owns playback and input.
     pub session: RemoteSession,
+}
+
+impl Incoming {
+    /// Waits for the first decoded frame without consuming it, or returns false on closure.
+    pub async fn wait_for_first_frame(&self) -> bool {
+        self.session.wait_for_first_frame().await
+    }
 }
 
 /// Cast details attached to an ordinary local approval request.
@@ -348,7 +367,7 @@ impl Node {
             if state.screen.is_none()
                 && let Some(active) = &state.active
             {
-                active.stop.send_replace(true);
+                active.stop(CloseReason::Normal);
             }
         }
         self.cast.codes.notify();
@@ -362,6 +381,11 @@ impl Node {
     /// Whether the casting receiver is accepting offers.
     pub fn cast_receiving(&self) -> bool {
         self.cast.receiving()
+    }
+
+    /// Whether the effective policy permits initiating casts.
+    pub fn cast_sending_allowed(&self) -> bool {
+        self.cast_policy.borrow().cast_send
     }
 
     /// Current geometry of the interactive cast receiver.
@@ -474,15 +498,12 @@ impl Node {
             .as_ref()
             .filter(|active| active.id == id)
         {
-            active.stop.send_replace(true);
+            active.stop(CloseReason::Normal);
         }
     }
 
     pub(crate) fn cast_policy(&self) -> crate::policy::EffectivePolicy {
-        self.cast_policy
-            .lock()
-            .expect("cast policy poisoned")
-            .clone()
+        self.cast_policy.borrow().clone()
     }
 
     pub(crate) fn cast_epoch(&self) -> u64 {
@@ -575,7 +596,7 @@ impl Node {
         {
             return Err(Cast(Status::Busy));
         }
-        let (stop, stopped) = watch::channel(false);
+        let (stop, stopped) = watch::channel(None);
         let (finished, closed) = watch::channel(());
         let predecessor = state
             .active
@@ -585,7 +606,7 @@ impl Node {
                 finished: closed,
             })
             .map(|previous| {
-                previous.stop.send_replace(true);
+                previous.stop(CloseReason::CastReplaced);
                 previous.finished
             });
         Ok(CastReservation {
@@ -604,21 +625,22 @@ impl Node {
         }
     }
 
-    pub(crate) fn deliver_cast(&self, incoming: Incoming) -> Result<()> {
+    /// Returns an undelivered session so its owner can still close it cleanly.
+    pub(crate) fn deliver_cast(&self, incoming: Incoming) -> Option<Incoming> {
         let state = self.cast.state.lock().expect("cast receiver poisoned");
         if state.active.as_ref().is_none_or(|active| {
-            active.id != incoming.session.session_id() || *active.stop.borrow()
+            active.id != incoming.session.session_id() || active.stop.borrow().is_some()
         }) {
-            return Err(Error::Closed);
+            return Some(incoming);
         }
-        state
-            .delivery
-            .as_ref()
-            .ok_or(Error::Closed)?
-            .send(incoming)
-            .map_err(|_| Error::Closed)?;
+        let Some(delivery) = &state.delivery else {
+            return Some(incoming);
+        };
+        if let Err(error) = delivery.send(incoming) {
+            return Some(error.0);
+        }
         self.cast.codes.notify();
-        Ok(())
+        None
     }
 }
 
@@ -666,13 +688,13 @@ impl Sender {
         self
     }
 
-    /// Extends this local desktop onto the authenticated cast receiver.
+    /// Extends this desktop and reports the handshake SAS when the receiver requests approval.
     pub async fn start_second_screen(
         &self,
         route: Route,
         side: Option<crate::second_screen::Side>,
         code: Option<&str>,
-        waiting: impl Fn(),
+        waiting: impl Fn(&str),
     ) -> Result<crate::second_screen::Session> {
         self.start_second_screen_cast(route, side, code, Vec::new(), waiting)
             .await
@@ -684,7 +706,7 @@ impl Sender {
         side: Option<crate::second_screen::Side>,
         code: Option<&str>,
         parent_token: Vec<u8>,
-        waiting: impl Fn(),
+        waiting: impl Fn(&str),
     ) -> Result<crate::second_screen::Session> {
         use crate::second_screen::{self as screen, Status as ScreenStatus};
         if !self.node.cast_policy().second_screen {
@@ -743,10 +765,14 @@ impl Sender {
         };
         let (mut candidate, server_id, scope) =
             Box::pin(self.near_candidate(route, !companion, true)).await?;
-        let ready = candidate
-            .session
-            .authenticate_cast_sender(hello, request, code, waiting)
-            .await?;
+        let mut policy = self.node.cast_policy.subscribe();
+        let ready = tokio::select! {
+            biased;
+            _ = policy.wait_for(|policy| !policy.second_screen || !companion && !policy.cast_send) => {
+                return Err(screen::failure(ScreenStatus::PolicyDenied));
+            }
+            result = Box::pin(candidate.session.authenticate_cast_sender(hello, request, code, waiting)) => result?,
+        };
         let meta = ready.cast.ok_or(Error::Closed)?;
         let peer = PeerInfo::from(candidate.session.info());
         self.node
@@ -767,6 +793,7 @@ impl Sender {
             side: side.unwrap_or_else(|| self.node.second_screen_preference(&peer.fingerprint).0),
             server_id: Arc::new(Mutex::new((!server_id.is_empty()).then_some(server_id))),
             security: None,
+            requires_cast_send: !companion,
         }
         .start(&self.node)
         .await
@@ -794,14 +821,14 @@ impl Sender {
         Ok(sources)
     }
 
-    /// Starts one authorized cast, sharing capture and encoding with matching live casts.
+    /// Starts one cast with shared capture, reporting its SAS if the receiver requests approval.
     pub async fn start(
         &self,
         route: Route,
         options: Options,
         code: Option<&str>,
         generation: Vec<u8>,
-        waiting: impl Fn(),
+        waiting: impl Fn(&str),
     ) -> Result<Outgoing> {
         check_native_sender(&self.node)?;
         if code.is_some_and(|code| !valid_code(code)) {
@@ -861,7 +888,7 @@ impl Sender {
             display_id: window.is_none().then(|| display.id.clone()),
             with_code: code.is_some(),
             code_generation: generation,
-            second_screen: None,
+            ..Default::default()
         };
         let connected = self.connect(route, hello, request, code, waiting).await?;
         let codec = connected.codec;
@@ -885,9 +912,22 @@ impl Sender {
                 .video
                 .start(full_capture, display.id, window, encoders, codec)
         };
-        let outgoing =
-            connected.serve(resources, video.clone(), self.collaboration.clone(), lease)?;
-        video.wait_ready().await?;
+        let outgoing = connected.serve(
+            resources,
+            video.clone(),
+            self.collaboration.clone(),
+            lease,
+            self.node.cast_policy.subscribe(),
+        )?;
+        tokio::select! {
+            biased;
+            reason = outgoing.wait_closed() => return Err(failure(match reason.as_str() {
+                "replaced" => Status::Replaced,
+                "ended_by_policy" => Status::PolicyDenied,
+                _ => Status::Unreachable,
+            })),
+            ready = video.wait_ready() => ready?,
+        }
         Ok(outgoing)
     }
 
@@ -897,14 +937,16 @@ impl Sender {
         hello: wire::Hello,
         request: CastRequest,
         code: Option<&str>,
-        waiting: impl Fn(),
+        waiting: impl Fn(&str),
     ) -> Result<ConnectedCast> {
         let (mut candidate, server_id, scope) =
             Box::pin(self.near_candidate(route, true, false)).await?;
-        let ready = candidate
-            .session
-            .authenticate_cast_sender(hello, request, code, waiting)
-            .await?;
+        let mut policy = self.node.cast_policy.subscribe();
+        let ready = tokio::select! {
+            biased;
+            _ = policy.wait_for(|policy| !policy.cast_send) => return Err(failure(Status::PolicyDenied)),
+            result = Box::pin(candidate.session.authenticate_cast_sender(hello, request, code, waiting)) => result?,
+        };
         let codec = ready
             .negotiated
             .codec
@@ -1079,6 +1121,7 @@ impl ConnectedCast {
         video: CastVideo,
         collaboration: CollaborationHost,
         lease: Option<crate::SessionLease>,
+        mut policy: watch::Receiver<crate::policy::EffectivePolicy>,
     ) -> Result<Outgoing> {
         let Self {
             candidate,
@@ -1095,14 +1138,43 @@ impl ConnectedCast {
             .with_collaboration(collaboration, id.clone());
         let (host, _) = host.with_features(FeatureOptions::default());
         let (ended, outcome) = watch::channel(None);
+        let close = control.clone();
         let task = tokio::task::spawn_local(async move {
             let _lease = lease;
-            let _paths = paths;
-            let result = host.run().await;
-            ended.send_replace(Some(match result {
-                Ok(end) => end.code().into(),
-                Err(error) => error.to_string(),
-            }));
+            let mut running = Box::pin(host.run());
+            let (result, policy_revoked) = tokio::select! {
+                biased;
+                result = &mut running => (result, false),
+                _ = policy.wait_for(|policy| !policy.cast_send) => {
+                    let _ = close.close(CloseReason::EndedByPolicy).await;
+                    (running.await, true)
+                }
+            };
+            let reason =
+                if policy_revoked || paths.as_ref().is_some_and(|paths| paths.ended_by_policy()) {
+                    "ended_by_policy"
+                } else {
+                    match result {
+                        Ok(end) => end.code(),
+                        Err(
+                            kd_session::Error::Closed
+                            | kd_session::Error::Disconnected
+                            | kd_session::Error::EmptyChannel
+                            | kd_session::Error::Transport(_)
+                            | kd_session::Error::Io(_),
+                        ) => "network",
+                        Err(
+                            kd_session::Error::Protocol(_)
+                            | kd_session::Error::Frame(_)
+                            | kd_session::Error::Crypto(_),
+                        ) => "protocol_error",
+                        Err(error) => {
+                            tracing::debug!(%error, "cast sender stopped");
+                            "internal_error"
+                        }
+                    }
+                };
+            ended.send_replace(Some(reason));
         });
         Ok(Outgoing {
             id,
@@ -1136,7 +1208,7 @@ pub struct Outgoing {
     /// Selected connection route.
     pub path: SessionPath,
     control: kd_session::runtime::HostHandle,
-    outcome: watch::Receiver<Option<String>>,
+    outcome: watch::Receiver<Option<&'static str>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -1153,8 +1225,9 @@ impl Outgoing {
         let result = end.wait_for(Option::is_some).await;
         result
             .ok()
-            .and_then(|reason| reason.clone())
-            .unwrap_or_else(|| "closed".into())
+            .and_then(|reason| *reason)
+            .unwrap_or("network")
+            .into()
     }
 }
 
@@ -1172,7 +1245,7 @@ fn check_native_sender(node: &Node) -> Result<()> {
 }
 
 fn check_sender_policy(node: &Node) -> Result<()> {
-    if !node.cast_policy().cast_send {
+    if !node.cast_sending_allowed() {
         return Err(failure(Status::PolicyDenied));
     }
     Ok(())

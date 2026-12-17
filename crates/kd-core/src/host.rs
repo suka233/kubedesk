@@ -1219,7 +1219,7 @@ impl Node {
         }
         let active = ActiveSessions::default();
         let approvals = Arc::new(Mutex::new(HashMap::new()));
-        *self.cast_policy.lock().expect("cast policy poisoned") = initial_policy.clone();
+        self.cast_policy.send_replace(initial_policy.clone());
         let effective = watch::channel(initial_policy).0;
         let features = Arc::new(Mutex::new(HashMap::new()));
         let limits = config.policy.permissions.clone();
@@ -2252,9 +2252,13 @@ pub(crate) async fn retry_registration<T>(
 }
 
 fn apply_policy(node: &Node, delegate: &Callbacks, effective: crate::policy::EffectivePolicy) {
-    *node.cast_policy.lock().expect("cast policy poisoned") = effective.clone();
     if *delegate.effective.borrow() == effective {
         return;
+    }
+    let sending_changed = node.cast_policy.borrow().cast_send != effective.cast_send;
+    node.cast_policy.send_replace(effective.clone());
+    if sending_changed {
+        node.cast.codes.notify();
     }
     {
         let mut policy = node.policy.lock().expect("auth policy poisoned");
@@ -2575,10 +2579,11 @@ impl kd_session::runtime::CastReceiver for IncomingCastDelegate<'_> {
         })
     }
 
-    async fn confirm(&self, request: &kd_proto::v1::CastRequest) -> bool {
+    async fn confirm(&self, request: &kd_proto::v1::CastRequest) -> kd_session::Result<bool> {
         let node = &self.callbacks.node;
         let previous = node.cast_current_id();
         let mut changes = node.cast_changes();
+        let mut policy = node.cast_policy.subscribe();
         let decision = self.callbacks.prompt(
             self.peer,
             self.peer.first_use,
@@ -2589,18 +2594,22 @@ impl kd_session::runtime::CastReceiver for IncomingCastDelegate<'_> {
             }),
         );
         tokio::select! {
+            biased;
+            _ = policy.wait_for(|policy| !policy.cast_receive || request.second_screen.is_some() && !policy.second_screen) => {
+                Err(kd_session::Error::Cast(kd_proto::v1::CastStatus::PolicyDenied))
+            }
             result = decision => {
                 if result.is_none_or(|grants| !grants.contains(&Permission::View)) || self.epoch != node.cast_epoch() {
-                    return false;
+                    return Ok(false);
                 }
                 self.replacement.replace(previous);
-                true
+                Ok(true)
             }
             _ = async {
                 while self.epoch == node.cast_epoch() {
                     if changes.changed().await.is_err() { break; }
                 }
-            } => false,
+            } => Ok(false),
         }
     }
 
@@ -2640,7 +2649,7 @@ impl kd_session::runtime::CastReceiver for IncomingCastDelegate<'_> {
                 .await
                 .map_err(|_| kd_session::Error::Cast(kd_proto::v1::CastStatus::Busy))?;
         }
-        if *stopped.borrow() {
+        if stopped.borrow().is_some() {
             return Err(kd_session::Error::Cast(kd_proto::v1::CastStatus::Busy));
         }
         if can_replace {
@@ -3158,20 +3167,30 @@ async fn run_host(
         }
         let mut cast_stopped = cast.slot.borrow().as_ref().ok_or(Error::Closed)?.stopped.clone();
         let is_second_screen = meta.request.second_screen.is_some();
+        let replacement_reason = if meta.request.cast_replaced_close {
+            kd_proto::v1::CloseReason::CastReplaced
+        } else {
+            kd_proto::v1::CloseReason::Normal
+        };
         let session = tokio::select! {
             result = node.start_cast_viewer(candidate, scope, rendezvous_id, None) => result?,
-            _ = cast_stopped.changed() => return Ok(()),
             _ = stopped.changed() => return Ok(()),
         };
         let view = session.cast_viewer();
-        node.deliver_cast(crate::cast::Incoming { request: meta.request, screen: meta.screen, session })?;
-        let mut policy = callbacks.effective.subscribe();
+        let undelivered = node.deliver_cast(crate::cast::Incoming { request: meta.request, screen: meta.screen, session });
+        let mut policy = node.cast_policy.subscribe();
         let reason = tokio::select! {
+            biased;
+            reason = cast_stopped.wait_for(Option::is_some) => match reason.ok().and_then(|reason| *reason) {
+                Some(kd_proto::v1::CloseReason::CastReplaced) => replacement_reason,
+                Some(reason) => reason,
+                None => kd_proto::v1::CloseReason::Normal,
+            },
+            _ = policy.wait_for(|policy| !policy.cast_receive || is_second_screen && !policy.second_screen) => kd_proto::v1::CloseReason::EndedByPolicy,
             _ = view.ended() => return Ok(()),
-            _ = cast_stopped.changed() => kd_proto::v1::CloseReason::Normal,
             _ = stopped.changed() => kd_proto::v1::CloseReason::HostShutdown,
             reason = terminated(directive.clone()) => reason,
-            _ = policy.wait_for(|policy| !policy.cast_receive || is_second_screen && !policy.second_screen) => kd_proto::v1::CloseReason::EndedByPolicy,
+            _ = std::future::ready(()), if undelivered.is_some() => kd_proto::v1::CloseReason::Normal,
         };
         let _ = view.close(reason).await;
         let _ = view.ended().await;
@@ -3252,13 +3271,13 @@ async fn run_host(
                 setup.side()
             },
             security: Some(security.clone()),
+            requires_cast_send: false,
         }.start(node).await?;
         let _stop_on_drop = screen::StopOnDrop(&session);
         tokio::select! {
             _ = session.wait_ended() => {}
             _ = stopped.changed() => session.stop().await,
             _ = terminated(directive.clone()) => session.stop().await,
-            _ = policy.wait_for(|policy| !policy.second_screen || !screen::full_grants(&policy.permissions)) => session.stop().await,
             _ = crate::near::desktop_ended(desktop_lifetime) => session.stop().await,
         }
         return Ok(());

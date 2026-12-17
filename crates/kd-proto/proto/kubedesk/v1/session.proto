@@ -248,6 +248,8 @@ message CastRequest {
   bool with_code = 907;
   bytes code_generation = 908;
   SecondScreenSetup second_screen = 923;
+  // The sender can decode a Close reporting replacement by another cast.
+  bool cast_replaced_close = 1020;
 }
 
 message CastScreen {
@@ -270,6 +272,7 @@ enum CastStatus {
   CAST_STATUS_POLICY_DENIED = 7;
   CAST_STATUS_UNREACHABLE = 8;
   CAST_STATUS_APP_CLOSED = 980;
+  CAST_STATUS_REPLACED = 1023;
 }
 
 message CastResult {
@@ -319,6 +322,8 @@ message SecondScreenState {
   uint32 pixel_width = 929;
   uint32 pixel_height = 930;
   double scale = 931;
+  // Applied virtual display refresh. Zero indicates an older host.
+  uint32 refresh_hz = 1022;
 }
 
 message SecondScreenCompanion {
@@ -1482,6 +1487,7 @@ enum CloseReason {
   CLOSE_REASON_HOST_SHUTDOWN = 8;
   CLOSE_REASON_ENDED_BY_POLICY = 9;
   CLOSE_REASON_WINDOWS_SESSION_ENDED = 10;
+  CLOSE_REASON_CAST_REPLACED = 1021;
 }
 
 // The host's actual input capability, sent only when it changes.

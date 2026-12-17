@@ -27,8 +27,10 @@ class SecondScreenState {
   int width = 0;
   int height = 0;
   double scale = 1;
+  int? refreshHz;
   int? physicalDisplay;
   String? reason;
+  String? approvalSas;
   RemoteSession? viewer;
   SecondScreenPhase phase = SecondScreenPhase.connecting;
   final Future<void> Function(SecondScreenSide) setSide;
@@ -47,9 +49,11 @@ class SecondScreenState {
     pixelWidth: width,
     pixelHeight: height,
     scale: scale,
+    refreshHz: refreshHz,
     phase: castSnapshots(() => phase, _phases.stream),
     currentPhase: phase,
     endReason: reason,
+    sas: phase == SecondScreenPhase.waitingApproval ? approvalSas : null,
     physicalDisplayId: physicalDisplay,
     session: viewer,
     setSide: setSide,
@@ -62,6 +66,7 @@ class SecondScreenState {
   void transition(SecondScreenPhase value, {String? reason}) {
     if (phase == value || phase == SecondScreenPhase.ended) return;
     this.reason = reason;
+    if (value != SecondScreenPhase.waitingApproval) approvalSas = null;
     phase = value;
     _phases.add(value);
     if (value == SecondScreenPhase.ended) unawaited(_phases.close());

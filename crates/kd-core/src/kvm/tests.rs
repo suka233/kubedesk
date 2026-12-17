@@ -234,6 +234,33 @@ impl Device {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoked_kvm_policy_returns_local_control_and_blocks_new_operations() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    Device::paired(&a, &b).await;
+    a.switch(&b).await;
+    assert!(a.input.lock().unwrap().captured);
+
+    a.node.cast_policy.send_modify(|policy| policy.kvm = false);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        a.wait(|state| state["enabled"] == false && state["role"] == "idle")
+            .await;
+        b.role("idle").await;
+    })
+    .await
+    .expect("policy revocation should release both input devices");
+    assert!(!a.input.lock().unwrap().captured);
+    assert!(b.input.lock().unwrap().releases > 0);
+    for kind in ["invite", "switchTo"] {
+        assert!(matches!(
+            a.call(json!({"kind": kind, "deviceId": b.node.session_id()}))
+                .await,
+            Err(Error::PolicyDenied)
+        ));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kvm_loopback_edge_motion_key_return_and_disconnect() {
     let a = Device::new("Desk A").await;
     let b = Device::new("Desk B").await;

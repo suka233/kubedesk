@@ -191,8 +191,15 @@ async fn broadcast_entry_authenticates_and_decodes_on_the_receiver() {
             assert_eq!(state["phase"], "live");
             assert_eq!(state["screen"]["pixel_width"], 1200);
             assert_ne!(receiver.cast_invite().unwrap().0.as_str(), code.as_str());
+            // Stop on the receiver's runtime thread to exercise a peer that
+            // cannot acknowledge Close until the bounded C call has returned.
             drop(broadcast);
-            assert_eq!(cast.session.wait_closed().await, "Closed(Normal)");
+            assert_eq!(
+                timeout(Duration::from_secs(5), cast.session.wait_closed())
+                    .await
+                    .expect("viewer did not receive and acknowledge broadcast Close"),
+                "Closed(Normal)",
+            );
             host.stop().await.unwrap();
         }),
     )
