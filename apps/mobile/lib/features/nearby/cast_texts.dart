@@ -26,9 +26,7 @@ class CastErrorInfo {
 }
 
 /// The message for [error], one of the seven reasons a cast does not start, or a general one.
-/// [fromIos] is true on an iPhone or iPad, where "not supported" means that sending from it is
-/// not there yet.
-CastErrorInfo describeCastError(AppLocalizations l, Object error, {required bool fromIos}) {
+CastErrorInfo describeCastError(AppLocalizations l, Object error) {
   final code = error is KdError ? error.code : null;
   return switch (code) {
     KdErrorCode.castCodeWrong => CastErrorInfo(
@@ -61,7 +59,7 @@ CastErrorInfo describeCastError(AppLocalizations l, Object error, {required bool
       icon: Icons.do_not_disturb_on_outlined,
       tone: KdTone.neutral,
       title: l.castErrorUnsupportedTitle,
-      body: fromIos ? l.castErrorUnsupportedIosBody : l.castErrorUnsupportedBody,
+      body: l.castErrorUnsupportedBody,
     ),
     KdErrorCode.castPolicyDenied => CastErrorInfo(
       icon: Icons.policy_outlined,
@@ -84,9 +82,20 @@ CastErrorInfo describeCastError(AppLocalizations l, Object error, {required bool
   };
 }
 
+/// The seven reasons a cast does not start or is refused on the way, as the codes that say them.
+const Set<String> kCastErrorCodes = {
+  KdErrorCode.castCodeWrong,
+  KdErrorCode.castCodeExpired,
+  KdErrorCode.castRejected,
+  KdErrorCode.castBusy,
+  KdErrorCode.castUnsupported,
+  KdErrorCode.castPolicyDenied,
+  KdErrorCode.castUnreachable,
+};
+
 /// One line on how a cast that was showing came to an end.
 String castEndedText(AppLocalizations l, String? reason) => switch (reason) {
-  'local' => l.castEndedLocal,
+  'local' || 'normal' => l.castEndedLocal,
   'remote' ||
   KdErrorCode.disconnectedByHost ||
   KdErrorCode.hostShutdown ||
@@ -100,6 +109,3 @@ String castEndedText(AppLocalizations l, String? reason) => switch (reason) {
 
 /// The platform of a device named by the wire name that a cast target carries.
 DevicePlatform castPlatform(String name) => DevicePlatform.fromName(name) ?? DevicePlatform.unknown;
-
-/// Whether this phone is an iPhone or iPad.
-bool get localIsIos => KubeDeskClient.instance.localDevice.platform == DevicePlatform.ios;

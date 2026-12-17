@@ -5,6 +5,7 @@ import '../../l10n/l10n.dart';
 import 'cast_receive_section.dart';
 import 'cast_send_section.dart';
 import 'cast_tracker.dart';
+import 'second_screen_section.dart';
 
 /// Name of the route of the page, so that others can tell whether it is open.
 const String nearbyRouteName = 'nearby';
@@ -12,9 +13,9 @@ const String nearbyRouteName = 'nearby';
 /// Width from which the cast card puts sending and receiving side by side.
 const double kNearbyWideBreakpoint = 720;
 
-/// Devices close to this one: casting now, and below it the places for the second screen and
-/// for sharing a keyboard and mouse, which are not there yet. Each feature is a card with the
-/// same header, so the cards that are placeholders now take their body when they arrive.
+/// Devices close to this one: casting, being the second screen of a computer, and the card for
+/// sharing a keyboard and mouse, which is done on a computer. Each feature is a card with the
+/// same header.
 class NearbyPage extends StatefulWidget {
   const NearbyPage({super.key});
 
@@ -45,6 +46,9 @@ class _NearbyPageState extends State<NearbyPage> {
     final tracker = CastTracker.of(context);
     return KdPage(
       title: l.nearbyTitle,
+      // Opened from another page it has the way back; shown first on its own, the title gets its
+      // margin instead.
+      showBack: Navigator.canPop(context),
       body: LayoutBuilder(
         builder: (context, constraints) {
           final wide = constraints.maxWidth >= kNearbyWideBreakpoint;
@@ -94,15 +98,18 @@ class _NearbyPageState extends State<NearbyPage> {
             icon: Icons.add_to_queue_rounded,
             title: l.nearbySecondScreenTitle,
             description: l.nearbySecondScreenBody,
-            badge: KdSoonBadge(l.nearbyComingSoon),
             padding: const EdgeInsets.all(KdTokens.s16),
+            bodyPadding: const EdgeInsets.only(top: KdTokens.s20),
+            child: const SecondScreenSection(),
           );
           final keyboard = KdFeatureCard(
             key: const ValueKey('nearby-keyboard'),
             icon: Icons.mouse_outlined,
             title: l.nearbyKeyboardTitle,
-            description: l.nearbyKeyboardBody,
-            badge: KdSoonBadge(l.nearbyComingSoon),
+            // Nothing to set up here: the card says where this is done, calmly, as a card whose
+            // feature is somewhere else and not as a problem.
+            description: l.nearbyKvmOnlyDesktop,
+            badge: KdSoonBadge(l.nearbyKvmOnlyDesktopTitle),
             padding: const EdgeInsets.all(KdTokens.s16),
           );
           return SingleChildScrollView(

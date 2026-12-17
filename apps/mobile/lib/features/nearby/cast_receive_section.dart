@@ -6,6 +6,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import '../../shell/screen_awake.dart';
 import 'cast_tracker.dart';
 import 'cast_view_page.dart';
 
@@ -23,7 +24,32 @@ class CastReceiveSection extends StatefulWidget {
 class _CastReceiveSectionState extends State<CastReceiveSection> {
   bool _switching = false;
 
+  /// This section holds the screen awake while receiving is on: the code is there for somebody
+  /// to read or scan, and a screen that goes dark in the middle of it spoils that.
+  bool _awake = false;
+
   CastApi get _cast => widget.tracker.cast;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.tracker.addListener(_syncAwake);
+    _syncAwake();
+  }
+
+  @override
+  void dispose() {
+    widget.tracker.removeListener(_syncAwake);
+    if (_awake) unawaited(ScreenAwake.release());
+    super.dispose();
+  }
+
+  void _syncAwake() {
+    final receiving = widget.tracker.receiver.receiving;
+    if (receiving == _awake) return;
+    _awake = receiving;
+    unawaited(receiving ? ScreenAwake.hold() : ScreenAwake.release());
+  }
 
   Future<void> _setReceiving(bool on) async {
     if (_switching) return;

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'theme.dart';
 import 'tokens.dart';
+import 'widgets.dart';
 
 const List<String> _monoFallback = ['SF Mono', 'Consolas', 'Cascadia Mono', 'Courier New', 'monospace'];
 
@@ -470,6 +471,144 @@ class KdSoonBadge extends StatelessWidget {
         label,
         maxLines: 1,
         style: Theme.of(context).textTheme.labelSmall!.copyWith(color: t.textTertiary),
+      ),
+    );
+  }
+}
+
+/// A side of a main screen.
+enum KdSide { left, right, top, bottom }
+
+/// Picks on which side of the main screen another screen sits, drawn the way the screens would
+/// lie on a desk: the main screen in the middle and a place on each side, the chosen one filled.
+///
+/// [labels] names the four places (for the eye and for screen readers); [centerLabel] names the
+/// main screen.
+class KdSidePicker extends StatelessWidget {
+  const KdSidePicker({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    required this.labels,
+    required this.centerLabel,
+    this.enabled = true,
+    this.width = 240,
+  });
+
+  final KdSide value;
+  final ValueChanged<KdSide>? onChanged;
+  final Map<KdSide, String> labels;
+  final String centerLabel;
+  final bool enabled;
+
+  /// Width of the drawing; its height follows.
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    final unit = width / 6;
+    const gap = 6.0;
+    final side = unit * 1.6;
+    final centerW = unit * 2.6;
+    final centerH = unit * 1.7;
+    final height = centerH + 2 * (side * 0.75) + 2 * gap;
+    Widget slot(KdSide s, double w, double h) {
+      final selected = s == value;
+      return Semantics(
+        button: true,
+        selected: selected,
+        enabled: enabled && onChanged != null,
+        // The label is spoken once: the text inside repeats it.
+        excludeSemantics: true,
+        onTap: enabled && onChanged != null ? () => onChanged!(s) : null,
+        label: labels[s],
+        child: KdHover(
+          cursor: enabled && onChanged != null
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          builder: (context, hovered) => GestureDetector(
+            key: ValueKey('side-${s.name}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: enabled && onChanged != null ? () => onChanged!(s) : null,
+            child: AnimatedContainer(
+              duration: KdTokens.fast,
+              width: w,
+              height: h,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: selected
+                    ? t.accentSoft
+                    : (hovered && enabled ? t.surfaceSunken : Colors.transparent),
+                borderRadius: BorderRadius.circular(KdTokens.rSmall),
+                border: Border.all(
+                  color: selected ? t.accent : t.outlineStrong,
+                  width: selected ? 1.5 : 1,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Text(
+                  labels[s] ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.labelSmall!.copyWith(
+                    color: selected ? t.accent : t.textSecondary,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Semantics(
+      container: true,
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            ExcludeSemantics(
+              child: Container(
+                width: centerW,
+                height: centerH,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: t.surfaceSunken,
+                  borderRadius: BorderRadius.circular(KdTokens.rSmall),
+                  border: Border.all(color: t.outline),
+                ),
+                child: Text(
+                  centerLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.labelSmall!.copyWith(color: t.textTertiary),
+                ),
+              ),
+            ),
+            Positioned(
+              left: (width - centerW) / 2 - gap - side * 0.7,
+              child: slot(KdSide.left, side * 0.7, centerH),
+            ),
+            Positioned(
+              right: (width - centerW) / 2 - gap - side * 0.7,
+              child: slot(KdSide.right, side * 0.7, centerH),
+            ),
+            Positioned(
+              top: 0,
+              child: slot(KdSide.top, centerW, side * 0.75),
+            ),
+            Positioned(
+              bottom: 0,
+              child: slot(KdSide.bottom, centerW, side * 0.75),
+            ),
+          ],
+        ),
       ),
     );
   }

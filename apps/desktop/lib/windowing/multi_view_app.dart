@@ -9,6 +9,7 @@ import '../features/connect/connection_tab.dart';
 import '../features/connect/guest_link_route.dart';
 import '../features/home/home_page.dart';
 import '../features/nearby/cast_view_page.dart';
+import '../features/nearby/second_screen_view_page.dart';
 import '../features/onboarding/mac_permission_guide.dart';
 import '../features/onboarding/permission_guide_panel.dart';
 import '../features/onboarding/permission_guide_resume.dart';
@@ -102,6 +103,9 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
       onClose: () => unawaited(widget.workspace.closeTab(tab.id)),
     ),
     TabKind.session when tab.cast != null => CastViewPage(cast: tab.cast!),
+    TabKind.session when tab.secondScreen != null => SecondScreenViewPage(
+      screen: tab.secondScreen!,
+    ),
     TabKind.session =>
       widget.sessionBuilder?.call(context, tab.session!) ??
           SessionPage(

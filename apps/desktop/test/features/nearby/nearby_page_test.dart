@@ -68,14 +68,17 @@ void main() {
   });
 
   group('the page', () {
-    testWidgets('has the cast card and a placeholder for each of the other two', (tester) async {
+    testWidgets('has a card for casting, one for second screens and one for the keyboard', (
+      tester,
+    ) async {
       await NearbyEnv.create(tester);
       await pumpNearby(tester, NearbyPage(onBack: () {}));
 
       expect(find.byKey(const ValueKey('nearby-cast')), findsOneWidget);
       expect(find.byKey(const ValueKey('nearby-second-screen')), findsOneWidget);
       expect(find.byKey(const ValueKey('nearby-keyboard')), findsOneWidget);
-      expect(find.text('Coming soon'), findsNWidgets(2));
+      // Every card has its body now: nothing is left to come.
+      expect(find.text('Coming soon'), findsNothing);
       expect(find.text('Second screen'), findsOneWidget);
       expect(find.text('Keyboard and mouse across screens'), findsOneWidget);
     });
@@ -94,15 +97,17 @@ void main() {
       await NearbyEnv.create(tester);
       await pumpNearby(tester, NearbyPage(onBack: () {}));
 
-      expect(find.text('ON THIS NETWORK'), findsOneWidget);
-      expect(find.text('YOUR DEVICES'), findsOneWidget);
+      Finder inCast(Finder finder) =>
+          find.descendant(of: find.byKey(const ValueKey('nearby-cast')), matching: finder);
+      expect(inCast(find.text('ON THIS NETWORK')), findsOneWidget);
+      expect(inCast(find.text('YOUR DEVICES')), findsOneWidget);
       expect(_row('living-room'), findsOneWidget);
-      expect(find.text('Living Room PC'), findsOneWidget);
+      expect(inCast(find.text('Living Room PC')), findsOneWidget);
       // Ready, trusted, not receiving and offline each have their word.
-      expect(find.text('Ready to receive'), findsNWidgets(2));
-      expect(find.text('Trusted'), findsNWidgets(2));
-      expect(find.text('Receiving is off'), findsOneWidget);
-      expect(find.text('Offline'), findsOneWidget);
+      expect(inCast(find.text('Ready to receive')), findsNWidgets(2));
+      expect(inCast(find.text('Trusted')), findsNWidgets(2));
+      expect(inCast(find.text('Receiving is off')), findsOneWidget);
+      expect(inCast(find.text('Offline')), findsOneWidget);
     });
 
     testWidgets('a device that is offline cannot be cast to', (tester) async {
@@ -117,13 +122,20 @@ void main() {
       await pumpNearby(tester, NearbyPage(onBack: () {}));
       expect(find.byKey(const ValueKey('cast-empty')), findsOneWidget);
       expect(find.text('No devices to cast to yet'), findsOneWidget);
-      expect(find.textContaining('turn on “Receive casts”'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('cast-empty')),
+          matching: find.textContaining('turn on “Receive casts”'),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('says it is looking before the first list comes', (tester) async {
       await NearbyEnv.create(tester, cast: FakeCast(searching: true));
       await pumpNearby(tester, NearbyPage(onBack: () {}));
-      expect(find.text('Looking for devices…'), findsOneWidget);
+      // The cast card and the second screen card both look.
+      expect(find.text('Looking for devices…'), findsNWidgets(2));
       expect(find.byKey(const ValueKey('cast-empty')), findsNothing);
     });
 

@@ -7,6 +7,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shell/routes.dart';
+import 'cast_send_sheet.dart';
 import 'cast_tracker.dart';
 import 'nearby_page.dart';
 
@@ -35,6 +36,8 @@ class CastScope extends StatelessWidget {
         listenable: tracker,
         builder: (context, _) {
           final live = tracker.live;
+          final waiting = tracker.awaitingBroadcast;
+          final shown = live.isNotEmpty || waiting.isNotEmpty;
           // The same tree whether the bar is up or not, so that the pages keep their state.
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -43,14 +46,27 @@ class CastScope extends StatelessWidget {
                 duration: KdTokens.medium,
                 curve: KdTokens.curve,
                 alignment: Alignment.topCenter,
-                child: live.isEmpty
+                child: !shown
                     ? const SizedBox(width: double.infinity)
                     : CastSendingBar(
                         live: live,
+                        waiting: waiting,
                         onStop: () => unawaited(casts.stopSending()),
                         onOpen: () {
                           final navigator = navigatorKey.currentState;
-                          if (navigator != null && NearbyPage.open.value == 0) {
+                          if (live.isEmpty) {
+                            // Only a cast that waits for the broadcast: its step is the place.
+                            final context = navigatorKey.currentContext;
+                            if (context != null) {
+                              unawaited(
+                                showCastSendSheet(
+                                  context,
+                                  tracker: tracker,
+                                  existing: waiting.first,
+                                ),
+                              );
+                            }
+                          } else if (navigator != null && NearbyPage.open.value == 0) {
                             unawaited(AppRoutes.openNearbyOn(navigator));
                           }
                         },
@@ -59,7 +75,7 @@ class CastScope extends StatelessWidget {
               Expanded(
                 child: MediaQuery.removePadding(
                   context: context,
-                  removeTop: live.isNotEmpty,
+                  removeTop: shown,
                   child: child,
                 ),
               ),
@@ -79,9 +95,14 @@ class CastSendingBar extends StatelessWidget {
     required this.live,
     required this.onStop,
     required this.onOpen,
+    this.waiting = const [],
   });
 
   final List<CastSending> live;
+
+  /// Casts of an iPhone or iPad that wait for the person to start the system broadcast. They
+  /// are what the bar tells while nothing is live.
+  final List<CastSending> waiting;
   final VoidCallback onStop;
   final VoidCallback onOpen;
 
@@ -89,8 +110,11 @@ class CastSendingBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final t = context.kd;
-    final name = live.first.target.name;
-    final title = live.length == 1
+    final broadcast = live.isEmpty;
+    final name = (broadcast ? waiting : live).first.target.name;
+    final title = broadcast
+        ? l.castBarBroadcast(name)
+        : live.length == 1
         ? l.castBarOne(name)
         : l.castBarMany(name, live.length, live.length - 1);
     final dark = ThemeData.estimateBrightnessForColor(t.accent) == Brightness.dark;
@@ -111,7 +135,8 @@ class CastSendingBar extends StatelessWidget {
                   child: Semantics(
                     button: true,
                     liveRegion: true,
-                    label: '$title. ${l.castBarOpenSemantics}',
+                    label:
+                        '$title. ${broadcast ? l.castBarBroadcastSemantics(name) : l.castBarOpenSemantics}',
                     excludeSemantics: true,
                     child: InkWell(
                       onTap: onOpen,
@@ -121,7 +146,11 @@ class CastSendingBar extends StatelessWidget {
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.cast_connected_rounded, size: 20, color: t.onAccent),
+                            Icon(
+                              broadcast ? Icons.sensors_rounded : Icons.cast_connected_rounded,
+                              size: 20,
+                              color: t.onAccent,
+                            ),
                             const SizedBox(width: KdTokens.s12),
                             Expanded(
                               child: Text(
@@ -163,7 +192,7 @@ class CastSendingBar extends StatelessWidget {
                             child: Padding(
                               padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16),
                               child: Text(
-                                l.castStopShort,
+                                broadcast ? l.castCancel : l.castStopShort,
                                 style: Theme.of(context).textTheme.labelLarge!.copyWith(
                                   color: t.onAccent,
                                 ),

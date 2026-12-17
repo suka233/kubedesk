@@ -46,8 +46,12 @@ class _Status extends StatelessWidget {
       listenable: tracker,
       builder: (context, _) {
         final casting = tracker.live.isNotEmpty;
+        // An iPhone or iPad with a cast prepared waits for the person to start the broadcast.
+        final waiting = !casting && tracker.awaitingBroadcast.isNotEmpty;
         final label = casting
             ? l.nearbyStatusCasting
+            : waiting
+            ? l.nearbyStatusBroadcast
             : (tracker.receiver.receiving ? l.nearbyStatusReceiving : null);
         // The pill gives way (and ends in dots) before the title does, at a large text size.
         return ConstrainedBox(
@@ -60,8 +64,8 @@ class _Status extends StatelessWidget {
                   child: KdStatusPill(
                     key: const ValueKey('home-nearby-status'),
                     label: label,
-                    tone: casting ? KdTone.accent : KdTone.success,
-                    pulse: casting,
+                    tone: casting || waiting ? KdTone.accent : KdTone.success,
+                    pulse: casting || waiting,
                   ),
                 ),
                 const SizedBox(width: KdTokens.s4),

@@ -11,17 +11,13 @@
     "en": "Cast, extend your screen and share a keyboard and mouse between devices close to you.",
     "zh": "在身边的设备之间投屏、扩展屏幕、共用键盘和鼠标。"
   },
-  "nearbyComingSoon": {
-    "en": "Coming soon",
-    "zh": "即将推出"
-  },
   "nearbySecondScreenTitle": {
     "en": "Second screen",
     "zh": "副屏"
   },
   "nearbySecondScreenBody": {
-    "en": "Use a tablet, a phone or another computer as an extra display for this one.",
-    "zh": "把平板、手机或另一台电脑当作这台设备的扩展屏。"
+    "en": "Use this device as an extra screen of a computer.",
+    "zh": "把这台设备当作电脑多出来的一块屏。"
   },
   "nearbyKeyboardTitle": {
     "en": "Keyboard and mouse across screens",
@@ -293,12 +289,8 @@
     "zh": "暂不支持"
   },
   "castErrorUnsupportedBody": {
-    "en": "The other device is on a version that can't receive casts, or this device can't start one. Update both to the latest version.",
-    "zh": "对方的版本还不能接收投屏，或这台设备暂时不能发起投屏。请把两台设备都更新到最新版本。"
-  },
-  "castErrorUnsupportedIosBody": {
-    "en": "Casting from an iPhone or iPad isn't supported yet. You can still receive casts on it.",
-    "zh": "暂不支持从 iPhone/iPad 发起投屏。你仍然可以在它上面接收别人投来的画面。"
+    "en": "The other device is on a version that can't receive casts, or this device has no screen encoder it can use. Update both devices to the latest version.",
+    "zh": "对方的版本还不能接收投屏，或这台设备没有可用的屏幕编码器。请把两台设备都更新到最新版本。"
   },
   "castErrorPolicyTitle": {
     "en": "Casting is turned off by policy",
@@ -494,10 +486,6 @@
     "en": "Cancel",
     "zh": "取消"
   },
-  "castViewerMinimize": {
-    "en": "Hide the picture",
-    "zh": "收起画面"
-  },
   "castBarStopSemantics": {
     "en": "Stop casting to {name}",
     "zh": "停止投屏给 {name}",
@@ -536,5 +524,59 @@
   "castViewerCanControlShort": {
     "en": "Can operate",
     "zh": "可操作"
+  },
+  "castPhaseBroadcast": {
+    "en": "Waiting for the broadcast to start…",
+    "zh": "等待开始直播…"
+  },
+  "castPhaseBroadcastBody": {
+    "en": "Tap Start Broadcast to begin. You can stop it any time from Control Center.",
+    "zh": "点「开始直播」后开始投屏，可以在控制中心随时停止。"
+  },
+  "castBarBroadcast": {
+    "en": "Waiting to start the broadcast · {name}",
+    "zh": "等待开始直播 · {name}",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "castBarBroadcastSemantics": {
+    "en": "Start the broadcast to {name}",
+    "zh": "开始向 {name} 直播",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "castViewerStopTitle": {
+    "en": "Stop receiving this cast?",
+    "zh": "停止接收这次投屏？"
+  },
+  "castViewerStopBody": {
+    "en": "The cast ends and the sender's screen is no longer shown here.",
+    "zh": "这次投屏会结束，对方的画面不再显示在这里。"
+  },
+  "castViewerStopConfirm": {
+    "en": "Stop",
+    "zh": "停止"
+  },
+  "castViewerKeepWatching": {
+    "en": "Keep watching",
+    "zh": "继续观看"
+  },
+  "nearbyKvmOnlyDesktop": {
+    "en": "Keyboard and mouse sharing is only available on Windows and Mac computers. Open Nearby devices on a computer to set it up.",
+    "zh": "键鼠跨屏只能在 Windows 和 Mac 电脑上设置。请在电脑上打开「附近设备」。"
+  },
+  "nearbyKvmOnlyDesktopTitle": {
+    "en": "Desktop only",
+    "zh": "仅桌面端可用"
+  },
+  "castBroadcastPickerSemantics": {
+    "en": "System broadcast button",
+    "zh": "系统直播按钮"
+  },
+  "nearbyStatusBroadcast": {
+    "en": "Waiting",
+    "zh": "等待开始"
   }
 }

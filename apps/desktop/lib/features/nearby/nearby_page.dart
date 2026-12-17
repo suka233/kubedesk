@@ -6,6 +6,8 @@ import '../../l10n/l10n.dart';
 import 'cast_hub.dart';
 import 'cast_receive_panel.dart';
 import 'cast_send_panel.dart';
+import 'kvm/kvm_feature_card.dart';
+import 'second_screen_card.dart';
 
 /// Width of the content from which sending and receiving sit side by side, and the two
 /// placeholder cards share a row.
@@ -101,43 +103,18 @@ class _Body extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l = context.l10n;
     const gutter = KdTokens.s16;
-    final secondScreen = KdFeatureCard(
-      key: const ValueKey('nearby-second-screen'),
-      icon: Icons.add_to_queue_rounded,
-      title: l.nearbySecondScreenTitle,
-      description: l.nearbySecondScreenBody,
-      badge: KdSoonBadge(l.nearbyComingSoon),
-    );
-    final keyboard = KdFeatureCard(
-      key: const ValueKey('nearby-keyboard'),
-      icon: Icons.mouse_outlined,
-      title: l.nearbyKeyboardTitle,
-      description: l.nearbyKeyboardBody,
-      badge: KdSoonBadge(l.nearbyComingSoon),
-    );
+    final secondScreen = SecondScreenFeatureCard(wide: wide);
+    const keyboard = KvmFeatureCard();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _CastCard(hub: hub, wide: wide),
         const SizedBox(height: gutter),
-        if (wide)
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: secondScreen),
-                const SizedBox(width: gutter),
-                Expanded(child: keyboard),
-              ],
-            ),
-          )
-        else ...[
-          secondScreen,
-          const SizedBox(height: gutter),
-          keyboard,
-        ],
+        // One under the other at any width: both have bodies that want the whole width.
+        secondScreen,
+        const SizedBox(height: gutter),
+        keyboard,
       ],
     );
   }

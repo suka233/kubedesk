@@ -84,7 +84,12 @@ Future<void> main() async {
   Workspace.instance = Workspace();
   await Workspace.instance.init();
   if (_scene != 'banner') {
-    HostCoordinator(client: client, workspace: Workspace.instance, casts: client.cast).start();
+    HostCoordinator(
+      client: client,
+      workspace: Workspace.instance,
+      casts: client.cast,
+      kvm: client.kvm,
+    ).start();
   }
 
   runWidget(

@@ -112,6 +112,23 @@ void main() {
     expect(_barShown(tester), isTrue);
   });
 
+  testWidgets('a picture that can be operated has a mark for the bar that is out of sight', (
+    tester,
+  ) async {
+    await _pump(tester, _incoming(control: true));
+    await tester.pump(const Duration(seconds: 4));
+    expect(_barShown(tester), isFalse);
+    expect(find.byKey(const ValueKey('cast-viewer-handle')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('cast-viewer-handle')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_barShown(tester), isTrue);
+  });
+
+  testWidgets('a picture that can only be watched has no such mark', (tester) async {
+    await _pump(tester, _incoming());
+    expect(find.byKey(const ValueKey('cast-viewer-handle')), findsNothing);
+  });
+
   testWidgets('the bar stays while the pointer is on it', (tester) async {
     await _pump(tester, _incoming());
     final gesture = await _mouse(

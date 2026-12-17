@@ -118,6 +118,17 @@ class _CastViewPageState extends State<CastViewPage> {
                 return const SizedBox.shrink();
               },
             ),
+            // Where the picture can be operated the bar does not come out by itself: a faint mark at
+            // the top says where it is.
+            if (_canOperate)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: _BarHandle(shown: !_barVisible, onTap: _reveal),
+                ),
+              ),
             Positioned(
               top: KdTokens.s16,
               left: KdTokens.s16,
@@ -137,6 +148,45 @@ class _CastViewPageState extends State<CastViewPage> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A small mark at the top edge of a picture that can be operated, for the bar that is out of
+/// sight: the pointer on it, or a click, brings the bar out.
+class _BarHandle extends StatelessWidget {
+  const _BarHandle({required this.shown, required this.onTap});
+
+  final bool shown;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.kd;
+    return IgnorePointer(
+      ignoring: !shown,
+      child: AnimatedOpacity(
+        duration: KdTokens.medium,
+        opacity: shown ? 0.55 : 0,
+        child: MouseRegion(
+          onEnter: (_) => onTap(),
+          child: GestureDetector(
+            key: const ValueKey('cast-viewer-handle'),
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: Container(
+              width: 56,
+              height: 18,
+              decoration: BoxDecoration(
+                color: t.surfaceRaised.withValues(alpha: 0.9),
+                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(10)),
+                border: Border.all(color: t.outline),
+              ),
+              child: Icon(Icons.expand_more_rounded, size: 16, color: t.textSecondary),
+            ),
+          ),
         ),
       ),
     );

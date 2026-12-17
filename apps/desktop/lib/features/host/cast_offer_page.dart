@@ -6,7 +6,6 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
-import '../home/home_styles.dart';
 import 'host_request_widgets.dart';
 
 /// Content of the confirmation window for a device that wants to cast to this computer: who
@@ -188,43 +187,6 @@ class _CastOfferPageState extends State<CastOfferPage> {
                           title: l.castOfferReplaces,
                         ),
                       ],
-                      const SizedBox(height: KdTokens.s12),
-                      KdCard(
-                        color: t.accentSoft,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: KdTokens.s16,
-                          vertical: 14,
-                        ),
-                        child: Column(
-                          children: [
-                            Text(
-                              l.hostSasLabel.toUpperCase(),
-                              style: text.labelSmall!.copyWith(color: t.accent, letterSpacing: 0.8),
-                            ),
-                            const SizedBox(height: 4),
-                            Semantics(
-                              label: '${l.hostSasLabel}: ${offer.sas}',
-                              child: SelectableText(
-                                offer.sas,
-                                textAlign: TextAlign.center,
-                                style: monoStyle(
-                                  context,
-                                  size: 28,
-                                  weight: FontWeight.w700,
-                                  color: t.textPrimary,
-                                  letterSpacing: 7,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: KdTokens.s8),
-                            Text(
-                              l.hostSasHint,
-                              textAlign: TextAlign.center,
-                              style: text.bodySmall!.copyWith(color: t.textSecondary),
-                            ),
-                          ],
-                        ),
-                      ),
                       const SizedBox(height: KdTokens.s12),
                       KdCard(
                         padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16, vertical: 14),

@@ -10,6 +10,7 @@ import '../../shell/settings_controller.dart';
 import '../host/host_approval_watcher.dart';
 import '../host/host_end_watcher.dart';
 import '../nearby/cast_view_page.dart';
+import '../nearby/second_screen_view_page.dart';
 import '../onboarding/onboarding_page.dart';
 import 'home_page.dart';
 
@@ -88,8 +89,8 @@ class _HomeGateState extends State<HomeGate> with WidgetsBindingObserver {
     if (screen == null || session == null || session.currentState.isClosed) return;
     final route = MaterialPageRoute<void>(
       fullscreenDialog: true,
-      settings: const RouteSettings(name: AppRoutes.sessionRouteName),
-      builder: (_) => SessionPage(session: session),
+      settings: const RouteSettings(name: secondScreenViewRouteName),
+      builder: (_) => SecondScreenViewPage(screen: screen),
     );
     _secondScreenRoute = route;
     unawaited(

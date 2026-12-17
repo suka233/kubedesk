@@ -5,33 +5,41 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import 'cast_broadcast_picker.dart';
 import 'cast_error_view.dart';
 import 'cast_texts.dart';
 import 'cast_tracker.dart';
 
 /// Opens the sheet that sets up a cast to [target]: what to show, the options, the cast code,
-/// and then the progress of connecting.
+/// and then the progress of connecting. With [existing], a cast that is prepared already (an
+/// iPhone or iPad waits for the system broadcast, a scanned code starts it at once) the sheet
+/// opens at the step it has reached and follows it from there.
 Future<void> showCastSendSheet(
   BuildContext context, {
   required CastTracker tracker,
-  required CastTarget target,
+  CastTarget? target,
+  CastSending? existing,
 }) {
+  final shown = target ?? existing!.target;
   return showKdSheet<void>(
     context,
-    title: context.l10n.castDialogTitle(target.name),
-    builder: (_) => CastSendSheet(tracker: tracker, target: target),
+    title: context.l10n.castDialogTitle(shown.name),
+    builder: (_) => CastSendSheet(tracker: tracker, target: shown, existing: existing),
   );
 }
 
-enum _Step { form, working, live, failed }
+enum _Step { form, broadcast, working, live, failed }
 
 /// The content of the sheet of [showCastSendSheet]. It starts the cast and follows it until it
 /// is live or fails; closing the sheet while it connects gives up on it.
 class CastSendSheet extends StatefulWidget {
-  const CastSendSheet({super.key, required this.tracker, required this.target});
+  const CastSendSheet({super.key, required this.tracker, required this.target, this.existing});
 
   final CastTracker tracker;
   final CastTarget target;
+
+  /// A cast that was started elsewhere and is followed here from the step it is at.
+  final CastSending? existing;
 
   @override
   State<CastSendSheet> createState() => _CastSendSheetState();
@@ -53,6 +61,13 @@ class _CastSendSheetState extends State<CastSendSheet> {
   Object? _error;
   ClientAttempt<CastSending>? _attempt;
   CastSending? _sending;
+  StreamSubscription<CastSendingState>? _following;
+
+  /// The cast came back with a result, so it is the cast's own business from now on.
+  bool _resolved = false;
+
+  /// How a cast that was going on came to an end, when that is what the sheet tells.
+  String? _endedReason;
   Set<String> _before = const {};
 
   CastApi get _cast => widget.tracker.cast;
@@ -62,16 +77,26 @@ class _CastSendSheetState extends State<CastSendSheet> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadSources());
+    final existing = widget.existing;
+    if (existing != null) {
+      _resolved = true;
+      _step = _stepOf(existing.currentState.phase);
+      _phase = existing.currentState.phase;
+      _follow(existing);
+    } else {
+      unawaited(_loadSources());
+    }
   }
 
   @override
   void dispose() {
     final attempt = _attempt;
-    // Leaving while the other device has not answered is giving up on the cast.
-    if (attempt != null && _step == _Step.working) {
+    // Leaving while the other device has not answered is giving up on the cast. Once the cast
+    // is prepared (an iPhone waiting for the broadcast, a cast that is connecting) it goes on.
+    if (attempt != null && !_resolved && _step == _Step.working) {
       unawaited(attempt.cancel().catchError((Object _) {}));
     }
+    unawaited(_following?.cancel());
     widget.tracker.removeListener(_onTracker);
     _code.dispose();
     _codeFocus.dispose();
@@ -122,8 +147,10 @@ class _CastSendSheetState extends State<CastSendSheet> {
     try {
       final sending = await attempt.result;
       if (!mounted || !identical(_attempt, attempt)) return;
-      _sending = sending;
-      setState(() => _step = _Step.live);
+      _resolved = true;
+      // A cast is live when it comes back, except on an iPhone or iPad, where it waits for the
+      // system broadcast and goes on to connect from there.
+      _follow(sending);
     } on Object catch (error) {
       if (!mounted || !identical(_attempt, attempt)) return;
       setState(() {
@@ -147,11 +174,65 @@ class _CastSendSheetState extends State<CastSendSheet> {
     if (phase != _phase && phase != CastSendingPhase.ended) setState(() => _phase = phase);
   }
 
+  /// Shows the step the cast is at and follows it to the end.
+  void _follow(CastSending sending) {
+    _sending = sending;
+    unawaited(_following?.cancel());
+    _following = sending.state.listen(_onSendingState);
+  }
+
+  static _Step _stepOf(CastSendingPhase phase) => switch (phase) {
+    CastSendingPhase.waitingBroadcast => _Step.broadcast,
+    CastSendingPhase.connecting || CastSendingPhase.waitingApproval => _Step.working,
+    CastSendingPhase.live => _Step.live,
+    CastSendingPhase.ended => _Step.failed,
+  };
+
+  void _onSendingState(CastSendingState state) {
+    if (!mounted) return;
+    switch (state.phase) {
+      case CastSendingPhase.waitingBroadcast || CastSendingPhase.live:
+        setState(() => _step = _stepOf(state.phase));
+      case CastSendingPhase.connecting || CastSendingPhase.waitingApproval:
+        setState(() {
+          _step = _Step.working;
+          _phase = state.phase;
+        });
+      case CastSendingPhase.ended:
+        setState(() {
+          _error = kCastErrorCodes.contains(state.reason) ? KdError(state.reason!) : null;
+          _endedReason = state.reason;
+          _step = _Step.failed;
+        });
+    }
+  }
+
   Future<void> _giveUp() async {
     final attempt = _attempt;
+    final sending = _sending;
     _attempt = null;
+    unawaited(_following?.cancel());
+    _following = null;
     setState(() => _step = _Step.form);
     if (attempt != null) await attempt.cancel().catchError((Object _) {});
+    if (attempt == null && sending != null) await sending.stop().catchError((Object _) {});
+  }
+
+  /// The person gives up on the broadcast that was prepared: it is stopped, and the sheet goes
+  /// back to the form, or closes where there is none.
+  Future<void> _cancelBroadcast() async {
+    final sending = _sending;
+    unawaited(_following?.cancel());
+    _following = null;
+    if (widget.existing != null) {
+      if (mounted) Navigator.of(context).pop();
+    } else {
+      setState(() {
+        _step = _Step.form;
+        _attempt = null;
+      });
+    }
+    if (sending != null) await sending.stop().catchError((Object _) {});
   }
 
   void _typeCodeAgain() {
@@ -169,14 +250,27 @@ class _CastSendSheetState extends State<CastSendSheet> {
   Widget build(BuildContext context) {
     final body = switch (_step) {
       _Step.form => _form(context),
+      _Step.broadcast => _broadcast(context),
       _Step.working => _progress(context),
       _Step.live => _live(context),
       _Step.failed => _failure(context),
     };
-    return AnimatedSwitcher(
-      duration: KdTokens.medium,
-      switchInCurve: KdTokens.curve,
-      child: KeyedSubtree(key: ValueKey(_step), child: body),
+    // On a tablet the steps keep the width of a phone's sheet instead of stretching across.
+    return Align(
+      alignment: Alignment.topCenter,
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: AnimatedSwitcher(
+          duration: KdTokens.medium,
+          switchInCurve: KdTokens.curve,
+          child: KeyedSubtree(
+            key: ValueKey(_step),
+            // The steps are short, but a phone on its side has less room than they need.
+            child: _step == _Step.form ? body : SingleChildScrollView(child: body),
+          ),
+        ),
+      ),
     );
   }
 
@@ -398,6 +492,62 @@ class _CastSendSheetState extends State<CastSendSheet> {
     );
   }
 
+  // The system broadcast ------------------------------------------------------------------
+
+  /// An iPhone or iPad shows its screen through the system's broadcast: the cast is prepared,
+  /// and starts when the person starts the broadcast with the system's own button.
+  Widget _broadcast(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(KdTokens.s20, KdTokens.s8, KdTokens.s20, KdTokens.s16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            container: true,
+            liveRegion: true,
+            child: Column(
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(color: t.accentSoft, shape: BoxShape.circle),
+                  child: Icon(Icons.sensors_rounded, size: 28, color: t.accent),
+                ),
+                const SizedBox(height: KdTokens.s16),
+                Text(
+                  key: const ValueKey('cast-phase'),
+                  l.castPhaseBroadcast,
+                  textAlign: TextAlign.center,
+                  style: text.titleLarge!.copyWith(color: t.textPrimary),
+                ),
+                const SizedBox(height: KdTokens.s8),
+                Text(
+                  key: const ValueKey('cast-broadcast-body'),
+                  l.castPhaseBroadcastBody,
+                  textAlign: TextAlign.center,
+                  style: text.bodyMedium!.copyWith(color: t.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: KdTokens.s24),
+          const Center(child: CastBroadcastPicker()),
+          const SizedBox(height: KdTokens.s24),
+          OutlinedButton(
+            key: const ValueKey('cast-broadcast-cancel'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+            onPressed: () => unawaited(_cancelBroadcast()),
+            child: Text(l.castCancel),
+          ),
+        ],
+      ),
+    );
+  }
+
   // Progress ------------------------------------------------------------------------------
 
   Widget _progress(BuildContext context) {
@@ -517,7 +667,15 @@ class _CastSendSheetState extends State<CastSendSheet> {
 
   Widget _failure(BuildContext context) {
     final l = context.l10n;
-    final info = describeCastError(l, _error ?? const KdError('unknown'), fromIos: localIsIos);
+    final ended = _error == null && _endedReason != null;
+    final info = ended
+        ? CastErrorInfo(
+            icon: Icons.cast_rounded,
+            tone: KdTone.neutral,
+            title: l.castPhaseEnded,
+            body: castEndedText(l, _endedReason),
+          )
+        : describeCastError(l, _error ?? const KdError('unknown'));
     return Padding(
       padding: const EdgeInsets.fromLTRB(KdTokens.s20, KdTokens.s8, KdTokens.s20, KdTokens.s16),
       child: Column(
@@ -526,7 +684,9 @@ class _CastSendSheetState extends State<CastSendSheet> {
         children: [
           CastErrorView(info: info),
           const SizedBox(height: KdTokens.s24),
-          if (info.codeRelated)
+          if (ended)
+            const SizedBox.shrink()
+          else if (info.codeRelated)
             FilledButton(
               key: const ValueKey('cast-type-code'),
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
@@ -540,7 +700,7 @@ class _CastSendSheetState extends State<CastSendSheet> {
               onPressed: () => unawaited(_start()),
               child: Text(l.castRetry),
             ),
-          const SizedBox(height: KdTokens.s8),
+          if (!ended) const SizedBox(height: KdTokens.s8),
           OutlinedButton(
             key: const ValueKey('cast-close'),
             style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),

@@ -129,6 +129,7 @@ Future<void> launchDesktop({
         client: client,
         workspace: workspace,
         casts: client.cast,
+        kvm: client.kvm,
         secondScreens: client.secondScreen,
       ).start();
       // Last, so that the link that started the program finds everything it needs.

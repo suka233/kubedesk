@@ -136,7 +136,7 @@ Future<void> main(List<String> args) async {
       child: KdApp(
         navigatorKey: _navigatorKey,
         casts: client.cast,
-        home: HomeGate(casts: client.cast),
+        home: HomeGate(casts: client.cast, secondScreens: client.secondScreen),
       ),
     ),
   );

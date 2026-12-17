@@ -12,6 +12,9 @@ import '../../windowing/window_host.dart';
 import '../../windowing/workspace.dart';
 import '../nearby/cast_hub.dart';
 import '../nearby/cast_sender_panel.dart';
+import '../nearby/kvm/kvm_hub.dart';
+import '../nearby/kvm/kvm_indicator.dart';
+import '../nearby/kvm/kvm_invite_page.dart';
 import '../session/session_view_state.dart';
 import 'agent_confirmation_page.dart';
 import 'camera_request_page.dart';
@@ -47,6 +50,7 @@ class HostCoordinator {
     required this.client,
     required this.workspace,
     this.casts,
+    this.kvm,
     this.secondScreens,
     this.windowSize = const Size(440, 660),
     this.elevationWindowSize = const Size(440, 640),
@@ -60,6 +64,7 @@ class HostCoordinator {
   final KubeDeskClient client;
   final Workspace workspace;
   final CastApi? casts;
+  final KvmApi? kvm;
   final SecondScreenApi? secondScreens;
   final Size windowSize;
 
@@ -93,6 +98,13 @@ class HostCoordinator {
   /// The small window that says this computer casts, while it does; null until [start], when
   /// [sessionPanel] is off or where there is no casting.
   CastSenderPanel? castPanel;
+
+  /// The small window that says where the keyboard and mouse are, while input is shared; null
+  /// until [start], when [sessionPanel] is off or where there is no sharing.
+  KvmIndicator? kvmIndicator;
+
+  /// Size of the window that asks about an invitation to share keyboard and mouse.
+  static const Size kvmInviteWindowSize = Size(440, 640);
 
   StreamSubscription<IncomingRequest>? _subscription;
   StreamSubscription<IncomingCast?>? _castSubscription;
@@ -151,6 +163,13 @@ class HostCoordinator {
       )..start();
     }
     _subscription ??= client.incomingRequests.listen((r) => unawaited(_show(r)));
+    if (sessionPanel && kvmIndicator == null && kvm != null) {
+      kvmIndicator = KvmIndicator(
+        hub: KvmHub.of(kvm!),
+        workspace: workspace,
+        l10n: () => _l10n,
+      )..start();
+    }
     _castSubscription ??= casts?.receiverState
         .map((state) => state.current)
         .distinct((previous, next) => previous?.sessionId == next?.sessionId)
@@ -221,6 +240,8 @@ class HostCoordinator {
     panel = null;
     castPanel?.dispose();
     castPanel = null;
+    kvmIndicator?.dispose();
+    kvmIndicator = null;
     await Future.wait([for (final subscription in subscriptions) ?subscription?.cancel()]);
   }
 
@@ -629,6 +650,7 @@ class HostCoordinator {
   Future<void> _show(IncomingRequest request) async {
     final tracked = _TrackedRequest(request);
     final cast = request is CastOffer ? request : null;
+    final invite = request is KvmIncomingRequest ? request : null;
     var closed = false;
     unawaited(
       request.closed.then((_) {
@@ -641,10 +663,16 @@ class HostCoordinator {
     int? viewId;
     try {
       viewId = await workspace.openAuxWindow(
-        title: cast != null ? _l10n.castOfferWindowTitle : _l10n.hostWindowTitle,
+        title: invite != null
+            ? _l10n.kvmInviteWindowTitle
+            : cast != null
+            ? _l10n.castOfferWindowTitle
+            : _l10n.hostWindowTitle,
         // The note about the others who are already in, and the scam warning for a controller
         // never seen before, take some room.
-        size: cast != null
+        size: invite != null
+            ? kvmInviteWindowSize
+            : cast != null
             ? Size(
                 castOfferWindowSize.width,
                 castOfferWindowSize.height +
@@ -664,7 +692,9 @@ class HostCoordinator {
             if (id != null) workspace.closeAuxWindow(id);
           }
 
-          return cast != null
+          return invite != null
+              ? KvmInvitePage(request: tracked, incoming: invite, onClose: close)
+              : cast != null
               ? CastOfferPage(request: tracked, offer: cast, onClose: close)
               : IncomingRequestPage(request: tracked, onClose: close);
         },

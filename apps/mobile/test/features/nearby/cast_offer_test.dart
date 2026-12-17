@@ -59,7 +59,11 @@ void main() {
     expect(find.text('Main Display'), findsOneWidget);
     expect(find.text('Plays on this device'), findsOneWidget);
     expect(find.text('View only'), findsOneWidget);
-    expect(find.byKey(const ValueKey('host-sas')), findsOneWidget);
+    // The sender cannot show a security code, so there is none to compare.
+    expect(find.byKey(const ValueKey('host-sas')), findsNothing);
+    expect(find.text('SECURITY CODE'), findsNothing);
+    expect(find.text('ID'), findsOneWidget);
+    expect(find.text('FINGERPRINT'), findsOneWidget);
     expect(find.byKey(const ValueKey('cast-offer-first-contact')), findsOneWidget);
     expect(find.byKey(const ValueKey('cast-offer-replaces')), findsNothing);
     // What a remote session asks (the permissions) is not asked about a cast.
@@ -105,8 +109,6 @@ void main() {
     await offer(tester);
     await allow(tester);
     expect(_viewer, findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('cast-viewer-hide')));
-    await tester.pumpAndSettle();
     await offer(tester);
     expect(find.byKey(const ValueKey('cast-offer-replaces')), findsOneWidget);
     expect(find.text('Allowing ends the cast you are receiving now.'), findsOneWidget);

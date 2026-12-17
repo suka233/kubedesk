@@ -454,7 +454,7 @@ void main() {
 
     for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
       testWidgets(
-        'is not there on ${platform.name}, where there is no virtual display',
+        'is not there on ${platform.name}: the phone workspace is a Mac feature',
         (
           tester,
         ) async {
@@ -462,7 +462,6 @@ void main() {
           await pumpSettingsPage(tester);
           expect(find.byKey(key), findsNothing);
           expect(find.text(title), findsNothing);
-          expect(find.textContaining('virtual display'), findsNothing);
           // The rest of the section is untouched.
           expect(find.byKey(const ValueKey('settings-auto-record')), findsOneWidget);
         },
@@ -497,7 +496,7 @@ void main() {
 
   group('the remote virtual displays switch', () {
     const key = ValueKey('settings-remote-virtual-displays');
-    const title = 'Allow controllers to use virtual displays (experimental)';
+    const title = 'Allow controllers and second screens to use virtual displays (experimental)';
     final mac = TargetPlatformVariant.only(TargetPlatform.macOS);
 
     testWidgets('is off at first and says what it risks: nobody here sees the virtual screen', (
@@ -527,6 +526,15 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('also needs the Accessibility permission'), findsOneWidget);
+    }, variant: mac);
+
+    testWidgets('covers second screens as well', (tester) async {
+      await TestEnv.create(initial: settingsConfigured);
+      await pumpSettingsPage(tester);
+      expect(
+        find.textContaining('lets another device be a second screen of this computer'),
+        findsOneWidget,
+      );
     }, variant: mac);
 
     testWidgets('covers remote apps as well, and says what stays on this computer', (
@@ -610,7 +618,7 @@ void main() {
       expect(find.text('Set by your administrator'), findsOneWidget);
     }, variant: mac);
 
-    for (final platform in [TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.android]) {
+    for (final platform in [TargetPlatform.linux, TargetPlatform.android]) {
       testWidgets('is not there on ${platform.name}', (tester) async {
         await TestEnv.create(initial: settingsConfigured);
         await pumpSettingsPage(tester);
@@ -618,6 +626,58 @@ void main() {
         expect(find.text(title), findsNothing);
       }, variant: TargetPlatformVariant.only(platform));
     }
+
+    group('on Windows', () {
+      final windows = TargetPlatformVariant.only(TargetPlatform.windows);
+      const windowsTitle = 'Allow controllers and second screens to use virtual displays';
+
+      testWidgets('is there, off at first, and covers second screens as well as matching', (
+        tester,
+      ) async {
+        await TestEnv.create(initial: settingsConfigured);
+        await pumpSettingsPage(tester);
+        expect(find.byKey(key), findsOneWidget);
+        expect(find.text(windowsTitle), findsOneWidget);
+        expect(find.textContaining('another device can be a second screen'), findsOneWidget);
+        expect(find.textContaining('have the screen match its window'), findsOneWidget);
+        expect(find.textContaining('virtual display driver'), findsOneWidget);
+        // Windows has no private interface to warn about.
+        expect(find.textContaining('experimental'), findsNothing);
+        expect(_switch(tester, 'settings-remote-virtual-displays').value, isFalse);
+      }, variant: windows);
+
+      testWidgets('turns on and off through the core', (tester) async {
+        final env = await TestEnv.create(initial: settingsConfigured);
+        await pumpSettingsPage(tester);
+        await tester.tap(find.byKey(key));
+        await tester.pumpAndSettle();
+        expect(env.client.hostSecurity.allowRemoteVirtualDisplays, isTrue);
+        await tester.tap(find.byKey(key));
+        await tester.pumpAndSettle();
+        expect(env.client.hostSecurity.allowRemoteVirtualDisplays, isFalse);
+      }, variant: windows);
+
+      testWidgets('reads in Chinese in a narrow window', (tester) async {
+        await TestEnv.create(initial: settingsConfigured);
+        await pumpSettingsPage(tester, size: const Size(480, 7000), locale: const Locale('zh'));
+        expect(find.text('允许控制端和副屏使用虚拟显示器'), findsOneWidget);
+        expect(find.textContaining('其他设备也可以当这台电脑的副屏'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }, variant: windows);
+
+      testWidgets('an administrator can fix it', (tester) async {
+        final env = await TestEnv.create(initial: settingsConfigured);
+        env.client.simulateHostSecurity(
+          const HostSecuritySettings(
+            allowRemoteVirtualDisplays: true,
+            managed: {'allowRemoteVirtualDisplays'},
+          ),
+        );
+        await pumpSettingsPage(tester);
+        expect(tester.widget<Switch>(find.byKey(key)).onChanged, isNull);
+        expect(find.text('Set by your administrator'), findsOneWidget);
+      }, variant: windows);
+    });
 
     testWidgets('reads in Chinese and dark in a narrow window', (tester) async {
       await TestEnv.create(initial: settingsConfigured);
@@ -627,7 +687,7 @@ void main() {
         brightness: Brightness.dark,
         locale: const Locale('zh'),
       );
-      expect(find.text('允许控制端使用虚拟显示器（实验性）'), findsOneWidget);
+      expect(find.text('允许控制端和副屏使用虚拟显示器（实验性）'), findsOneWidget);
       expect(find.textContaining('坐在这台电脑前的人看不到'), findsOneWidget);
       expect(tester.takeException(), isNull);
     }, variant: mac);

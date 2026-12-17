@@ -2365,13 +2365,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get nearbySubtitle => '在身边的设备之间投屏、扩展屏幕、共用键盘和鼠标。';
 
   @override
-  String get nearbyComingSoon => '即将推出';
-
-  @override
   String get nearbySecondScreenTitle => '副屏';
 
   @override
-  String get nearbySecondScreenBody => '把平板、手机或另一台电脑当作这台设备的扩展屏。';
+  String get nearbySecondScreenBody => '把这台设备当作电脑多出来的一块屏。';
 
   @override
   String get nearbyKeyboardTitle => '键鼠跨屏';
@@ -2572,10 +2569,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get castErrorUnsupportedTitle => '暂不支持';
 
   @override
-  String get castErrorUnsupportedBody => '对方的版本还不能接收投屏，或这台设备暂时不能发起投屏。请把两台设备都更新到最新版本。';
-
-  @override
-  String get castErrorUnsupportedIosBody => '暂不支持从 iPhone/iPad 发起投屏。你仍然可以在它上面接收别人投来的画面。';
+  String get castErrorUnsupportedBody => '对方的版本还不能接收投屏，或这台设备没有可用的屏幕编码器。请把两台设备都更新到最新版本。';
 
   @override
   String get castErrorPolicyTitle => '投屏被策略禁止';
@@ -2721,9 +2715,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get castCancel => '取消';
 
   @override
-  String get castViewerMinimize => '收起画面';
-
-  @override
   String castBarStopSemantics(String name) {
     return '停止投屏给 $name';
   }
@@ -2751,6 +2742,46 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get castViewerCanControlShort => '可操作';
+
+  @override
+  String get castPhaseBroadcast => '等待开始直播…';
+
+  @override
+  String get castPhaseBroadcastBody => '点「开始直播」后开始投屏，可以在控制中心随时停止。';
+
+  @override
+  String castBarBroadcast(String name) {
+    return '等待开始直播 · $name';
+  }
+
+  @override
+  String castBarBroadcastSemantics(String name) {
+    return '开始向 $name 直播';
+  }
+
+  @override
+  String get castViewerStopTitle => '停止接收这次投屏？';
+
+  @override
+  String get castViewerStopBody => '这次投屏会结束，对方的画面不再显示在这里。';
+
+  @override
+  String get castViewerStopConfirm => '停止';
+
+  @override
+  String get castViewerKeepWatching => '继续观看';
+
+  @override
+  String get nearbyKvmOnlyDesktop => '键鼠跨屏只能在 Windows 和 Mac 电脑上设置。请在电脑上打开「附近设备」。';
+
+  @override
+  String get nearbyKvmOnlyDesktopTitle => '仅桌面端可用';
+
+  @override
+  String get castBroadcastPickerSemantics => '系统直播按钮';
+
+  @override
+  String get nearbyStatusBroadcast => '等待开始';
 
   @override
   String get serverSetupAddressLabel => '服务器地址';
@@ -3104,6 +3135,198 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get scanAdminNotAdminBody => '请先用管理员账号，在家里或公司内网登录 KubeDesk App，再扫码批准。';
+
+  @override
+  String get secondDisplayTitle => '当别人的副屏';
+
+  @override
+  String get secondDisplayBody => '连到另一台电脑，在这台设备上显示它多出来的一块屏。';
+
+  @override
+  String get secondDisplayAction => '连接一台电脑…';
+
+  @override
+  String get secondNeedsHostTitle => '这台设备只能当副屏';
+
+  @override
+  String get secondSessionsTitle => '正在使用的副屏';
+
+  @override
+  String secondSessionDisplay(String name) {
+    return '这台设备是 $name 的副屏';
+  }
+
+  @override
+  String secondSessionSide(String side, int width, int height) {
+    return '主屏$side · $width × $height';
+  }
+
+  @override
+  String get secondPhaseConnecting => '正在连接…';
+
+  @override
+  String get secondPhaseWaiting => '等待对方确认';
+
+  @override
+  String get secondPhaseLive => '使用中';
+
+  @override
+  String get secondPhaseReconnecting => '正在重连…';
+
+  @override
+  String get secondPhaseEnded => '已结束';
+
+  @override
+  String get secondStop => '停止';
+
+  @override
+  String get secondEndedLocal => '你已结束副屏。';
+
+  @override
+  String get secondEndedRemote => '对方结束了副屏。';
+
+  @override
+  String get secondEndedOther => '和对方设备的连接已断开。';
+
+  @override
+  String get secondSideLeft => '左侧';
+
+  @override
+  String get secondSideRight => '右侧';
+
+  @override
+  String get secondSideTop => '上方';
+
+  @override
+  String get secondSideBottom => '下方';
+
+  @override
+  String get secondSideMain => '主屏';
+
+  @override
+  String get secondSideDisplayPrompt => '这台设备放在对方主屏的哪一侧';
+
+  @override
+  String get secondSideHint => '鼠标从这条边移出去，就会到副屏上。';
+
+  @override
+  String get secondBecomeDialogTitle => '当一台电脑的副屏';
+
+  @override
+  String get secondBecomeComputer => '电脑';
+
+  @override
+  String get secondBecomeIdLabel => '设备 ID 或地址';
+
+  @override
+  String get secondBecomeNearby => '局域网里找到的';
+
+  @override
+  String get secondBecomeBook => '我的设备';
+
+  @override
+  String get secondBecomePassword => '密码';
+
+  @override
+  String get secondBecomePasswordHint => '对方电脑的密码。不填的话，要等对方点击允许。';
+
+  @override
+  String get secondBecomeStart => '连接';
+
+  @override
+  String secondBecomeConnecting(String name) {
+    return '正在连接 $name…';
+  }
+
+  @override
+  String secondBecomeWaiting(String name) {
+    return '等待 $name 确认…';
+  }
+
+  @override
+  String get secondBecomeNoHost => '请选择一台电脑，或输入它的 ID。';
+
+  @override
+  String get secondErrorNoDriverTitle => '没有虚拟显示驱动';
+
+  @override
+  String get secondErrorNoDriverBody => '要当主机的那台电脑没有安装虚拟显示驱动。';
+
+  @override
+  String get secondErrorDisabledTitle => '虚拟显示器已关闭';
+
+  @override
+  String get secondErrorDisabledBody => '请在做主机的那台电脑的设置里打开「允许控制端添加虚拟显示器」。';
+
+  @override
+  String get secondErrorPolicyTitle => '副屏被策略禁止';
+
+  @override
+  String get secondErrorPolicyBody => '管理员关闭了副屏功能。请联系管理员。';
+
+  @override
+  String get secondErrorBusyTitle => '已经在使用';
+
+  @override
+  String get secondErrorBusyBody => '那台电脑或设备正在用于另一块副屏。稍后再试。';
+
+  @override
+  String get secondErrorRejectedTitle => '对方拒绝了';
+
+  @override
+  String get secondErrorRejectedBody => '对方点了「拒绝」，或没有及时确认。先和对方说一声，再试一次。';
+
+  @override
+  String get secondErrorUnsupportedTitle => '这里暂不支持副屏';
+
+  @override
+  String get secondErrorUnsupportedBody => '对方的版本还不能这样用，或这个系统不能当主机。请把两台设备都更新到最新版本。';
+
+  @override
+  String get secondErrorUnknownTitle => '无法设置副屏';
+
+  @override
+  String get secondErrorUnknownBody => '连接时出了问题。请重试。';
+
+  @override
+  String get secondViewerExit => '退出副屏';
+
+  @override
+  String secondViewerReconnecting(String name) {
+    return '正在重新连接 $name…';
+  }
+
+  @override
+  String get secondViewerReconnectingBody => '副屏会保留一小会儿，连接一直没有恢复就会关闭。';
+
+  @override
+  String get secondViewerEnded => '副屏已结束';
+
+  @override
+  String get secondSupportPhoneBody => '手机和平板只能当电脑的副屏，不能把其他设备当副屏。';
+
+  @override
+  String get secondBecomeSearching => '正在寻找本地网络里的电脑…';
+
+  @override
+  String get secondBecomeNoneFound => '本地网络里没有找到电脑。可以在下面输入某台电脑的 ID。';
+
+  @override
+  String get secondBecomeSelected => '已选择';
+
+  @override
+  String get secondBecomeCancel => '取消';
+
+  @override
+  String get secondRetry => '重试';
+
+  @override
+  String get secondViewerHandle => '显示退出副屏的入口';
+
+  @override
+  String secondViewerTitle(String name) {
+    return '$name 的副屏';
+  }
 
   @override
   String get homeServerRetryNow => '立即重试';

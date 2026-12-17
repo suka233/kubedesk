@@ -2,6 +2,7 @@
 // picture is cut from, and the writing of the PNG. The tests that use it only run when
 // KD_SHOT_DIR names a folder to write to and a system font with Chinese glyphs exists
 // (KD_SHOT_FONT, default: a macOS one).
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -16,6 +17,7 @@ import 'package:kubedesk_mobile/shell/kd_app.dart';
 import '../features/account/_account_harness.dart';
 import '../support/cast_fakes.dart';
 import '../support/harness.dart';
+import '../support/second_screen_fakes.dart';
 
 final shotDir = Platform.environment['KD_SHOT_DIR'];
 final _fontPath =
@@ -210,4 +212,82 @@ Future<MockKubeDeskClient> startMockShot(
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 500));
   return client;
+}
+
+/// A page as the app shows it when it was opened from another one: pushed on a blank page, so that
+/// it has the way back in its bar. Used as the `home` of the starters below.
+Widget Function(BuildContext) asRoute(Widget Function(BuildContext) page) =>
+    (context) => _Pushed(page: page);
+
+class _Pushed extends StatefulWidget {
+  const _Pushed({required this.page});
+
+  final Widget Function(BuildContext) page;
+
+  @override
+  State<_Pushed> createState() => _PushedState();
+}
+
+class _PushedState extends State<_Pushed> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (route) =>
+                Theme(data: _withLabelFont(Theme.of(route)), child: widget.page(route)),
+          ),
+        ),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => const ColoredBox(color: Color(0x00000000));
+}
+
+/// The same as [startMockShot] for the pages that show second screens: the client's second
+/// screens are [fake], and [platform] is what it says it runs on.
+Future<FakeSecondScreen> startSecondShot(
+  WidgetTester tester,
+  Widget Function(BuildContext) home, {
+  FakeSecondScreen? fake,
+  required LanguageSetting language,
+  required ThemeSetting theme,
+  Size size = const Size(390, 844),
+  double textScale = 1,
+  DevicePlatform platform = DevicePlatform.android,
+}) async {
+  final api = fake ?? FakeSecondScreen();
+  addTearDown(api.dispose);
+  final settings = AppSettings(serverAddress: kTestServer, language: language, theme: theme);
+  final client = await pumpMobileApp(
+    tester,
+    const SizedBox.shrink(),
+    settings: settings,
+    account: null,
+    platform: platform,
+    devicePixelRatio: 2,
+    size: size,
+    textScale: textScale,
+    createClient: (options) => FakeSecondScreenClient(api, options: options),
+  );
+  await tester.pumpWidget(
+    RepaintBoundary(
+      key: _boundary,
+      child: KdApp(
+        casts: client.cast,
+        home: Builder(
+          builder: (context) =>
+              Theme(data: _withLabelFont(Theme.of(context)), child: home(context)),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+  return api;
 }

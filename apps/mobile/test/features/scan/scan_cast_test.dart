@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kubedesk_mobile/features/scan/scan_page.dart';
+import 'package:kubedesk_mobile/shell/routes.dart';
 
 import '../../support/cast_fakes.dart';
+import '../../support/harness.dart';
 import 'fake_backend.dart';
 import 'scan_support.dart';
 
@@ -21,6 +25,13 @@ Future<(FakeCast, FakeScannerBackend)> _open(
     createClient: (options) => FakeCastClient(fake, options: options),
   );
   return (fake, backend);
+}
+
+void _noAnimations(WidgetTester tester) {
+  tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+    disableAnimations: true,
+  );
+  addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
 }
 
 void main() {
@@ -120,5 +131,110 @@ void main() {
     await tester.pumpAndSettle();
     expect(fake.started, isEmpty);
     expect(find.textContaining('Nothing can be cast from this device'), findsOneWidget);
+  });
+
+  group('on an iPhone or iPad', () {
+    /// The scanner as the page opens it, so that what follows it is the page's doing.
+    Future<(FakeCast, FakeScannerBackend)> openOnIos(WidgetTester tester) async {
+      _noAnimations(tester);
+      final fake = FakeCast(broadcast: true);
+      final backend = FakeScannerBackend();
+      await pumpMobileApp(
+        tester,
+        Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => unawaited(
+                  AppRoutes.openScan(
+                    context,
+                    intent: ScanIntent.cast,
+                    backendFactory: () => backend,
+                  ),
+                ),
+                child: const Text('open scanner'),
+              ),
+            ),
+          ),
+        ),
+        platform: DevicePlatform.ios,
+        createClient: (options) => FakeCastClient(fake, options: options),
+      );
+      await tester.tap(find.text('open scanner'));
+      await tester.pumpAndSettle();
+      return (fake, backend);
+    }
+
+    testWidgets(
+      'a scanned code prepares the cast, and the broadcast step comes after the scanner',
+      (
+        tester,
+      ) async {
+        final (fake, backend) = await openOnIos(tester);
+        backend.emit(_code);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(fake.started.single.target.id, 'living-room');
+        // The scanner is gone and the step that waits for the system button is up.
+        expect(find.byType(ScanPage), findsNothing);
+        expect(find.text('Waiting for the broadcast to start…'), findsWidgets);
+        expect(find.byKey(const ValueKey('cast-broadcast-picker')), findsOneWidget);
+
+        fake.active.single.moveTo(CastSendingPhase.connecting);
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        fake.goLive();
+        await tester.pumpAndSettle();
+        expect(find.text('Casting to Living Room PC'), findsWidgets);
+        await tester.tap(find.byKey(const ValueKey('cast-done')));
+        await tester.pumpAndSettle();
+        await fake.stopSending();
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets('cancelling the step stops what the scan prepared', (tester) async {
+      final (fake, backend) = await openOnIos(tester);
+      backend.emit(_code);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byKey(const ValueKey('cast-broadcast-cancel')));
+      await tester.pumpAndSettle();
+      expect(fake.active, isEmpty);
+      expect(find.byKey(const ValueKey('cast-broadcast-cancel')), findsNothing);
+    });
+
+    testWidgets('a code that cannot start a cast is told as it is anywhere', (tester) async {
+      _noAnimations(tester);
+      final fake = FakeCast(broadcast: false);
+      final backend = FakeScannerBackend();
+      await pumpMobileApp(
+        tester,
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => unawaited(
+              AppRoutes.openScan(context, intent: ScanIntent.cast, backendFactory: () => backend),
+            ),
+            child: const Text('open scanner'),
+          ),
+        ),
+        platform: DevicePlatform.ios,
+        createClient: (options) => FakeCastClient(fake, options: options),
+      );
+      await tester.tap(find.text('open scanner'));
+      await tester.pumpAndSettle();
+      backend.emit(_code);
+      await tester.pump(const Duration(milliseconds: 50));
+      fake.fail(KdErrorCode.castUnsupported);
+      await tester.pumpAndSettle();
+      expect(find.text("Casting isn't supported here"), findsOneWidget);
+      expect(
+        find.textContaining('no screen encoder it can use'),
+        findsOneWidget,
+      );
+    });
   });
 }

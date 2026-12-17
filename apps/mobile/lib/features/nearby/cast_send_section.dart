@@ -388,6 +388,9 @@ class _SendingList extends StatelessWidget {
                 key: ValueKey('cast-sending-${cast.id}'),
                 cast: cast,
                 phase: tracker.phaseOf(cast.id),
+                onOpen: () => unawaited(
+                  showCastSendSheet(context, tracker: tracker, existing: cast),
+                ),
               ),
           ],
         ),
@@ -397,10 +400,13 @@ class _SendingList extends StatelessWidget {
 }
 
 class _SendingRow extends StatelessWidget {
-  const _SendingRow({super.key, required this.cast, required this.phase});
+  const _SendingRow({super.key, required this.cast, required this.phase, required this.onOpen});
 
   final CastSending cast;
   final CastSendingPhase phase;
+
+  /// Opens the step the cast is at; a cast that waits for the broadcast is started from there.
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -410,6 +416,7 @@ class _SendingRow extends StatelessWidget {
     final name = cast.target.name;
     final live = phase == CastSendingPhase.live;
     final title = switch (phase) {
+      CastSendingPhase.waitingBroadcast => l.castPhaseBroadcast,
       CastSendingPhase.connecting => l.castPhaseConnecting(name),
       CastSendingPhase.waitingApproval => l.castPhaseWaiting(name),
       CastSendingPhase.live => l.castPhaseLive(name),
@@ -420,63 +427,69 @@ class _SendingRow extends StatelessWidget {
       cast.source.name,
       if (live && screen != null) l.castContentSize(screen.pixelWidth, screen.pixelHeight),
     ].join(' · ');
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 68),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16, vertical: KdTokens.s8),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: live ? t.successSoft : t.accentSoft,
-                borderRadius: BorderRadius.circular(KdTokens.rControl),
-              ),
-              child: live
-                  ? Icon(Icons.cast_connected_rounded, size: 21, color: t.success)
-                  : const Padding(
-                      padding: EdgeInsets.all(11),
-                      child: CircularProgressIndicator(strokeWidth: 2.5),
-                    ),
-            ),
-            const SizedBox(width: KdTokens.s12),
-            Expanded(
-              child: Semantics(
-                liveRegion: true,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodyLarge!.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: t.textPrimary,
+    final waitingBroadcast = phase == CastSendingPhase.waitingBroadcast;
+    return InkWell(
+      onTap: waitingBroadcast ? onOpen : null,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 68),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16, vertical: KdTokens.s8),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: live ? t.successSoft : t.accentSoft,
+                  borderRadius: BorderRadius.circular(KdTokens.rControl),
+                ),
+                child: live
+                    ? Icon(Icons.cast_connected_rounded, size: 21, color: t.success)
+                    : waitingBroadcast
+                    ? Icon(Icons.sensors_rounded, size: 21, color: t.accent)
+                    : const Padding(
+                        padding: EdgeInsets.all(11),
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
                       ),
-                    ),
-                    Text(
-                      detail,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall!.copyWith(color: t.textTertiary),
-                    ),
-                  ],
+              ),
+              const SizedBox(width: KdTokens.s12),
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodyLarge!.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: t.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        detail,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodySmall!.copyWith(color: t.textTertiary),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: KdTokens.s8),
-            TextButton(
-              key: ValueKey('cast-stop-${cast.id}'),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(64, kdMinTouchTarget),
-                foregroundColor: t.danger,
+              const SizedBox(width: KdTokens.s8),
+              TextButton(
+                key: ValueKey('cast-stop-${cast.id}'),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(64, kdMinTouchTarget),
+                  foregroundColor: t.danger,
+                ),
+                onPressed: () => unawaited(cast.stop()),
+                child: Text(waitingBroadcast ? l.castCancel : l.castStopShort),
               ),
-              onPressed: () => unawaited(cast.stop()),
-              child: Text(l.castStopShort),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

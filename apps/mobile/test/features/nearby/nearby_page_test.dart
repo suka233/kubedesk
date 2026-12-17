@@ -73,18 +73,23 @@ void main() {
   });
 
   group('page', () {
-    testWidgets('has the cast card and a placeholder for each feature to come', (tester) async {
-      await _openNearby(tester);
-      expect(find.byKey(const ValueKey('nearby-cast')), findsOneWidget);
-      expect(find.byKey(const ValueKey('nearby-second-screen')), findsOneWidget);
-      expect(find.byKey(const ValueKey('nearby-keyboard')), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('nearby-keyboard')),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('Coming soon'), findsNWidgets(2));
-    });
+    testWidgets(
+      'has the cast card, the second screen card and the card of keyboard and mouse sharing',
+      (tester) async {
+        await _openNearby(tester);
+        expect(find.byKey(const ValueKey('nearby-cast')), findsOneWidget);
+        expect(find.byKey(const ValueKey('nearby-second-screen')), findsOneWidget);
+        expect(find.byKey(const ValueKey('nearby-keyboard')), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('nearby-keyboard')),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        // Nothing on the page is still to come: the one is set up here, the other on a computer.
+        expect(find.text('Coming soon'), findsNothing);
+        expect(find.text('Desktop only'), findsOneWidget);
+      },
+    );
 
     testWidgets('lists the devices in groups with what they say about receiving', (tester) async {
       await _openNearby(tester);

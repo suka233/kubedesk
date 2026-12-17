@@ -276,6 +276,7 @@ class _WindowShellState extends State<WindowShell> {
                   withToolbar:
                       tab != null &&
                       tab.cast == null &&
+                      tab.secondScreen == null &&
                       (tab.kind == TabKind.session || tab.kind == TabKind.display),
                 ),
             ],

@@ -542,7 +542,7 @@ class _CastDialogState extends State<CastDialog> {
   Widget _failure(BuildContext context) {
     final t = context.kd;
     final text = Theme.of(context).textTheme;
-    final info = describeCastError(context.l10n, _error ?? '', fromIos: localIsIos);
+    final info = describeCastError(context.l10n, _error ?? '');
     return Semantics(
       container: true,
       liveRegion: true,
@@ -577,7 +577,7 @@ class _CastDialogState extends State<CastDialog> {
 
   List<Widget> _failureActions(BuildContext context) {
     final l = context.l10n;
-    final info = describeCastError(l, _error ?? '', fromIos: localIsIos);
+    final info = describeCastError(l, _error ?? '');
     final retry = info.codeRelated
         ? FilledButton(
             key: const ValueKey('cast-change-code'),

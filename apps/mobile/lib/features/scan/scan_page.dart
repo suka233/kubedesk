@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,7 +7,6 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../account/account_support.dart';
-import '../cast/ios_broadcast.dart';
 import '../connect/connect_flow.dart';
 import '../nearby/cast_error_view.dart';
 import '../nearby/cast_texts.dart';
@@ -214,10 +212,11 @@ class _ScanPageState extends State<ScanPage>
       final sending = await attempt.result;
       _castAttempt = null;
       if (!mounted) return;
-      if (Platform.isIOS) {
-        // iOS only sends after the user starts the system broadcast.
-        await showIosBroadcast(context, sending);
-        if (mounted) Navigator.of(context).pop();
+      if (sending.currentState.phase == CastSendingPhase.waitingBroadcast) {
+        // An iPhone or iPad sends after the person starts the system broadcast: the scanner
+        // leaves with the prepared cast, and the page that opened it shows that step.
+        unawaited(HapticFeedback.mediumImpact());
+        Navigator.of(context).pop(sending);
         return;
       }
       unawaited(HapticFeedback.mediumImpact());
@@ -233,7 +232,7 @@ class _ScanPageState extends State<ScanPage>
       final retry = await showKdSheet<bool>(
         context,
         builder: (context) => _CastScanFailure(
-          info: describeCastError(context.l10n, error, fromIos: localIsIos),
+          info: describeCastError(context.l10n, error),
         ),
       );
       if (!mounted) return;

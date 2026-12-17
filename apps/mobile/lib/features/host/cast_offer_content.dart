@@ -94,8 +94,8 @@ class CastOfferContent extends StatelessWidget {
             title: l.castOfferReplaces,
           ),
         ],
-        const SizedBox(height: KdTokens.s12),
-        HostSecurityCode(sas: offer.sas),
+        // There is no security code to compare: the sender cannot show one, so the page leaves it
+        // out and tells the device by its ID and fingerprint.
         const SizedBox(height: KdTokens.s12),
         KdCard(
           padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16, vertical: 14),

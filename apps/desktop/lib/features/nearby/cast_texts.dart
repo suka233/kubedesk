@@ -26,9 +26,7 @@ class CastErrorInfo {
 }
 
 /// The message for [error], one of the seven reasons a cast does not start, or a general one.
-/// [fromIos] is true on an iPhone or iPad, where "not supported" means that sending from it is
-/// not there yet.
-CastErrorInfo describeCastError(AppLocalizations l, Object error, {bool fromIos = false}) {
+CastErrorInfo describeCastError(AppLocalizations l, Object error) {
   final code = error is KdError ? error.code : null;
   return switch (code) {
     KdErrorCode.castCodeWrong => CastErrorInfo(
@@ -61,7 +59,7 @@ CastErrorInfo describeCastError(AppLocalizations l, Object error, {bool fromIos 
       icon: Icons.do_not_disturb_on_outlined,
       tone: KdTone.neutral,
       title: l.castErrorUnsupportedTitle,
-      body: fromIos ? l.castErrorUnsupportedIosBody : l.castErrorUnsupportedBody,
+      body: l.castErrorUnsupportedBody,
     ),
     KdErrorCode.castPolicyDenied => CastErrorInfo(
       icon: Icons.policy_outlined,
@@ -100,10 +98,6 @@ String castEndedText(AppLocalizations l, String? reason) => switch (reason) {
 
 /// The platform of a device named by the wire name that a cast target carries.
 DevicePlatform castPlatform(String name) => DevicePlatform.fromName(name) ?? DevicePlatform.unknown;
-
-/// Whether this computer is an iPhone or iPad (it never is on the desktop, but the text follows
-/// the platform the client reports).
-bool get localIsIos => KubeDeskClient.instance.localDevice.platform == DevicePlatform.ios;
 
 /// Where a cast goes: a device that was found on the local network, or one that is reached
 /// through the server.

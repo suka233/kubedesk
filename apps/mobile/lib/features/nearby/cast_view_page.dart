@@ -8,6 +8,8 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shell/mobile_prefs.dart' show TouchMode;
+import '../../shell/mobile_theme.dart';
+import '../../shell/screen_awake.dart';
 import '../session/remote_surface.dart';
 import '../session/session_live.dart';
 import '../session/touch_engine.dart';
@@ -59,8 +61,8 @@ const Duration kCastBarStay = Duration(seconds: 4);
 /// by itself. When the sender allows it the picture can be operated, with the touch gestures of a
 /// remote session; otherwise a finger can still zoom and move the picture.
 ///
-/// Leaving the page (the bar's button or the back gesture) only hides the picture; stopping the
-/// cast is its own button.
+/// Going back asks whether to stop receiving: the cast does not go on out of sight, where the
+/// sender would take it for being watched. The screen stays on while the picture is there.
 class CastViewPage extends StatefulWidget {
   const CastViewPage({super.key, required this.incoming, this.barStays = kCastBarStay});
 
@@ -98,6 +100,7 @@ class _CastViewPageState extends State<CastViewPage> {
     )..viewOnly = !_canOperate;
     _live.viewOnly.addListener(_onViewOnly);
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
+    unawaited(ScreenAwake.hold());
     _restartTimer();
   }
 
@@ -109,6 +112,7 @@ class _CastViewPageState extends State<CastViewPage> {
     _live.dispose();
     _view.dispose();
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    unawaited(ScreenAwake.release());
     super.dispose();
   }
 
@@ -156,7 +160,51 @@ class _CastViewPageState extends State<CastViewPage> {
     } on Object {
       // The cast was over already.
     }
-    if (mounted) unawaited(Navigator.of(context).maybePop());
+    if (!mounted) return;
+    // Taken out of the way of the back button, which would ask again.
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+  }
+
+  /// Back asks first; the answer "stop" ends the cast and leaves, "keep watching" stays.
+  Future<void> _askToStop() async {
+    _showBar();
+    final stop = await showDialog<bool>(
+      context: context,
+      builder: (dialog) {
+        final l = dialog.l10n;
+        final t = dialog.kd;
+        return KdDialog(
+          title: l.castViewerStopTitle,
+          icon: Icons.stop_circle_outlined,
+          tone: KdTone.warning,
+          maxWidth: 420,
+          actions: [
+            TextButton(
+              key: const ValueKey('cast-viewer-stop-confirm'),
+              style: TextButton.styleFrom(
+                foregroundColor: t.danger,
+                minimumSize: const Size(0, kdMinTouchTarget),
+              ),
+              onPressed: () => Navigator.of(dialog).pop(true),
+              child: Text(l.castViewerStopConfirm),
+            ),
+            FilledButton(
+              key: const ValueKey('cast-viewer-keep'),
+              autofocus: true,
+              style: FilledButton.styleFrom(minimumSize: const Size(0, kdMinTouchTarget)),
+              onPressed: () => Navigator.of(dialog).pop(false),
+              child: Text(l.castViewerKeepWatching),
+            ),
+          ],
+          child: Text(
+            l.castViewerStopBody,
+            style: Theme.of(dialog).textTheme.bodyMedium!.copyWith(color: t.textSecondary),
+          ),
+        );
+      },
+    );
+    if (stop ?? false) await _stop();
   }
 
   void _leave() => unawaited(Navigator.of(context).maybePop());
@@ -164,61 +212,71 @@ class _CastViewPageState extends State<CastViewPage> {
   @override
   Widget build(BuildContext context) {
     final t = context.kd;
-    return Scaffold(
-      key: const ValueKey('cast-view-page'),
-      backgroundColor: t.videoBackdrop,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: _onDown,
-            onPointerMove: _onMove,
-            onPointerUp: _onUp,
-            onPointerCancel: (e) => _downs.remove(e.pointer),
-            child: RemoteSurface(
-              session: _incoming.session,
-              live: _live,
-              view: _view,
-              engine: _engine,
-              showRemoteCursor: _canOperate,
+    return ListenableBuilder(
+      listenable: _live.state,
+      builder: (context, child) => PopScope(
+        // Once the cast is over there is nothing to ask about.
+        canPop: _live.state.value.isClosed,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_askToStop());
+        },
+        child: child!,
+      ),
+      child: Scaffold(
+        key: const ValueKey('cast-view-page'),
+        backgroundColor: t.videoBackdrop,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: _onDown,
+              onPointerMove: _onMove,
+              onPointerUp: _onUp,
+              onPointerCancel: (e) => _downs.remove(e.pointer),
+              child: RemoteSurface(
+                session: _incoming.session,
+                live: _live,
+                view: _view,
+                engine: _engine,
+                showRemoteCursor: _canOperate,
+              ),
             ),
-          ),
-          ListenableBuilder(
-            listenable: Listenable.merge([_live.displays, _live.frames, _live.state]),
-            builder: (context, _) => _Status(
-              live: _live,
-              session: _incoming.session,
-              onLeave: _leave,
+            ListenableBuilder(
+              listenable: Listenable.merge([_live.displays, _live.frames, _live.state]),
+              builder: (context, _) => _Status(
+                live: _live,
+                session: _incoming.session,
+                onLeave: _leave,
+              ),
             ),
-          ),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.all(KdTokens.s12),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 560),
-                    child: IgnorePointer(
-                      ignoring: !_barShown,
-                      child: AnimatedSlide(
-                        duration: KdTokens.medium,
-                        curve: KdTokens.curve,
-                        offset: _barShown ? Offset.zero : const Offset(0, -1.4),
-                        child: AnimatedOpacity(
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.all(KdTokens.s12),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 560),
+                      child: IgnorePointer(
+                        ignoring: !_barShown,
+                        child: AnimatedSlide(
                           duration: KdTokens.medium,
-                          opacity: _barShown ? 1 : 0,
-                          child: CastViewerBar(
-                            name: _incoming.fromName,
-                            source: _incoming.sourceName,
-                            canOperate: _canOperate,
-                            onStop: () => unawaited(_stop()),
-                            onLeave: _leave,
-                            onInteract: _showBar,
+                          curve: KdTokens.curve,
+                          offset: _barShown ? Offset.zero : const Offset(0, -1.4),
+                          child: AnimatedOpacity(
+                            duration: KdTokens.medium,
+                            opacity: _barShown ? 1 : 0,
+                            child: CastViewerBar(
+                              name: _incoming.fromName,
+                              source: _incoming.sourceName,
+                              canOperate: _canOperate,
+                              onStop: () => unawaited(_stop()),
+                              onInteract: _showBar,
+                            ),
                           ),
                         ),
                       ),
@@ -227,8 +285,8 @@ class _CastViewPageState extends State<CastViewPage> {
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -245,43 +303,52 @@ class _Status extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final t = context.kd;
     final text = Theme.of(context).textTheme;
     final closed = live.state.value.isClosed;
     final hasPicture = live.currentDisplay != null || session.latestFrame != null;
     if (!closed && hasPicture) return const SizedBox.shrink();
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(KdTokens.s24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (closed)
-              Icon(Icons.cast_rounded, size: 32, color: t.textTertiary)
-            else
-              const SizedBox.square(
-                dimension: 28,
-                child: CircularProgressIndicator(strokeWidth: 3),
+    // The picture is dark in either theme, so what is said over it is in the dark theme's
+    // colours, and not hard to read in the light one.
+    return Theme(
+      data: mobileTheme(KdTheme.dark()),
+      child: Builder(
+        builder: (context) {
+          final t = context.kd;
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(KdTokens.s24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (closed)
+                    Icon(Icons.cast_rounded, size: 32, color: t.textTertiary)
+                  else
+                    const SizedBox.square(
+                      dimension: 28,
+                      child: CircularProgressIndicator(strokeWidth: 3),
+                    ),
+                  const SizedBox(height: KdTokens.s16),
+                  Text(
+                    closed ? l.castViewerEnded : l.castViewerWaiting,
+                    textAlign: TextAlign.center,
+                    style: text.titleMedium!.copyWith(color: t.textSecondary),
+                  ),
+                  if (closed) ...[
+                    const SizedBox(height: KdTokens.s16),
+                    OutlinedButton(onPressed: onLeave, child: Text(l.actionClose)),
+                  ],
+                ],
               ),
-            const SizedBox(height: KdTokens.s16),
-            Text(
-              closed ? l.castViewerEnded : l.castViewerWaiting,
-              textAlign: TextAlign.center,
-              style: text.titleMedium!.copyWith(color: t.textSecondary),
             ),
-            if (closed) ...[
-              const SizedBox(height: KdTokens.s16),
-              OutlinedButton(onPressed: onLeave, child: Text(l.actionClose)),
-            ],
-          ],
-        ),
+          );
+        },
       ),
     );
   }
 }
 
 /// The small bar over a received cast: where it comes from, whether it can be operated, and the
-/// buttons to hide the picture or to stop receiving.
+/// button to stop receiving.
 class CastViewerBar extends StatelessWidget {
   const CastViewerBar({
     super.key,
@@ -289,7 +356,6 @@ class CastViewerBar extends StatelessWidget {
     required this.source,
     required this.canOperate,
     required this.onStop,
-    required this.onLeave,
     this.onInteract,
   });
 
@@ -297,7 +363,6 @@ class CastViewerBar extends StatelessWidget {
   final String source;
   final bool canOperate;
   final VoidCallback onStop;
-  final VoidCallback onLeave;
 
   /// A button of the bar was touched: the bar stays up.
   final VoidCallback? onInteract;
@@ -366,17 +431,6 @@ class CastViewerBar extends StatelessWidget {
                     ),
                   ],
                 ),
-              ),
-              KdIconButton(
-                key: const ValueKey('cast-viewer-hide'),
-                icon: Icons.close_fullscreen_rounded,
-                tooltip: l.castViewerMinimize,
-                size: kdMinTouchTarget,
-                iconSize: 20,
-                onPressed: () {
-                  onInteract?.call();
-                  onLeave();
-                },
               ),
               Semantics(
                 button: true,

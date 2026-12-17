@@ -256,21 +256,6 @@ void main() {
       });
     }
 
-    testWidgets('on an iPhone "not supported" says that sending from it is not there yet', (
-      tester,
-    ) async {
-      final fake = await _open(tester, platform: DevicePlatform.ios);
-      await _openSheet(tester, 'living-room');
-      await tester.tap(find.byKey(const ValueKey('cast-start')));
-      await _settle(tester);
-      fake.fail(KdErrorCode.castUnsupported);
-      await tester.pumpAndSettle();
-      expect(
-        find.textContaining("Casting from an iPhone or iPad isn't supported yet"),
-        findsOneWidget,
-      );
-    });
-
     testWidgets('an unknown failure is told plainly', (tester) async {
       final fake = await _open(tester);
       await _openSheet(tester, 'living-room');

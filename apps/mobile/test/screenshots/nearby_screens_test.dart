@@ -306,16 +306,6 @@ void main() {
       }, skip: !canShoot);
     }
 
-    testWidgets('error unsupported on an iPhone ($look)', (tester) async {
-      final fake = await start(tester, platform: DevicePlatform.ios);
-      await _openSheet(tester, 'living-room');
-      await _start(tester);
-      fake.fail(KdErrorCode.castUnsupported);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await _shot(tester, 'mobile-cast-error-unsupported-ios-$look');
-    }, skip: !canShoot);
-
     testWidgets('landscape and tablets ($look)', (tester) async {
       final fake = await start(tester, size: _landscape);
       await _shot(tester, 'mobile-nearby-landscape-$look');

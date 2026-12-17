@@ -2689,11 +2689,16 @@
     "description": "Second way out when the desktop portal is missing."
   },
   "hostSupportSettingsNote": "Settings for being controlled, such as passwords and approval, appear here once this computer can be controlled.",
-  "settingsHostSecRemoteVirtualTitle": "Allow controllers to use virtual displays (experimental)",
+  "settingsHostSecRemoteVirtualTitle": "Allow controllers and second screens to use virtual displays (experimental)",
   "@settingsHostSecRemoteVirtualTitle": {
-    "description": "macOS only. Switch that lets a desktop controller use virtual displays on this computer: add one, or make the screen match its window"
+    "description": "macOS only. Switch that lets a desktop controller or a second screen use virtual displays on this computer: add one, make the screen match its window, or extend this computer's desktop to another device"
   },
-  "settingsHostSecRemoteVirtualHint": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app's windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer's screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",
+  "settingsHostSecRemoteVirtualTitleWindows": "Allow controllers and second screens to use virtual displays",
+  "@settingsHostSecRemoteVirtualTitleWindows": {
+    "description": "Windows only. Same switch as the macOS one, without the experimental note: the virtual display driver is a supported component"
+  },
+  "settingsHostSecRemoteVirtualHintWindows": "When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver, which is installed with KubeDesk. Off by default.",
+  "settingsHostSecRemoteVirtualHint": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app's windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer's screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nThe same switch lets another device be a second screen of this computer: a virtual screen is added next to the main one and shown on that device.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",
   "settingsHostSecMatchRestoreTitle": "Quick restore during window matching",
   "@settingsHostSecMatchRestoreTitle": {
     "description": "macOS only. Read-only row below the virtual displays switch: the shortcut shown next to it, and the button on the Mac's real screen, put everything back while a controller has the screen matching its window"
@@ -3126,6 +3131,208 @@
       }
     }
   },
+  "kvmSwitchTitle": "Share keyboard and mouse",
+  "kvmSwitchBody": "When on, several computers share one keyboard and mouse: move the pointer over the edge of the screen and it carries on at the computer next to it.",
+  "kvmOffNote": "While it is off, this computer does not capture its keyboard and mouse and does not receive anybody's input.",
+  "kvmStatusIdle": "Idle",
+  "kvmStatusSending": "Input handed to {name}",
+  "@kvmStatusSending": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmStatusReceiving": "Receiving input from {name}",
+  "@kvmStatusReceiving": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmPeerUnknown": "another device",
+  "kvmCaptureOnlyTitle": "This system can only receive",
+  "kvmCaptureOnlyBody": "This computer can receive the keyboard and mouse of other computers, but it can't hand its own keyboard and mouse to them yet.",
+  "kvmMembersTitle": "Devices in the group",
+  "kvmMemberThis": "This computer",
+  "kvmMemberOffline": "Offline",
+  "kvmMemberDirect": "Direct",
+  "kvmMemberRelay": "Relay only",
+  "kvmMemberRelayTip": "Only a relayed route exists. Sharing needs a direct connection.",
+  "kvmHandTo": "Hand over",
+  "kvmHandToTip": "Hand the keyboard and mouse to {name}",
+  "@kvmHandToTip": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmTakeBack": "Take back",
+  "kvmRemove": "Remove {name}",
+  "@kvmRemove": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmMembersEmptyTitle": "No other device has joined",
+  "kvmMembersEmptyBody": "Invite a device below. It shows up here once the other side accepts. Turn on keyboard and mouse sharing on that computer too.",
+  "kvmCandidatesTitle": "Devices you can invite",
+  "kvmCandidatesNone": "No computer to invite right now. Turn on keyboard and mouse sharing on the other computer, and check that both are on the same network.",
+  "kvmInvite": "Invite",
+  "kvmInvited": "Waiting for them to accept…",
+  "kvmInviteAgain": "Invite again",
+  "kvmSameAccount": "Same account",
+  "kvmGroupFullNote": "A group has at most 4 devices. Remove one before inviting another.",
+  "kvmLayoutTitle": "Arrangement",
+  "kvmLayoutBody": "Drag the screens to where they really stand, like the display arrangement of the system. A screen snaps to the edge of another when you let go. Move the pointer over a shared edge to carry on at that device.",
+  "kvmLayoutKeyboard": "With the keyboard: select a screen, press Space to pick it up, move it with the arrow keys and press Space again to put it down. Esc cancels.",
+  "kvmLayoutThis": "This computer",
+  "kvmLayoutScreen": "Screen {n}",
+  "@kvmLayoutScreen": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "kvmLayoutScreenLabel": "{name}, {screen}, {width} × {height}",
+  "@kvmLayoutScreenLabel": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "screen": {
+        "type": "String"
+      },
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "kvmLayoutAuto": "Line them up",
+  "kvmLayoutFloating": "A screen can't stand on its own. It has to touch another screen.",
+  "kvmLayoutDisconnected": "That would cut some screens off from the others. Every screen has to be connected to the rest.",
+  "kvmLayoutNoRoom": "There is no room for it there. It went back.",
+  "kvmLayoutSplit": "Some screens are not connected to the others yet. Drag them next to the rest.",
+  "kvmLayoutPickedUp": "Picked up. Move it with the arrow keys, Space puts it down.",
+  "kvmSettingsTitle": "Settings",
+  "kvmHotkeyTitle": "Emergency release shortcut",
+  "kvmHotkeyBody": "While the keyboard and mouse are on another device, this brings them back at once.",
+  "kvmHotkeyRecord": "Record new",
+  "kvmHotkeyRecording": "Press the new keys…",
+  "kvmHotkeyNeedsModifier": "Include at least one of Ctrl, Alt, Shift or Cmd, plus one other key.",
+  "kvmHotkeyKeyUnsupported": "That key can't be used. Try another one.",
+  "kvmHotkeyRejected": "That shortcut can't be used. Try another one.",
+  "kvmModifierTitle": "Hold Shift to switch",
+  "kvmModifierBody": "The pointer only carries on at the next device when Shift is held as it reaches the edge. Keeps you from slipping off by accident.",
+  "kvmTranslateTitle": "Match typed characters",
+  "kvmTranslateBody": "Off: keys are matched by their position (best for shortcuts and games). On: printable keys type the same character the keyboard shows, which helps when the layouts differ. Dead keys and input methods work better with it off.",
+  "kvmSwapTitle": "Swap Ctrl and Command with {name}",
+  "@kvmSwapTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmSwapBody": "The Ctrl key of Windows works as Command on the Mac, so copy and paste feel the same on both.",
+  "kvmLeave": "Leave group",
+  "kvmLeaveBody": "This computer stops sharing its keyboard and mouse with the group.",
+  "kvmLeaveConfirmTitle": "Leave the group?",
+  "kvmLeaveConfirmBody": "You will have to be invited again to join.",
+  "kvmRemoveConfirmTitle": "Remove {name}?",
+  "@kvmRemoveConfirmTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmRemoveConfirmBody": "{name} stops sharing the keyboard and mouse with this computer. Invite it again to bring it back.",
+  "@kvmRemoveConfirmBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmRemoveConfirm": "Remove",
+  "kvmPermAccessTitle": "Accessibility permission needed",
+  "kvmPermAccessBody": "Sharing has to control the keyboard and mouse. In System Settings > Privacy & Security > Accessibility, switch KubeDesk on.",
+  "kvmPermInputTitle": "Input Monitoring permission needed",
+  "kvmPermInputBody": "Sharing has to see what you type and click. In System Settings > Privacy & Security > Input Monitoring, switch KubeDesk on.",
+  "kvmPermBothTitle": "Two system permissions needed",
+  "kvmPermBothBody": "In System Settings > Privacy & Security, switch KubeDesk on under both Accessibility and Input Monitoring.",
+  "kvmPermOpenAccess": "Open Accessibility settings",
+  "kvmPermOpenInput": "Open Input Monitoring settings",
+  "kvmPermRestartHint": "If nothing changes here after you allow it, quit KubeDesk and open it again.",
+  "kvmPermOpenFailed": "Couldn't open System Settings. Open it by hand.",
+  "kvmSecureTitle": "An app is taking a password",
+  "kvmSecureBody": "The keyboard can't be handed to other devices for now. It works again once the password field is closed.",
+  "kvmErrorNeedsDirectTitle": "A direct connection is needed",
+  "kvmErrorNeedsDirectBody": "Sharing only works over a direct connection on the local network or in your private network. A relay or a proxy adds too much delay, so it is not used. Put both computers on the same network, turn off the proxy, or wait until the private network has a direct route, then try again.",
+  "kvmErrorPermissionTitle": "A system permission is missing",
+  "kvmErrorPermissionBody": "Allow Accessibility and Input Monitoring for KubeDesk in System Settings first, as described above.",
+  "kvmErrorRejectedTitle": "It did not work out",
+  "kvmErrorRejectedBody": "The other side did not agree, or it is not a good moment to hand over the keyboard (for example a password is being typed). Try again in a moment.",
+  "kvmErrorUnsupportedTitle": "Sharing is not available here",
+  "kvmErrorUnsupportedBody": "This system or version does not support it yet, or keyboard and mouse sharing is switched off.",
+  "kvmErrorPolicyTitle": "Turned off by policy",
+  "kvmErrorPolicyBody": "An administrator has turned off keyboard and mouse sharing. Contact your administrator.",
+  "kvmErrorGroupFullTitle": "The group is full",
+  "kvmErrorGroupFullBody": "A group has at most 4 devices. Remove one, then invite the new one.",
+  "kvmErrorUnknownTitle": "That did not work",
+  "kvmErrorUnknownBody": "Something went wrong. Try again.",
+  "kvmErrorDismiss": "Dismiss",
+  "kvmInviteWindowTitle": "Sharing invitation",
+  "kvmInviteHeadline": "{name} invites you to share keyboard and mouse",
+  "@kvmInviteHeadline": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmInviteExplain": "If you agree, the other computer can take over your keyboard and mouse when its pointer reaches the edge of its screen, and your keyboard and mouse can control it the same way.",
+  "kvmInviteClipboard": "Each time the keyboard and mouse change hands, the clipboard is copied across once.",
+  "kvmInviteSystem": "System",
+  "kvmInviteCareful": "Agree only if you know this device.",
+  "kvmInviteAllow": "Agree",
+  "kvmIndicatorWindowTitle": "Keyboard and mouse sharing",
+  "kvmHandoverTitle": "The keyboard and mouse are on {name}",
+  "@kvmHandoverTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmHandoverBack": "Move the pointer back over the edge, or press",
+  "kvmReceivingTitle": "{name} is using this computer's keyboard and mouse",
+  "@kvmReceivingTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kvmReceivingBody": "This is the keyboard and mouse sharing you agreed to.",
+  "kvmReceivingOff": "Turn off sharing",
+  "kvmBarReceiving": "{name} is controlling this computer with its keyboard and mouse (sharing)",
+  "@kvmBarReceiving": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "hostServiceTitle": "Background running: status and permissions",
   "hostServiceBody": "The background process needs its own Screen Recording and Accessibility permissions. Turn it on or off with “Run in the background” above.",
   "hostServiceRunning": "Running in the background",
@@ -3414,6 +3621,8 @@
     }
   },
   "castPhaseWaitingBody": "Ask them to tap Allow on their screen.",
+  "castPhaseBroadcast": "Waiting for the broadcast to start…",
+  "castPhaseBroadcastBody": "Tap Start Broadcast to begin. You can stop it any time from Control Center.",
   "castPhaseLive": "Casting to {name}",
   "@castPhaseLive": {
     "placeholders": {
@@ -3456,8 +3665,7 @@
   "castErrorBusyTitle": "The other device is busy",
   "castErrorBusyBody": "It is answering another request or receiving another cast. Try again in a moment.",
   "castErrorUnsupportedTitle": "Casting isn't supported here",
-  "castErrorUnsupportedBody": "The other device is on a version that can't receive casts, or this device can't start one. Update both to the latest version.",
-  "castErrorUnsupportedIosBody": "Casting from an iPhone or iPad isn't supported yet. You can still receive casts on it.",
+  "castErrorUnsupportedBody": "The other device is on a version that can't receive casts, or this device has no screen encoder it can use. Update both devices to the latest version.",
   "castErrorPolicyTitle": "Casting is turned off by policy",
   "castErrorPolicyBody": "An administrator has turned off sending or receiving casts. Contact your administrator.",
   "castErrorUnreachableTitle": "Can't reach the other device",
@@ -3965,6 +4173,178 @@
     }
   },
   "settingsAppHasShortcut": "Shortcut",
+  "secondUseTitle": "Use another device as a second screen",
+  "secondUseBody": "Pick a device. It shows an extra screen of this computer, and you can work on it with that device's touch, mouse and keyboard.",
+  "secondUseAction": "Use as screen",
+  "secondDisplayTitle": "Be the second screen of a computer",
+  "secondDisplayBody": "Connect to a computer and show an extra screen of it on this device.",
+  "secondDisplayAction": "Connect to a computer…",
+  "secondNeedsHostTitle": "This device can only be a second screen",
+  "secondUseEmptyTitle": "No devices to use as a screen yet",
+  "secondUseEmptyBody": "On the other device, turn on “Receive casts” and it will show up here.",
+  "secondSessionsTitle": "Second screens now",
+  "secondSessionHost": "{name} is a second screen of this computer",
+  "@secondSessionHost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondSessionDisplay": "This device is a second screen of {name}",
+  "@secondSessionDisplay": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondSessionSide": "{side} of the main screen · {width} × {height}",
+  "@secondSessionSide": {
+    "placeholders": {
+      "side": {
+        "type": "String"
+      },
+      "width": {
+        "type": "int"
+      },
+      "height": {
+        "type": "int"
+      }
+    }
+  },
+  "secondPhaseConnecting": "Connecting…",
+  "secondPhaseWaiting": "Waiting for the other side to accept",
+  "secondPhaseLive": "In use",
+  "secondPhaseReconnecting": "Reconnecting…",
+  "secondPhaseEnded": "Ended",
+  "secondStop": "Stop",
+  "secondChangeSide": "Move it",
+  "secondEndedLocal": "You stopped the second screen.",
+  "secondEndedRemote": "The other device ended the second screen.",
+  "secondEndedOther": "The connection to the other device ended.",
+  "secondSideLeft": "Left",
+  "secondSideRight": "Right",
+  "secondSideTop": "Above",
+  "secondSideBottom": "Below",
+  "secondSideMain": "Main screen",
+  "secondSideHostPrompt": "Where it sits next to the main screen of this computer",
+  "secondSideDisplayPrompt": "Where this device sits next to the main screen of that computer",
+  "secondSideHint": "Moving the pointer across that edge takes it to the second screen.",
+  "secondSupportNoDriverTitle": "The virtual display driver is not installed",
+  "secondSupportNoDriverBody": "To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.",
+  "secondSupportOsTooOldTitle": "This system is too old",
+  "secondSupportOsTooOldBody": "This version of the system can't add a virtual display. Update the system, then come back.",
+  "secondSupportDisabledTitle": "Virtual displays are turned off in Settings",
+  "secondSupportDisabledBody": "Turn on “Allow controllers and second screens to use virtual displays” in Settings. The same switch covers matching the screen to a window.",
+  "secondSupportPlatformTitle": "This system can't host second screens yet",
+  "secondSupportPlatformBody": "Only Windows and Mac computers can use another device as a second screen. This device can still be the second screen of one of them.",
+  "secondSupportPolicyTitle": "Second screens are turned off by policy",
+  "secondSupportPolicyBody": "An administrator has turned off second screens. Contact your administrator.",
+  "secondSupportOpenSettings": "Open Settings",
+  "secondUseDialogTitle": "Use {name} as a second screen",
+  "@secondUseDialogTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondUseCodeHint": "Find the 6 digits on the other device, under “Receive casts”. Leave it empty and the other side has to tap Allow.",
+  "secondUseStart": "Use as second screen",
+  "secondUseConnecting": "Connecting to {name}…",
+  "@secondUseConnecting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondUseWaiting": "Waiting for {name} to accept…",
+  "@secondUseWaiting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondUseLive": "{name} is now a second screen",
+  "@secondUseLive": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondUseLiveBody": "Drag a window across the edge to move it there.",
+  "secondBecomeDialogTitle": "Be the second screen of a computer",
+  "secondBecomeComputer": "Computer",
+  "secondBecomeIdLabel": "Device ID or address",
+  "secondBecomeNearby": "Found on this network",
+  "secondBecomeBook": "Your devices",
+  "secondBecomePassword": "Password",
+  "secondBecomePasswordHint": "The password of that computer. Without one, the person there has to tap Allow.",
+  "secondBecomeStart": "Connect",
+  "secondBecomeConnecting": "Connecting to {name}…",
+  "@secondBecomeConnecting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondBecomeWaiting": "Waiting for {name} to accept…",
+  "@secondBecomeWaiting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondBecomeNoHost": "Pick a computer or type its ID.",
+  "secondErrorNoDriverTitle": "No virtual display driver",
+  "secondErrorNoDriverBody": "The computer that would host the screen has no virtual display driver installed.",
+  "secondErrorDisabledTitle": "Virtual displays are turned off",
+  "secondErrorDisabledBody": "Turn on “Allow controllers and second screens to use virtual displays” in Settings on the computer that hosts the screen.",
+  "secondErrorPolicyTitle": "Second screens are turned off by policy",
+  "secondErrorPolicyBody": "An administrator has turned off second screens. Contact your administrator.",
+  "secondErrorBusyTitle": "Already in use",
+  "secondErrorBusyBody": "That computer or device is busy with another second screen. Try again in a moment.",
+  "secondErrorRejectedTitle": "The other side declined",
+  "secondErrorRejectedBody": "They tapped Decline, or didn't answer in time. Talk to them first, then try again.",
+  "secondErrorUnsupportedTitle": "Second screens are not supported here",
+  "secondErrorUnsupportedBody": "The other device is on a version that can't do this, or this system can't host a second screen. Update both devices to the latest version.",
+  "secondErrorUnknownTitle": "Couldn't set up the second screen",
+  "secondErrorUnknownBody": "Something went wrong while connecting. Try again.",
+  "secondSessionToggleTitle": "Also use {name} as a second screen",
+  "@secondSessionToggleTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondSessionToggleBody": "The screen of {name} shows an extra screen of this computer.",
+  "@secondSessionToggleBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondSessionSideMenu": "Where it sits",
+  "secondSessionToggleFailed": "Couldn't change the second screen. Try again.",
+  "secondViewerExit": "Leave second screen",
+  "secondViewerReconnecting": "Reconnecting to {name}…",
+  "@secondViewerReconnecting": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "secondViewerReconnectingBody": "The extra screen stays open for a short while. It is closed if the connection does not come back.",
+  "secondViewerEnded": "The second screen has ended",
   "homeServerRetryNow": "Retry now",
   "settingsServerReconnect": "Reconnect",
   "connectServerUnavailableTitle": "Can't reach the server",

@@ -189,6 +189,7 @@ class _SendingRow extends StatelessWidget {
     final screen = cast.receiverScreen;
     final name = cast.target.name;
     final status = switch (phase) {
+      CastSendingPhase.waitingBroadcast => l.castPhaseBroadcast,
       CastSendingPhase.connecting => l.castPhaseConnecting(name),
       CastSendingPhase.waitingApproval => l.castPhaseWaiting(name),
       CastSendingPhase.live => l.castPhaseLive(name),
@@ -228,6 +229,7 @@ class _SendingRow extends StatelessWidget {
                         screen.refreshHz.round(),
                       ),
                     if (phase == CastSendingPhase.waitingApproval) l.castPhaseWaitingBody,
+                    if (phase == CastSendingPhase.waitingBroadcast) l.castPhaseBroadcastBody,
                   ].join(' · '),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,

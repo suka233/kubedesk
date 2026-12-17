@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_mobile/features/nearby/cast_view_page.dart';
+import 'package:kubedesk_mobile/shell/screen_awake.dart';
 
 import '../../support/harness.dart';
 
@@ -121,21 +123,149 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('hiding the picture keeps the cast, stopping ends it', (tester) async {
-    final incoming = _incoming();
-    await _openViewer(tester, incoming);
-    await tester.tap(find.byKey(const ValueKey('cast-viewer-hide')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('cast-view-page')), findsNothing);
-    expect(incoming.session.currentState.isClosed, isFalse);
+  group('going back', () {
+    testWidgets('asks whether to stop receiving, and keep watching stays', (tester) async {
+      final incoming = _incoming();
+      await _openViewer(tester, incoming);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Stop receiving this cast?'), findsOneWidget);
+      expect(
+        find.text("The cast ends and the sender's screen is no longer shown here."),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('cast-viewer-keep')));
+      await tester.pumpAndSettle();
+      expect(find.text('Stop receiving this cast?'), findsNothing);
+      expect(find.byKey(const ValueKey('cast-view-page')), findsOneWidget);
+      expect(incoming.session.currentState.isClosed, isFalse);
+    });
 
-    await tester.tap(find.text('open viewer'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('cast-view-page')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('cast-viewer-stop')));
-    await tester.pumpAndSettle();
-    expect(incoming.session.currentState.isClosed, isTrue);
-    expect(find.byKey(const ValueKey('cast-view-page')), findsNothing);
+    testWidgets('Stop ends the cast and leaves the page', (tester) async {
+      final incoming = _incoming();
+      await _openViewer(tester, incoming);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('cast-viewer-stop-confirm')));
+      await tester.pumpAndSettle();
+      expect(incoming.session.currentState.isClosed, isTrue);
+      expect(find.byKey(const ValueKey('cast-view-page')), findsNothing);
+      // Back on the page it came from.
+      expect(find.text('open viewer'), findsOneWidget);
+    });
+
+    testWidgets('the bar has no way to hide the picture, and its Stop ends the cast at once', (
+      tester,
+    ) async {
+      final incoming = _incoming();
+      await _openViewer(tester, incoming);
+      expect(find.byKey(const ValueKey('cast-viewer-hide')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('cast-viewer-stop')));
+      await tester.pumpAndSettle();
+      expect(find.text('Stop receiving this cast?'), findsNothing);
+      expect(incoming.session.currentState.isClosed, isTrue);
+      expect(find.byKey(const ValueKey('cast-view-page')), findsNothing);
+    });
+
+    testWidgets('a cast that is over is left without a question', (tester) async {
+      final incoming = _incoming();
+      await _openViewer(tester, incoming);
+      await incoming.session.close();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Stop receiving this cast?'), findsNothing);
+      expect(find.byKey(const ValueKey('cast-view-page')), findsNothing);
+    });
+
+    testWidgets('the question reads in Chinese too', (tester) async {
+      final incoming = _incoming();
+      await pumpMobileApp(
+        tester,
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => CastViewer.show(Navigator.of(context), incoming),
+            child: const Text('open viewer'),
+          ),
+        ),
+        settings: const AppSettings(serverAddress: kTestServer, language: LanguageSetting.zh),
+      );
+      await tester.tap(find.text('open viewer'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('停止接收这次投屏？'), findsOneWidget);
+      expect(find.text('停止'), findsWidgets);
+      expect(find.text('继续观看'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('cast-viewer-keep')));
+      await tester.pumpAndSettle();
+      await incoming.stop();
+      await tester.pumpAndSettle();
+    });
+  });
+
+  group('the screen', () {
+    final calls = <bool>[];
+
+    setUp(() {
+      calls.clear();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel(ScreenAwake.channelName),
+        (call) async {
+          calls.add((call.arguments as Map)['on'] as bool);
+          return null;
+        },
+      );
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel(ScreenAwake.channelName),
+        null,
+      );
+    });
+
+    testWidgets('stays on while the cast is shown and may turn off when it is over', (
+      tester,
+    ) async {
+      final incoming = _incoming();
+      await _openViewer(tester, incoming);
+      expect(ScreenAwake.holders, 1);
+      expect(calls, [true]);
+      await incoming.stop();
+      await tester.pumpAndSettle();
+      CastViewer.dismiss();
+      await tester.pumpAndSettle();
+      expect(ScreenAwake.holders, 0);
+      expect(calls, [true, false]);
+    });
+
+    testWidgets('holds are counted, so that one page letting go does not turn it off', (
+      tester,
+    ) async {
+      await ScreenAwake.hold();
+      await ScreenAwake.hold();
+      expect(calls, [true]);
+      await ScreenAwake.release();
+      expect(calls, [true]);
+      await ScreenAwake.release();
+      expect(calls, [true, false]);
+      // A release too many changes nothing.
+      await ScreenAwake.release();
+      expect(ScreenAwake.holders, 0);
+      expect(calls, [true, false]);
+    });
+
+    testWidgets('where the platform has no such channel nothing goes wrong', (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel(ScreenAwake.channelName),
+        (call) async => throw MissingPluginException(),
+      );
+      await ScreenAwake.hold();
+      await ScreenAwake.release();
+      expect(ScreenAwake.holders, 0);
+    });
   });
 
   testWidgets('showing the same cast twice puts up one page', (tester) async {

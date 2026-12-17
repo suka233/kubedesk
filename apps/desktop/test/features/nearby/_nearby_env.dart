@@ -12,15 +12,19 @@ import 'package:kubedesk_desktop/windowing/workspace.dart';
 
 import '../../windowing/fake_window_host.dart';
 import '_cast_fakes.dart';
+import '_second_fakes.dart';
 
 /// Client, settings and workspace of a test of casting, installed as the process-wide
 /// instances. [cast] is the casting the test drives; with none, the client's own mock casting
 /// is in use (`client.mockCast`).
 class NearbyEnv {
-  NearbyEnv._(this.client, this.cast, this.settings, this.host, this.workspace);
+  NearbyEnv._(this.client, this.cast, this.second, this.settings, this.host, this.workspace);
 
   final MockKubeDeskClient client;
   final FakeCast? cast;
+
+  /// The second screens the test drives, when it asked for them.
+  final FakeSecondScreen? second;
   final SettingsController settings;
   final FakeWindowHost host;
   final Workspace workspace;
@@ -28,15 +32,16 @@ class NearbyEnv {
   static Future<NearbyEnv> create(
     WidgetTester tester, {
     FakeCast? cast,
+    FakeSecondScreen? second,
     bool fake = true,
     MockOptions options = const MockOptions.test(
       initialSettings: AppSettings(serverAddress: 'https://example.com'),
     ),
   }) async {
     final driven = fake ? (cast ?? FakeCast()) : null;
-    final client = driven == null
+    final client = driven == null && second == null
         ? MockKubeDeskClient(options: options)
-        : FakeCastClient(driven, options: options);
+        : FakeNearbyClient(fakeCast: driven, fakeSecond: second, options: options);
     KubeDeskClient.instance = client;
     await tester.runAsync(() => client.start(dataDir: '.'));
     final settings = SettingsController(client);
@@ -49,7 +54,7 @@ class NearbyEnv {
     await tester.runAsync(workspace.init);
     HomeNavigation.reset();
     addTearDown(() => unawaited(client.dispose()));
-    return NearbyEnv._(client, driven, settings, host, workspace);
+    return NearbyEnv._(client, driven, second, settings, host, workspace);
   }
 
   Future<void> useChineseAndDark(WidgetTester tester) async {

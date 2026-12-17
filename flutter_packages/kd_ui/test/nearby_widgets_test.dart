@@ -93,4 +93,26 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('KdSidePicker marks the chosen side and reports a tap on another', (tester) async {
+    KdSide? picked;
+    await tester.pumpWidget(
+      _host(
+        KdSidePicker(
+          value: KdSide.right,
+          onChanged: (s) => picked = s,
+          labels: const {
+            KdSide.left: 'Left',
+            KdSide.right: 'Right',
+            KdSide.top: 'Top',
+            KdSide.bottom: 'Bottom',
+          },
+          centerLabel: 'Main screen',
+        ),
+      ),
+    );
+    expect(find.text('Main screen'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('side-top')));
+    expect(picked, KdSide.top);
+  });
 }

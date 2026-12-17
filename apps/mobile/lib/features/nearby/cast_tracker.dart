@@ -45,6 +45,13 @@ class CastTracker extends ChangeNotifier {
       if (t.phase == CastSendingPhase.live) t.cast,
   ];
 
+  /// Casts of an iPhone or iPad that are prepared and wait for the person to start the system
+  /// broadcast.
+  List<CastSending> get awaitingBroadcast => [
+    for (final t in _tracked.values)
+      if (t.phase == CastSendingPhase.waitingBroadcast) t.cast,
+  ];
+
   /// The phase of the cast with [id]; ended when it is not (or no longer) known.
   CastSendingPhase phaseOf(String id) => _tracked[id]?.phase ?? CastSendingPhase.ended;
 

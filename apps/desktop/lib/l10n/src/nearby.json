@@ -112,6 +112,11 @@
     "en": "Ask them to tap Allow on their screen.",
     "zh": "请对方在他们的屏幕上点击「允许」。"
   },
+  "castPhaseBroadcast": {"en": "Waiting for the broadcast to start…", "zh": "等待开始直播…"},
+  "castPhaseBroadcastBody": {
+    "en": "Tap Start Broadcast to begin. You can stop it any time from Control Center.",
+    "zh": "点「开始直播」后开始投屏，可以在控制中心随时停止。"
+  },
   "castPhaseLive": {
     "en": "Casting to {name}",
     "zh": "正在投屏给 {name}",
@@ -156,12 +161,8 @@
   },
   "castErrorUnsupportedTitle": {"en": "Casting isn't supported here", "zh": "暂不支持"},
   "castErrorUnsupportedBody": {
-    "en": "The other device is on a version that can't receive casts, or this device can't start one. Update both to the latest version.",
-    "zh": "对方的版本还不能接收投屏，或这台设备暂时不能发起投屏。请把两台设备都更新到最新版本。"
-  },
-  "castErrorUnsupportedIosBody": {
-    "en": "Casting from an iPhone or iPad isn't supported yet. You can still receive casts on it.",
-    "zh": "暂不支持从 iPhone/iPad 发起投屏。你仍然可以在它上面接收别人投来的画面。"
+    "en": "The other device is on a version that can't receive casts, or this device has no screen encoder it can use. Update both devices to the latest version.",
+    "zh": "对方的版本还不能接收投屏，或这台设备没有可用的屏幕编码器。请把两台设备都更新到最新版本。"
   },
   "castErrorPolicyTitle": {"en": "Casting is turned off by policy", "zh": "投屏被策略禁止"},
   "castErrorPolicyBody": {

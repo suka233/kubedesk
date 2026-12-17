@@ -3616,11 +3616,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostSupportSettingsNote => '密码、确认方式等被控制相关的设置，等这台电脑可以被控制后再显示在这里。';
 
   @override
-  String get settingsHostSecRemoteVirtualTitle => '允许控制端使用虚拟显示器（实验性）';
+  String get settingsHostSecRemoteVirtualTitle => '允许控制端和副屏使用虚拟显示器（实验性）';
+
+  @override
+  String get settingsHostSecRemoteVirtualTitleWindows => '允许控制端和副屏使用虚拟显示器';
+
+  @override
+  String get settingsHostSecRemoteVirtualHintWindows =>
+      '开启后，你允许控制这台电脑的控制端可以添加虚拟显示器、让画面匹配它的窗口，其他设备也可以当这台电脑的副屏。需要虚拟显示驱动，它随 KubeDesk 一起安装。默认关闭。';
 
   @override
   String get settingsHostSecRemoteVirtualHint =>
-      '开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n还可以挑这台电脑上的一个应用，在自己的窗口里单独使用（远程应用）：这个应用的窗口会搬到一块单独的虚拟屏上，菜单栏和 Dock 仍留在这台电脑的屏幕上，结束后窗口还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。远程应用同样需要它，另外还要「屏幕录制」权限。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。';
+      '开启后，你允许控制这台电脑的桌面控制端在这里使用虚拟显示器：可以添加一块虚拟显示器并在上面操作，也可以让画面匹配它的窗口——这台电脑会建一块和控制端窗口一样大的虚拟主屏，本机屏幕上的窗口会先搬到这块虚拟屏上，结束后还原。\n还可以挑这台电脑上的一个应用，在自己的窗口里单独使用（远程应用）：这个应用的窗口会搬到一块单独的虚拟屏上，菜单栏和 Dock 仍留在这台电脑的屏幕上，结束后窗口还原。\n虚拟屏上的操作，坐在这台电脑前的人看不到。使用期间，控制窗口会一直提示，并且可以随时结束。\n画面匹配窗口还需要「辅助功能」权限，用来搬动窗口。远程应用同样需要它，另外还要「屏幕录制」权限。\n把其他设备当作这台电脑的副屏时也用这个开关：会在主屏旁边加一块虚拟屏，显示在那台设备上。\n它依赖 macOS 的私有接口，系统升级后可能失效。默认关闭。';
 
   @override
   String get settingsHostSecMatchRestoreTitle => '画面匹配期间一键恢复';
@@ -4100,6 +4107,340 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get kvmSwitchTitle => '共用键盘和鼠标';
+
+  @override
+  String get kvmSwitchBody => '打开后，几台电脑可以共用一套键盘和鼠标：鼠标移到屏幕边缘，就会到相邻的那台电脑上。';
+
+  @override
+  String get kvmOffNote => '关闭时，这台电脑不会拦截自己的键盘鼠标，也不接收别人的输入。';
+
+  @override
+  String get kvmStatusIdle => '空闲';
+
+  @override
+  String kvmStatusSending(String name) {
+    return '输入交给了 $name';
+  }
+
+  @override
+  String kvmStatusReceiving(String name) {
+    return '正在接收 $name 的输入';
+  }
+
+  @override
+  String get kvmPeerUnknown => '另一台设备';
+
+  @override
+  String get kvmCaptureOnlyTitle => '这个系统只能接收';
+
+  @override
+  String get kvmCaptureOnlyBody => '这台电脑可以接收其他电脑的键盘鼠标，但暂时不能把自己的键盘鼠标交给它们。';
+
+  @override
+  String get kvmMembersTitle => '组内设备';
+
+  @override
+  String get kvmMemberThis => '这台电脑';
+
+  @override
+  String get kvmMemberOffline => '离线';
+
+  @override
+  String get kvmMemberDirect => '直连';
+
+  @override
+  String get kvmMemberRelay => '仅中继';
+
+  @override
+  String get kvmMemberRelayTip => '目前只有中继路径，键鼠跨屏需要直连。';
+
+  @override
+  String get kvmHandTo => '交给它';
+
+  @override
+  String kvmHandToTip(String name) {
+    return '把键盘和鼠标交给 $name';
+  }
+
+  @override
+  String get kvmTakeBack => '拿回';
+
+  @override
+  String kvmRemove(String name) {
+    return '移除 $name';
+  }
+
+  @override
+  String get kvmMembersEmptyTitle => '还没有加入其他设备';
+
+  @override
+  String get kvmMembersEmptyBody => '在下面选一台设备发出邀请，对方同意后会出现在这里。那台电脑也要打开键鼠跨屏。';
+
+  @override
+  String get kvmCandidatesTitle => '可以邀请的设备';
+
+  @override
+  String get kvmCandidatesNone => '现在没有可以邀请的电脑。请在另一台电脑上也打开键鼠跨屏，并确认两台在同一个局域网。';
+
+  @override
+  String get kvmInvite => '邀请';
+
+  @override
+  String get kvmInvited => '等待对方同意…';
+
+  @override
+  String get kvmInviteAgain => '重新邀请';
+
+  @override
+  String get kvmSameAccount => '同一账号';
+
+  @override
+  String get kvmGroupFullNote => '一个分组最多 4 台设备。先移除一台，再邀请新的。';
+
+  @override
+  String get kvmLayoutTitle => '排列';
+
+  @override
+  String get kvmLayoutBody => '像系统的显示器排列一样，把屏幕拖到它们实际摆放的位置。松手后会吸附到相邻的边；鼠标碰到相邻的边，就会到那台设备上。';
+
+  @override
+  String get kvmLayoutKeyboard => '用键盘：选中一块屏，按空格拿起，用方向键移动，再按空格放下，Esc 取消。';
+
+  @override
+  String get kvmLayoutThis => '本机';
+
+  @override
+  String kvmLayoutScreen(int n) {
+    return '屏 $n';
+  }
+
+  @override
+  String kvmLayoutScreenLabel(String name, String screen, int width, int height) {
+    return '$name，$screen，$width × $height';
+  }
+
+  @override
+  String get kvmLayoutAuto => '自动排成一排';
+
+  @override
+  String get kvmLayoutFloating => '屏幕不能孤零零地放着，要紧挨着另一块屏。';
+
+  @override
+  String get kvmLayoutDisconnected => '这样放会让部分屏幕和其他屏幕断开。每块屏都要和其他屏幕连在一起。';
+
+  @override
+  String get kvmLayoutNoRoom => '那里放不下，已放回原处。';
+
+  @override
+  String get kvmLayoutSplit => '有些屏幕还没有和其他屏幕连在一起，请把它们拖到别的屏幕旁边。';
+
+  @override
+  String get kvmLayoutPickedUp => '已拿起。用方向键移动，空格放下。';
+
+  @override
+  String get kvmSettingsTitle => '设置';
+
+  @override
+  String get kvmHotkeyTitle => '紧急释放快捷键';
+
+  @override
+  String get kvmHotkeyBody => '键盘鼠标在别的设备上时，按它可以立刻拿回来。';
+
+  @override
+  String get kvmHotkeyRecord => '录制新的';
+
+  @override
+  String get kvmHotkeyRecording => '请按下新的组合键…';
+
+  @override
+  String get kvmHotkeyNeedsModifier => '要包含 Ctrl、Alt、Shift 或 Cmd 中的至少一个，再加一个其他的键。';
+
+  @override
+  String get kvmHotkeyKeyUnsupported => '这个键不能用，换一个。';
+
+  @override
+  String get kvmHotkeyRejected => '这个快捷键不能用，换一个。';
+
+  @override
+  String get kvmModifierTitle => '按住 Shift 才切换';
+
+  @override
+  String get kvmModifierBody => '鼠标要在按住 Shift 时碰到屏幕边缘才会到下一台设备上，避免不小心移出去。';
+
+  @override
+  String get kvmTranslateTitle => '按字符对应按键';
+
+  @override
+  String get kvmTranslateBody =>
+      '关：按按键的位置对应（适合快捷键和游戏）。开：可打印的键按打出的字符对应，两台电脑的键盘布局不同时更准。需要死键或输入法组合时，请关掉。';
+
+  @override
+  String kvmSwapTitle(String name) {
+    return '和 $name 对调 Ctrl 和 Command';
+  }
+
+  @override
+  String get kvmSwapBody => 'Windows 的 Ctrl 键在 Mac 上当 Command 用，两边复制粘贴的手感一致。';
+
+  @override
+  String get kvmLeave => '退出分组';
+
+  @override
+  String get kvmLeaveBody => '这台电脑不再和组里的设备共用键盘鼠标。';
+
+  @override
+  String get kvmLeaveConfirmTitle => '退出分组？';
+
+  @override
+  String get kvmLeaveConfirmBody => '退出后，要再次被邀请才能加入。';
+
+  @override
+  String kvmRemoveConfirmTitle(String name) {
+    return '移除 $name？';
+  }
+
+  @override
+  String kvmRemoveConfirmBody(String name) {
+    return '$name 不再和这台电脑共用键盘鼠标，要加回来需要再次邀请。';
+  }
+
+  @override
+  String get kvmRemoveConfirm => '移除';
+
+  @override
+  String get kvmPermAccessTitle => '需要「辅助功能」权限';
+
+  @override
+  String get kvmPermAccessBody => '键鼠跨屏要控制键盘和鼠标。请在「系统设置 > 隐私与安全性 > 辅助功能」里打开 KubeDesk。';
+
+  @override
+  String get kvmPermInputTitle => '需要「输入监控」权限';
+
+  @override
+  String get kvmPermInputBody => '键鼠跨屏要读取键盘和鼠标的操作。请在「系统设置 > 隐私与安全性 > 输入监控」里打开 KubeDesk。';
+
+  @override
+  String get kvmPermBothTitle => '需要两项系统权限';
+
+  @override
+  String get kvmPermBothBody => '请在「系统设置 > 隐私与安全性」里，给 KubeDesk 同时打开「辅助功能」和「输入监控」。';
+
+  @override
+  String get kvmPermOpenAccess => '打开辅助功能设置';
+
+  @override
+  String get kvmPermOpenInput => '打开输入监控设置';
+
+  @override
+  String get kvmPermRestartHint => '授权后如果这里没有变化，请退出并重新打开 KubeDesk。';
+
+  @override
+  String get kvmPermOpenFailed => '没能打开系统设置，请手动打开。';
+
+  @override
+  String get kvmSecureTitle => '某个应用正在输入密码';
+
+  @override
+  String get kvmSecureBody => '暂时不能把键盘交给其他设备。密码输入结束后会自动恢复。';
+
+  @override
+  String get kvmErrorNeedsDirectTitle => '需要直接连接';
+
+  @override
+  String get kvmErrorNeedsDirectBody =>
+      '键鼠跨屏只能走局域网或组网的直连。经过中继或代理时延迟太高，所以不用它们。请把两台电脑放在同一个局域网里，关闭代理，或等组网建立直连后再试。';
+
+  @override
+  String get kvmErrorPermissionTitle => '缺少系统权限';
+
+  @override
+  String get kvmErrorPermissionBody => '请先按上面的说明，在系统设置里给 KubeDesk 打开辅助功能和输入监控。';
+
+  @override
+  String get kvmErrorRejectedTitle => '没有成功';
+
+  @override
+  String get kvmErrorRejectedBody => '对方没有同意，或者现在不方便交出键盘（比如正在输入密码）。稍后再试。';
+
+  @override
+  String get kvmErrorUnsupportedTitle => '这里不能使用键鼠跨屏';
+
+  @override
+  String get kvmErrorUnsupportedBody => '这个系统或这个版本还不支持，或者键鼠跨屏没有打开。';
+
+  @override
+  String get kvmErrorPolicyTitle => '被策略禁止';
+
+  @override
+  String get kvmErrorPolicyBody => '管理员关闭了键鼠跨屏。请联系管理员。';
+
+  @override
+  String get kvmErrorGroupFullTitle => '分组已满';
+
+  @override
+  String get kvmErrorGroupFullBody => '一个分组最多 4 台设备。先移除一台，再邀请新的。';
+
+  @override
+  String get kvmErrorUnknownTitle => '操作没有成功';
+
+  @override
+  String get kvmErrorUnknownBody => '出了点问题，请重试。';
+
+  @override
+  String get kvmErrorDismiss => '知道了';
+
+  @override
+  String get kvmInviteWindowTitle => '键鼠跨屏邀请';
+
+  @override
+  String kvmInviteHeadline(String name) {
+    return '$name 邀请你一起共用键盘和鼠标';
+  }
+
+  @override
+  String get kvmInviteExplain => '同意后，对方的鼠标碰到屏幕边缘时，可以接管你的键盘和鼠标；你的键盘和鼠标碰到边缘时，也可以去控制对方。';
+
+  @override
+  String get kvmInviteClipboard => '每次切换键盘鼠标时，剪贴板会同步一次。';
+
+  @override
+  String get kvmInviteSystem => '系统';
+
+  @override
+  String get kvmInviteCareful => '认识这台设备再同意。';
+
+  @override
+  String get kvmInviteAllow => '同意';
+
+  @override
+  String get kvmIndicatorWindowTitle => '键鼠跨屏';
+
+  @override
+  String kvmHandoverTitle(String name) {
+    return '键盘和鼠标现在在 $name 上';
+  }
+
+  @override
+  String get kvmHandoverBack => '把鼠标移回屏幕边缘，或按';
+
+  @override
+  String kvmReceivingTitle(String name) {
+    return '$name 正在使用这台电脑的键盘和鼠标';
+  }
+
+  @override
+  String get kvmReceivingBody => '这是你同意过的键鼠跨屏。';
+
+  @override
+  String get kvmReceivingOff => '关闭键鼠跨屏';
+
+  @override
+  String kvmBarReceiving(String name) {
+    return '$name 正在用键盘和鼠标控制这台电脑（键鼠跨屏）';
+  }
+
+  @override
   String get hostServiceTitle => '后台运行：状态与权限';
 
   @override
@@ -4487,6 +4828,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get castPhaseWaitingBody => '请对方在他们的屏幕上点击「允许」。';
 
   @override
+  String get castPhaseBroadcast => '等待开始直播…';
+
+  @override
+  String get castPhaseBroadcastBody => '点「开始直播」后开始投屏，可以在控制中心随时停止。';
+
+  @override
   String castPhaseLive(String name) {
     return '正在投屏给 $name';
   }
@@ -4557,10 +4904,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get castErrorUnsupportedTitle => '暂不支持';
 
   @override
-  String get castErrorUnsupportedBody => '对方的版本还不能接收投屏，或这台设备暂时不能发起投屏。请把两台设备都更新到最新版本。';
-
-  @override
-  String get castErrorUnsupportedIosBody => '暂不支持从 iPhone/iPad 发起投屏。你仍然可以在它上面接收别人投来的画面。';
+  String get castErrorUnsupportedBody => '对方的版本还不能接收投屏，或这台设备没有可用的屏幕编码器。请把两台设备都更新到最新版本。';
 
   @override
   String get castErrorPolicyTitle => '投屏被策略禁止';
@@ -5166,6 +5510,276 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsAppHasShortcut => '有快捷方式';
+
+  @override
+  String get secondUseTitle => '把其他设备当副屏';
+
+  @override
+  String get secondUseBody => '选一台设备，它会显示这台电脑多出来的一块屏，你可以用那台设备的触摸、鼠标和键盘在上面操作。';
+
+  @override
+  String get secondUseAction => '当副屏';
+
+  @override
+  String get secondDisplayTitle => '当别人的副屏';
+
+  @override
+  String get secondDisplayBody => '连到另一台电脑，在这台设备上显示它多出来的一块屏。';
+
+  @override
+  String get secondDisplayAction => '连接一台电脑…';
+
+  @override
+  String get secondNeedsHostTitle => '这台设备只能当副屏';
+
+  @override
+  String get secondUseEmptyTitle => '还没有可以当副屏的设备';
+
+  @override
+  String get secondUseEmptyBody => '在对方设备上打开「接收投屏」，它就会出现在这里。';
+
+  @override
+  String get secondSessionsTitle => '正在使用的副屏';
+
+  @override
+  String secondSessionHost(String name) {
+    return '$name 是这台电脑的副屏';
+  }
+
+  @override
+  String secondSessionDisplay(String name) {
+    return '这台设备是 $name 的副屏';
+  }
+
+  @override
+  String secondSessionSide(String side, int width, int height) {
+    return '主屏$side · $width × $height';
+  }
+
+  @override
+  String get secondPhaseConnecting => '正在连接…';
+
+  @override
+  String get secondPhaseWaiting => '等待对方确认';
+
+  @override
+  String get secondPhaseLive => '使用中';
+
+  @override
+  String get secondPhaseReconnecting => '正在重连…';
+
+  @override
+  String get secondPhaseEnded => '已结束';
+
+  @override
+  String get secondStop => '停止';
+
+  @override
+  String get secondChangeSide => '换个位置';
+
+  @override
+  String get secondEndedLocal => '你已结束副屏。';
+
+  @override
+  String get secondEndedRemote => '对方结束了副屏。';
+
+  @override
+  String get secondEndedOther => '和对方设备的连接已断开。';
+
+  @override
+  String get secondSideLeft => '左侧';
+
+  @override
+  String get secondSideRight => '右侧';
+
+  @override
+  String get secondSideTop => '上方';
+
+  @override
+  String get secondSideBottom => '下方';
+
+  @override
+  String get secondSideMain => '主屏';
+
+  @override
+  String get secondSideHostPrompt => '副屏放在这台电脑主屏的哪一侧';
+
+  @override
+  String get secondSideDisplayPrompt => '这台设备放在对方主屏的哪一侧';
+
+  @override
+  String get secondSideHint => '鼠标从这条边移出去，就会到副屏上。';
+
+  @override
+  String get secondSupportNoDriverTitle => '还没有安装虚拟显示驱动';
+
+  @override
+  String get secondSupportNoDriverBody => '要把其他设备当副屏，这台电脑需要先装好虚拟显示驱动。它随 KubeDesk 一起安装，可以在设置里安装或修复。';
+
+  @override
+  String get secondSupportOsTooOldTitle => '系统版本太旧';
+
+  @override
+  String get secondSupportOsTooOldBody => '这个版本的系统不能添加虚拟显示器。请升级系统后再来。';
+
+  @override
+  String get secondSupportDisabledTitle => '设置里关闭了虚拟显示器';
+
+  @override
+  String get secondSupportDisabledBody => '请在设置里打开「允许控制端和副屏使用虚拟显示器」。「画面匹配窗口」也用这个开关。';
+
+  @override
+  String get secondSupportPlatformTitle => '这个系统暂时不能当主机';
+
+  @override
+  String get secondSupportPlatformBody => '目前只有 Windows 和 Mac 电脑可以把其他设备当副屏。这台设备仍然可以当它们的副屏。';
+
+  @override
+  String get secondSupportPolicyTitle => '副屏被策略禁止';
+
+  @override
+  String get secondSupportPolicyBody => '管理员关闭了副屏功能。请联系管理员。';
+
+  @override
+  String get secondSupportOpenSettings => '前往设置';
+
+  @override
+  String secondUseDialogTitle(String name) {
+    return '把 $name 当副屏';
+  }
+
+  @override
+  String get secondUseCodeHint => '在对方设备的「接收投屏」里查看 6 位数字。不填的话，要等对方点击允许。';
+
+  @override
+  String get secondUseStart => '当副屏';
+
+  @override
+  String secondUseConnecting(String name) {
+    return '正在连接 $name…';
+  }
+
+  @override
+  String secondUseWaiting(String name) {
+    return '等待 $name 确认…';
+  }
+
+  @override
+  String secondUseLive(String name) {
+    return '$name 已成为副屏';
+  }
+
+  @override
+  String get secondUseLiveBody => '把窗口拖过那条边，就能移到副屏上。';
+
+  @override
+  String get secondBecomeDialogTitle => '当一台电脑的副屏';
+
+  @override
+  String get secondBecomeComputer => '电脑';
+
+  @override
+  String get secondBecomeIdLabel => '设备 ID 或地址';
+
+  @override
+  String get secondBecomeNearby => '局域网里找到的';
+
+  @override
+  String get secondBecomeBook => '我的设备';
+
+  @override
+  String get secondBecomePassword => '密码';
+
+  @override
+  String get secondBecomePasswordHint => '对方电脑的密码。不填的话，要等对方点击允许。';
+
+  @override
+  String get secondBecomeStart => '连接';
+
+  @override
+  String secondBecomeConnecting(String name) {
+    return '正在连接 $name…';
+  }
+
+  @override
+  String secondBecomeWaiting(String name) {
+    return '等待 $name 确认…';
+  }
+
+  @override
+  String get secondBecomeNoHost => '请选择一台电脑，或输入它的 ID。';
+
+  @override
+  String get secondErrorNoDriverTitle => '没有虚拟显示驱动';
+
+  @override
+  String get secondErrorNoDriverBody => '要当主机的那台电脑没有安装虚拟显示驱动。';
+
+  @override
+  String get secondErrorDisabledTitle => '虚拟显示器已关闭';
+
+  @override
+  String get secondErrorDisabledBody => '请在做主机的那台电脑的设置里打开「允许控制端和副屏使用虚拟显示器」。';
+
+  @override
+  String get secondErrorPolicyTitle => '副屏被策略禁止';
+
+  @override
+  String get secondErrorPolicyBody => '管理员关闭了副屏功能。请联系管理员。';
+
+  @override
+  String get secondErrorBusyTitle => '已经在使用';
+
+  @override
+  String get secondErrorBusyBody => '那台电脑或设备正在用于另一块副屏。稍后再试。';
+
+  @override
+  String get secondErrorRejectedTitle => '对方拒绝了';
+
+  @override
+  String get secondErrorRejectedBody => '对方点了「拒绝」，或没有及时确认。先和对方说一声，再试一次。';
+
+  @override
+  String get secondErrorUnsupportedTitle => '这里暂不支持副屏';
+
+  @override
+  String get secondErrorUnsupportedBody => '对方的版本还不能这样用，或这个系统不能当主机。请把两台设备都更新到最新版本。';
+
+  @override
+  String get secondErrorUnknownTitle => '无法设置副屏';
+
+  @override
+  String get secondErrorUnknownBody => '连接时出了问题。请重试。';
+
+  @override
+  String secondSessionToggleTitle(String name) {
+    return '把 $name 也当副屏';
+  }
+
+  @override
+  String secondSessionToggleBody(String name) {
+    return '$name 的屏幕会显示这台电脑多出来的一块屏。';
+  }
+
+  @override
+  String get secondSessionSideMenu => '放在哪一侧';
+
+  @override
+  String get secondSessionToggleFailed => '无法更改副屏设置，请重试。';
+
+  @override
+  String get secondViewerExit => '退出副屏';
+
+  @override
+  String secondViewerReconnecting(String name) {
+    return '正在重新连接 $name…';
+  }
+
+  @override
+  String get secondViewerReconnectingBody => '副屏会保留一小会儿，连接一直没有恢复就会关闭。';
+
+  @override
+  String get secondViewerEnded => '副屏已结束';
 
   @override
   String get homeServerRetryNow => '立即重试';

@@ -151,7 +151,7 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
                   onChanged: (v) => _apply((s) => s.copyWith(allowUnattendedCamera: v)),
                 ),
               // The virtual phone workspace and its recovery control are macOS features.
-              if (defaultTargetPlatform == TargetPlatform.macOS) ...[
+              if (defaultTargetPlatform == TargetPlatform.macOS)
                 _SwitchTile(
                   switchKey: const ValueKey('settings-workspace-virtual-display'),
                   title: l.settingsHostSecVirtualTitle,
@@ -160,22 +160,23 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
                   managed: s.managed.contains('workspaceVirtualDisplay'),
                   onChanged: (v) => _apply((s) => s.copyWith(workspaceVirtualDisplay: v)),
                 ),
-                const _MatchRestoreTile(),
-              ],
+              // Virtual displays for controllers (adding one, matching the screen to a window) and
+              // for second screens are one switch, where there is a way to make them.
               if (defaultTargetPlatform == TargetPlatform.macOS ||
                   defaultTargetPlatform == TargetPlatform.windows)
                 _SwitchTile(
                   switchKey: const ValueKey('settings-remote-virtual-displays'),
-                  title: l.settingsHostSecRemoteVirtualTitle,
+                  title: defaultTargetPlatform == TargetPlatform.windows
+                      ? l.settingsHostSecRemoteVirtualTitleWindows
+                      : l.settingsHostSecRemoteVirtualTitle,
                   hint: defaultTargetPlatform == TargetPlatform.windows
-                      ? (l.localeName.startsWith('zh')
-                            ? '允许使用副屏和画面匹配。需要虚拟显示驱动。'
-                            : 'Allows second screens and window matching. Requires the virtual display driver.')
+                      ? l.settingsHostSecRemoteVirtualHintWindows
                       : l.settingsHostSecRemoteVirtualHint,
                   value: s.allowRemoteVirtualDisplays,
                   managed: s.managed.contains('allowRemoteVirtualDisplays'),
                   onChanged: (v) => _apply((s) => s.copyWith(allowRemoteVirtualDisplays: v)),
                 ),
+              if (defaultTargetPlatform == TargetPlatform.macOS) const _MatchRestoreTile(),
             ],
           );
         },

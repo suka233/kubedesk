@@ -97,7 +97,12 @@ class FakeCast implements CastApi {
     this.targetList = castTestTargets,
     this.sourceList = const [castTestScreen],
     this.searching = false,
+    this.broadcast = false,
   });
+
+  /// Like an iPhone or iPad: a cast is prepared and waits for the system broadcast, and its
+  /// attempt is over then; the test moves it on from there.
+  final bool broadcast;
 
   List<CastTarget> targetList;
   List<CastSource> sourceList;
@@ -182,6 +187,10 @@ class FakeCast implements CastApi {
     active.add(cast);
     final result = Completer<CastSending>();
     _results[cast.id] = result;
+    if (broadcast) {
+      cast.moveTo(CastSendingPhase.waitingBroadcast);
+      result.complete(cast);
+    }
     _sendingChanges.add(List.unmodifiable(active));
     return ClientAttempt(result.future, cast.stop);
   }
@@ -217,7 +226,8 @@ class FakeCast implements CastApi {
           touch: false,
         );
     cast.moveTo(CastSendingPhase.live);
-    _results[cast.id]?.complete(cast);
+    final result = _results[cast.id];
+    if (result != null && !result.isCompleted) result.complete(cast);
     return cast;
   }
 

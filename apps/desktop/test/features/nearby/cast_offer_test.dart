@@ -42,7 +42,9 @@ void main() {
       expect(find.text('Main Display'), findsOneWidget);
       expect(find.text('Plays on this device'), findsOneWidget);
       expect(find.text('View only'), findsOneWidget);
-      expect(find.text(offer.sas), findsOneWidget);
+      // The sender cannot show a security code yet, so there is nothing to compare it with.
+      expect(find.text(offer.sas), findsNothing);
+      expect(find.text('Security code'), findsNothing);
       expect(find.byKey(const ValueKey('cast-offer-first-contact')), findsOneWidget);
       expect(find.byKey(const ValueKey('cast-offer-replaces')), findsNothing);
       await cast.setReceiving(false);

@@ -238,19 +238,6 @@ void main() {
         await _shot(tester, 'cast-error-$name-$look');
         await tester.pumpWidget(const SizedBox());
       }
-      final fake = await pumpPage(
-        tester,
-        size: _tall,
-        options: const MockOptions.test(
-          platform: DevicePlatform.ios,
-          initialSettings: AppSettings(serverAddress: 'https://example.com'),
-        ),
-      );
-      await openDialog(tester, _tablet);
-      await start(tester);
-      fake.fail(KdErrorCode.castUnsupported);
-      await flush(tester);
-      await _shot(tester, 'cast-error-unsupported-ios-$look');
     }, skip: !canShoot);
 
     testWidgets('the question about a cast that is offered ($look)', (tester) async {
