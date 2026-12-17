@@ -97,7 +97,15 @@ class IncomingCast {
   Future<void> stop() => session.close();
 }
 
-enum CastSendingPhase { connecting, waitingApproval, live, ended }
+enum CastSendingPhase {
+  connecting,
+  waitingApproval,
+  live,
+  ended,
+
+  /// The iOS system broadcast picker is waiting for the user to start capture.
+  waitingBroadcast,
+}
 
 class CastSendingState {
   const CastSendingState(this.phase, {this.reason});
@@ -162,7 +170,11 @@ abstract class CastApi {
 
   Stream<List<CastTarget>> get targets;
   Future<List<CastSource>> sources();
+
+  /// On iOS, the attempt returns once the system broadcast can be started.
   ClientAttempt<CastSending> startCast(CastTarget target, CastOptions options, {String? code});
+
+  /// On iOS, presents the same prepared state as [startCast].
   ClientAttempt<CastSending> startCastFromQr(String payload, CastOptions options);
   Stream<List<CastSending>> get sending;
   Future<void> stopSending();

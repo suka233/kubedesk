@@ -9,9 +9,7 @@ use windows::Win32::{
     Graphics::Gdi::DISPLAYCONFIG_PATH_ACTIVE,
 };
 
-use super::model::{
-    Arrangement, Endpoint, LayoutItem, Placement, Target, place_right, relative_to,
-};
+use super::model::{Arrangement, Endpoint, LayoutItem, Placement, Target, place, relative_to};
 use crate::{CaptureError, Point, Result};
 
 const NO_MODE: u32 = u32::MAX;
@@ -357,9 +355,8 @@ pub(super) fn attach(
     };
     let mut items = config.items();
     previous.restore(&mut items);
-    let origin = match placement {
-        Placement::Right => place_right(&items, endpoint.display.mode.height),
-    };
+    let mode = endpoint.display.mode;
+    let origin = place(&items, placement, (mode.width, mode.height));
     config.add_path(path, endpoint, origin);
     if primary {
         for item in &mut items {
@@ -375,4 +372,91 @@ pub(super) fn attach(
     config.positions(&items);
     config.compact();
     config.apply(false).or_else(|_| config.apply(true))
+}
+
+pub(super) fn place_active(endpoint: Endpoint, placement: Placement) -> Result<()> {
+    let mut config = Config::active()?;
+    let mut items = config.items();
+    let index = items
+        .iter()
+        .position(|item| item.id == endpoint.target)
+        .ok_or_else(|| CaptureError::DisplayNotFound(endpoint.display.slot.to_string()))?;
+    let mut display = items.remove(index);
+    display.origin = place(&items, placement, (display.width, display.height));
+    items.push(display);
+    config.positions(&items);
+    config.apply(false).or_else(|_| config.apply(true))
+}
+
+// These CCD operations are implemented by the Windows display settings stack.
+// The relative values are offsets into the system's per-monitor scaling table.
+pub(super) fn set_scale(endpoint: Endpoint, scale: u32) -> Result<()> {
+    const PERCENTS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+    #[repr(C)]
+    struct ScaleRange {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        min_relative: i32,
+        current_relative: i32,
+        max_relative: i32,
+    }
+    #[repr(C)]
+    struct SetScale {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        relative: i32,
+    }
+    let config = Config::active()?;
+    let path = config
+        .paths
+        .iter()
+        .find(|path| target(path) == endpoint.target)
+        .ok_or_else(|| CaptureError::DisplayNotFound(endpoint.display.slot.to_string()))?;
+    let (adapter, id) = source(path);
+    let source = Target {
+        adapter_low: adapter.LowPart,
+        adapter_high: adapter.HighPart,
+        id,
+    };
+    let mut range = ScaleRange {
+        header: header(
+            source,
+            DISPLAYCONFIG_DEVICE_INFO_TYPE(-3),
+            size_of::<ScaleRange>(),
+        ),
+        min_relative: 0,
+        current_relative: 0,
+        max_relative: 0,
+    };
+    query_target(&mut range)?;
+    let preferred = range.min_relative.saturating_neg();
+    let relative = PERCENTS
+        .iter()
+        .enumerate()
+        .map(|(index, percent)| {
+            (
+                index as i32 - preferred.clamp(0, PERCENTS.len() as i32 - 1),
+                percent,
+            )
+        })
+        .filter(|&(relative, _)| range.min_relative <= relative && relative <= range.max_relative)
+        .min_by_key(|&(_, percent)| percent.abs_diff(scale))
+        .map(|(relative, _)| relative)
+        .ok_or(CaptureError::Unsupported)?;
+    if range.current_relative == relative {
+        return Ok(());
+    }
+    let request = SetScale {
+        header: header(
+            source,
+            DISPLAYCONFIG_DEVICE_INFO_TYPE(-4),
+            size_of::<SetScale>(),
+        ),
+        relative,
+    };
+    // SAFETY: The source is active and the header describes the complete C-layout request.
+    let status = unsafe { DisplayConfigSetDeviceInfo(&request.header) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(display_error(status as u32))
+    }
 }

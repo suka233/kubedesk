@@ -21,6 +21,13 @@ function Get-VirtualDisplayPackages {
     }
 }
 
+# Windows PowerShell 5.1 turns native stderr into terminating errors under 'Stop'.
+function Invoke-Cli {
+    $ErrorActionPreference = 'Continue'
+    & $Cli @args 2>&1 | ForEach-Object { Write-Host "$_" }
+    $LASTEXITCODE
+}
+
 function Invoke-PnpUtil {
     & $pnputil @args
     if ($LASTEXITCODE -ne 0) { throw "PnPUtil $($args[0]) returned $LASTEXITCODE" }
@@ -40,22 +47,18 @@ try {
                 throw "The virtual display catalog signature could not be verified: $($signature.StatusMessage)"
             }
             Invoke-PnpUtil /add-driver $inf
-            & $Cli virtual-display install-device $inf
-            if ($LASTEXITCODE -ne 0) { throw "Registering the virtual display adapter returned $LASTEXITCODE" }
+            $code = Invoke-Cli virtual-display install-device $inf
+            if ($code -ne 0) { throw "Registering the virtual display adapter returned $code" }
             $ready = $false
             for ($attempt = 0; $attempt -lt 20; $attempt++) {
-                & $Cli virtual-display list 2>$null
-                if ($LASTEXITCODE -eq 0) {
+                if ((Invoke-Cli virtual-display list) -eq 0) {
                     $ready = $true
                     break
                 }
                 Start-Sleep -Milliseconds 500
             }
             if (-not $ready) {
-                & $Cli virtual-display list
-                if ($LASTEXITCODE -ne 0) {
-                    throw 'The virtual display adapter is unavailable. Check Device Manager and SetupAPI.dev.log.'
-                }
+                throw 'The virtual display adapter is unavailable. Check Device Manager and SetupAPI.dev.log.'
             }
         }
         'Uninstall' {

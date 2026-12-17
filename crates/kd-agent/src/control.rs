@@ -176,6 +176,8 @@ impl Panel {
         let task = tokio::task::spawn_local(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(100));
             loop {
+                // Built and consumed once per loop turn, so boxing the event would only add an allocation.
+                #[allow(clippy::large_enum_variant)]
                 enum Update {
                     Host(Result<HostEvent, tokio::sync::broadcast::error::RecvError>),
                     Agent(Result<AgentEvent, tokio::sync::broadcast::error::RecvError>),

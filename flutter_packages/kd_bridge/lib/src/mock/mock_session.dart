@@ -15,6 +15,7 @@ import '../api/errors.dart';
 import '../api/game_mode.dart';
 import '../api/group_chat.dart';
 import '../api/models.dart';
+import '../api/second_screen.dart';
 import '../api/session.dart';
 import '../api/video_codec.dart';
 import '../api/windows_sessions.dart';
@@ -30,6 +31,7 @@ import 'mock_elevation.dart';
 import 'mock_files.dart';
 import 'mock_group_chat.dart';
 import 'mock_options.dart';
+import 'mock_second_screen.dart';
 import 'mock_social.dart';
 import 'mock_workspace.dart';
 
@@ -2608,6 +2610,53 @@ class MockRemoteSession
     return names[u] ?? '0x${hid.toRadixString(16)}';
   }
 
+  MockSecondScreen? _secondScreen;
+  SecondScreenSession? _companion;
+  final _companionChanges = StreamController<bool>.broadcast();
+
+  void configureSecondScreen(MockSecondScreen api) => _secondScreen = api;
+
+  @override
+  bool get peerCanBeSecondScreen =>
+      !_closed &&
+      peerPlatform == DevicePlatform.macos &&
+      grantedPermissions.containsAll({SessionPermission.view, SessionPermission.input}) &&
+      (_secondScreen?.hostSupport.supported ?? false);
+
+  @override
+  Stream<bool> get peerSecondScreenChanges async* {
+    yield _companion != null;
+    yield* _companionChanges.stream;
+  }
+
+  @override
+  Future<void> setPeerAlsoSecondScreen(bool on, {SecondScreenSide? side}) async {
+    if (!on) {
+      final companion = _companion;
+      _companion = null;
+      await companion?.stop();
+      if (!_companionChanges.isClosed) _companionChanges.add(false);
+      return;
+    }
+    if (!peerCanBeSecondScreen) throw const KdError(KdErrorCode.secondScreenUnsupported);
+    if (_companion case final live?) {
+      if (side != null) await live.setSide(side);
+      return;
+    }
+    final created = await _secondScreen!.startCompanion(peerId, peerName, side);
+    if (_closed) {
+      await created.stop();
+      return;
+    }
+    _companion = created;
+    _companionChanges.add(true);
+    unawaited(created.phase.firstWhere((phase) => phase == SecondScreenPhase.ended).then((_) {
+      if (_companion?.id != created.id) return;
+      _companion = null;
+      if (!_companionChanges.isClosed) _companionChanges.add(false);
+    }));
+  }
+
   // Lifecycle --------------------------------------------------------------
 
   /// Pretends the remote user ended the session.
@@ -2643,6 +2692,7 @@ class MockRemoteSession
     simulateAppViewEnd(AppViewEndReason.disconnected);
     _setState(SessionState(SessionStateKind.closed, closeReason: reason));
     _closed = true;
+    unawaited(setPeerAlsoSecondScreen(false).whenComplete(_companionChanges.close));
     _gameMode.value = const GameModeStatus();
     _gameMode.dispose();
     _syncInputSource();

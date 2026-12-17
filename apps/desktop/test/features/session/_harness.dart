@@ -83,6 +83,13 @@ class FakeRemoteSession implements RemoteSession {
   int count(String prefix) => log.where((e) => e.startsWith(prefix)).length;
 
   @override
+  bool get peerCanBeSecondScreen => false;
+  @override
+  Stream<bool> get peerSecondScreenChanges => const Stream.empty();
+  @override
+  Future<void> setPeerAlsoSecondScreen(bool on, {SecondScreenSide? side}) async {}
+
+  @override
   final String peerName;
   @override
   String get sessionId => 'fake-1';

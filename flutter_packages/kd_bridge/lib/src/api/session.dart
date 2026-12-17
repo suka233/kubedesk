@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'errors.dart';
 import 'files.dart';
 import 'models.dart';
+import 'second_screen.dart';
 import 'workspace.dart';
 
 /// Optional signal that the native texture accepted a frame, without waiting
@@ -164,6 +165,11 @@ abstract class RemoteSession {
   String get sessionId;
   String get peerId;
   String get peerName;
+
+  /// Whether this authenticated peer can also present a second screen.
+  bool get peerCanBeSecondScreen;
+  Stream<bool> get peerSecondScreenChanges;
+  Future<void> setPeerAlsoSecondScreen(bool on, {SecondScreenSide? side});
 
   /// Platform reported by the peer, or [DevicePlatform.unknown] if unavailable.
   DevicePlatform get peerPlatform;

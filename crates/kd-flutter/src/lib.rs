@@ -17,6 +17,7 @@ mod frb_generated;
 mod game_input;
 mod host_platform;
 mod host_security;
+mod kvm;
 mod logging;
 mod runtime;
 mod service_host;

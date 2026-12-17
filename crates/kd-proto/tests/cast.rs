@@ -38,6 +38,7 @@ fn cast_metadata_round_trips_in_the_reserved_range() {
         display_id: Some("display-two".into()),
         with_code: true,
         code_generation: vec![1; 16],
+        second_screen: None,
     };
     let response = CastResult {
         status: CastStatus::Accepted as i32,

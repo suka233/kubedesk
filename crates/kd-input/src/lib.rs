@@ -6,6 +6,8 @@
 
 #[cfg(all(feature = "native", any(target_os = "android", test)))]
 pub mod android;
+#[cfg(feature = "native")]
+pub mod capture;
 pub mod mapping;
 
 pub use mapping::HidUsage;

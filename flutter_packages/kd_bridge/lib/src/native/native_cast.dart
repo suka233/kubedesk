@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' show PlatformDispatcher;
 
+import 'package:flutter/services.dart';
 import 'package:kd_texture/kd_texture.dart';
 
 import '../api/cast.dart';
@@ -10,16 +12,29 @@ import '../api/client.dart';
 import '../api/errors.dart';
 import '../cast_state.dart';
 import 'generated/api.dart' as rust;
+import 'native_second_screen.dart';
 import 'native_session.dart';
 
 class NativeCast implements CastApi {
-  NativeCast(this._hostSharing);
+  NativeCast(this._hostSharing, this._proxy) {
+    if (Platform.isIOS) {
+      _broadcast.setMethodCallHandler((call) async {
+        if (call.method == 'statusChanged') {
+          _broadcastStatus(jsonDecode(call.arguments as String) as Map<String, dynamic>);
+        }
+      });
+      unawaited(_restoreBroadcast());
+    }
+  }
 
   final bool Function() _hostSharing;
+  final String? Function() _proxy;
+  static const _broadcast = MethodChannel('com.usekube.kubedesk/broadcast');
   final _receiver = StreamController<CastReceiverState>.broadcast();
   final _offers = StreamController<CastOffer>.broadcast();
   final _sendUpdates = StreamController<List<CastSending>>.broadcast();
   final _active = <String, CastSendingController>{};
+  final _broadcastTimestamps = <String, num>{};
   final _pending = <int, CastApproval>{};
   CastReceiverState _current = const CastReceiverState();
   int _sequence = 0;
@@ -63,21 +78,17 @@ class NativeCast implements CastApi {
 
   @override
   Future<void> setReceiving(bool on) async {
-    Map<String, Object>? screen;
-    if (on) {
-      final display = PlatformDispatcher.instance.views.firstOrNull?.display;
-      if (display == null || display.size.isEmpty) {
-        throw const KdError(KdErrorCode.castUnsupported, 'No receiving screen is available');
-      }
-      screen = {
-        'pixel_width': display.size.width.round(),
-        'pixel_height': display.size.height.round(),
-        'scale': display.devicePixelRatio,
-        'refresh_hz': display.refreshRate,
-        'touch': Platform.isIOS || Platform.isAndroid,
-      };
-    }
-    updateReceiver(await _call('receive', {'screen': screen}) as Map<String, dynamic>);
+    final view = on ? secondScreenMetrics() : null;
+    updateReceiver(await _call('receive', {
+      'enabled': on,
+      'screen': view == null ? null : {
+        'pixel_width': view.pixelWidth,
+        'pixel_height': view.pixelHeight,
+        'scale': view.scale,
+        'refresh_hz': view.refreshHz,
+        'touch': view.touch,
+      },
+    }) as Map<String, dynamic>);
   }
 
   @override
@@ -164,38 +175,35 @@ class NativeCast implements CastApi {
     fingerprint: json['fingerprint'] as String?,
   );
 
+  static Map<String, Object> _sourceJson(CastSource source) => {
+    'kind': source.kind.name,
+    'id': source.id,
+    'name': source.name,
+    'width': source.width,
+    'height': source.height,
+  };
+
+  static CastSource _source(Map<String, dynamic> row) {
+    final display = PlatformDispatcher.instance.views.firstOrNull?.display;
+    return CastSource(
+      kind: CastSourceKind.values.byName(row['kind'] as String),
+      id: row['id'] as String,
+      name: row['name'] as String,
+      width: row['width'] == 0 ? display?.size.width.round() ?? 0 : row['width'] as int,
+      height: row['height'] == 0 ? display?.size.height.round() ?? 0 : row['height'] as int,
+    );
+  }
+
   @override
   Future<List<CastSource>> sources() async {
     final rows = await _call('sources') as List<dynamic>;
-    return rows
-        .cast<Map<String, dynamic>>()
-        .map((row) {
-          final display = PlatformDispatcher.instance.views.firstOrNull?.display;
-          return CastSource(
-            kind: CastSourceKind.values.byName(row['kind'] as String),
-            id: row['id'] as String,
-            name: row['name'] as String,
-            width: row['width'] == 0 ? display?.size.width.round() ?? 0 : row['width'] as int,
-            height: row['height'] == 0 ? display?.size.height.round() ?? 0 : row['height'] as int,
-          );
-        })
-        .toList(growable: false);
+    return rows.cast<Map<String, dynamic>>().map(_source).toList(growable: false);
   }
 
   @override
   ClientAttempt<CastSending> startCast(CastTarget target, CastOptions options, {String? code}) =>
       _start(target, options, {
-        'target': {
-          'id': target.id,
-          'name': target.name,
-          'platform': target.platform,
-          'reach': target.reach.name,
-          'accepts_casts': target.acceptsCasts,
-          'trusted': target.trusted,
-          'online': target.online,
-          'addresses': target.addresses,
-          'fingerprint': target.fingerprint,
-        },
+        'target': nativeCastTarget(target),
         'code': code,
       });
 
@@ -222,20 +230,16 @@ class NativeCast implements CastApi {
     CastOptions options,
     Map<String, Object?> destination,
   ) {
-    if (Platform.isIOS) {
-      return ClientAttempt(
-        Future.error(
-          const KdError(KdErrorCode.castUnsupported, 'Sending a cast requires screen capture'),
-        ),
-        () async {},
-      );
-    }
-    final id = 'cast-${++_sequence}';
+    final ios = Platform.isIOS;
+    final id = ios ? _broadcastId() : 'cast-${++_sequence}';
     var cancelled = false;
     var dispatched = false;
+    var prepared = false;
     Future<void> stop() async {
       cancelled = true;
-      if (dispatched) {
+      if (ios && prepared) {
+        await _stopBroadcast(id);
+      } else if (!ios && dispatched) {
         await _call('stop', {'id': id});
       } else {
         _finish(id, 'local');
@@ -254,31 +258,36 @@ class NativeCast implements CastApi {
         }
         if (cancelled) throw const KdError(KdErrorCode.castRejected);
         dispatched = true;
-        final source = options.source;
         final data =
             await _call('start', {
                   'id': id,
                   ...destination,
-                  'source': {
-                    'kind': source.kind.name,
-                    'id': source.id,
-                    'name': source.name,
-                    'width': source.width,
-                    'height': source.height,
-                  },
+                  'source': _sourceJson(options.source),
                   'with_audio': options.withAudio,
                   'allow_control': options.allowControl,
+                  if (ios) 'proxy': _proxy(),
                 })
                 as Map<String, dynamic>;
-        final screen = data['screen'] as Map<String, dynamic>;
-        cast.receiverScreen = CastScreen(
-          pixelWidth: screen['pixel_width'] as int,
-          pixelHeight: screen['pixel_height'] as int,
-          scale: (screen['scale'] as num).toDouble(),
-          refreshHz: (screen['refresh_hz'] as num).toDouble(),
-          platform: screen['platform'] as String,
-          touch: screen['touch'] == true,
-        );
+        if (ios) {
+          if (cancelled) throw const KdError(KdErrorCode.castRejected);
+          final record = await _broadcastCall('prepare', {
+            'id': id,
+            'configuration': data['broadcast'] as String,
+            'metadata': jsonEncode({
+              'target': nativeCastTarget(target),
+              'source': _sourceJson(options.source),
+            }),
+          });
+          if (record == null) throw const KdError(KdErrorCode.castUnreachable);
+          prepared = true;
+          if (cancelled || _disposed) {
+            await _stopBroadcast(id);
+            throw const KdError(KdErrorCode.castRejected);
+          }
+          _broadcastStatus(record);
+        } else {
+          cast.receiverScreen = _screen(data['screen'] as Map<String, dynamic>);
+        }
         return cast;
       } on Object catch (error) {
         _finish(id, error is KdError ? error.code : KdErrorCode.castUnreachable);
@@ -286,6 +295,75 @@ class NativeCast implements CastApi {
       }
     }();
     return ClientAttempt(result, stop);
+  }
+
+  static CastScreen _screen(Map<String, dynamic> screen) => CastScreen(
+    pixelWidth: screen['pixel_width'] as int,
+    pixelHeight: screen['pixel_height'] as int,
+    scale: (screen['scale'] as num).toDouble(),
+    refreshHz: (screen['refresh_hz'] as num).toDouble(),
+    platform: screen['platform'] as String,
+    touch: screen['touch'] == true,
+  );
+
+  String _broadcastId() {
+    final random = Random.secure();
+    return List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  Future<Map<String, dynamic>?> _broadcastCall(String method, [Map<String, Object?>? args]) async {
+    try {
+      final record = await _broadcast.invokeMethod<String>(method, args);
+      return record == null ? null : jsonDecode(record) as Map<String, dynamic>;
+    } on PlatformException catch (error) {
+      throw KdError(error.code, error.message ?? '');
+    } on MissingPluginException {
+      throw const KdError(KdErrorCode.castUnsupported);
+    }
+  }
+
+  Future<void> _stopBroadcast(String id) async {
+    final record = await _broadcastCall('stop', {'id': id});
+    if (record == null) {
+      _finish(id, 'local');
+    } else {
+      _broadcastStatus(record);
+    }
+  }
+
+  Future<void> _restoreBroadcast() async {
+    try {
+      final record = await _broadcastCall('status');
+      if (_disposed || record == null || _active.isNotEmpty) return;
+      final snapshot = record['snapshot'] as Map<String, dynamic>;
+      if (snapshot['phase'] == CastSendingPhase.ended.name) return;
+      final id = record['id'] as String;
+      final metadata = jsonDecode(record['metadata'] as String) as Map<String, dynamic>;
+      _active[id] = CastSendingController(
+        id,
+        _target(metadata['target'] as Map<String, dynamic>),
+        _source(metadata['source'] as Map<String, dynamic>),
+        () => _stopBroadcast(id),
+      );
+      _broadcastStatus(record);
+      _sendUpdates.add(_sending());
+    } on KdError {
+      // The user can still receive a cast when the broadcast extension is unavailable.
+    }
+  }
+
+  void _broadcastStatus(Map<String, dynamic> record) {
+    final id = record['id'] as String;
+    final cast = _active[id];
+    if (cast == null) return;
+    final updated = record['updatedAt'] as num;
+    final previous = _broadcastTimestamps[id];
+    if (previous != null && updated < previous) return;
+    _broadcastTimestamps[id] = updated;
+    final snapshot = record['snapshot'] as Map<String, dynamic>;
+    final screen = snapshot['screen'] as Map<String, dynamic>?;
+    if (screen != null) cast.receiverScreen = _screen(screen);
+    sendingEvent(id, snapshot);
   }
 
   Future<void> _enableProjection() async {
@@ -308,6 +386,7 @@ class NativeCast implements CastApi {
   }
 
   void _finish(String id, String? reason) {
+    _broadcastTimestamps.remove(id);
     final cast = _active.remove(id);
     cast?.update(CastSendingPhase.ended, reason: reason);
     if (cast != null && !_disposed) _sendUpdates.add(_sending());
@@ -319,6 +398,7 @@ class NativeCast implements CastApi {
 
   @override
   Future<void> stopSending() async {
+    if (Platform.isIOS && _active.isEmpty) await _restoreBroadcast();
     for (final cast in List.of(_active.values)) {
       await cast.stop();
     }
@@ -326,6 +406,7 @@ class NativeCast implements CastApi {
 
   Future<void> dispose() async {
     _disposed = true;
+    if (Platform.isIOS) _broadcast.setMethodCallHandler(null);
     for (final id in List.of(_active.keys)) {
       _finish(id, 'local');
     }
@@ -336,3 +417,15 @@ class NativeCast implements CastApi {
     await Future.wait([_receiver.close(), _offers.close(), _sendUpdates.close()]);
   }
 }
+
+Map<String, Object?> nativeCastTarget(CastTarget target) => {
+  'id': target.id,
+  'name': target.name,
+  'platform': target.platform,
+  'reach': target.reach.name,
+  'accepts_casts': target.acceptsCasts,
+  'trusted': target.trusted,
+  'online': target.online,
+  'addresses': target.addresses,
+  'fingerprint': target.fingerprint,
+};

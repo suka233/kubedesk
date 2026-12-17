@@ -19,6 +19,11 @@ mod chat;
 pub use chat::{GroupChat, GroupChatUpdate};
 mod clipboard;
 pub use clipboard::ClipboardState;
+#[cfg(feature = "files")]
+pub use clipboard::{
+    NetworkReader as ClipboardFileReader, descriptors as clipboard_file_descriptors,
+    pull_data as pull_clipboard_file, send_data as send_clipboard_file,
+};
 #[cfg(feature = "assist")]
 pub(crate) mod elevation;
 mod files;

@@ -18,6 +18,7 @@ class MockCast implements CastApi {
   final _offers = StreamController<CastOffer>.broadcast();
   final _sending = StreamController<List<CastSending>>.broadcast();
   final _active = <String, CastSendingController>{};
+  final _broadcastStarts = <String, void Function()>{};
   final _pending = <CastApproval>{};
   CastReceiverState _current = const CastReceiverState();
   int _sequence = 0;
@@ -97,7 +98,8 @@ class MockCast implements CastApi {
   @override
   Stream<List<CastTarget>> get targets => Stream.value(targetList);
   @override
-  Future<List<CastSource>> sources() async => sourceList;
+  Future<List<CastSource>> sources() async =>
+      options.platform == DevicePlatform.ios ? [sourceList.first] : sourceList;
   @override
   Stream<List<CastSending>> get sending =>
       castSnapshots(() => List.unmodifiable(_active.values), _sending.stream);
@@ -192,11 +194,17 @@ class MockCast implements CastApi {
 
   @override
   ClientAttempt<CastSending> startCast(CastTarget target, CastOptions options, {String? code}) {
+    final ios = this.options.platform == DevicePlatform.ios;
+    if (ios && (options.source.kind != CastSourceKind.display || _active.isNotEmpty)) {
+      final error = _active.isEmpty ? KdErrorCode.castUnsupported : KdErrorCode.castBusy;
+      return ClientAttempt(Future.error(KdError(error)), () async {});
+    }
     final id = 'mock-cast-${++_sequence}';
     final terminal = Completer<void>();
     void end(String reason) {
       final cast = _active.remove(id);
       if (cast == null) return;
+      _broadcastStarts.remove(id);
       cast.update(CastSendingPhase.ended, reason: reason);
       terminal.complete();
       _sending.add(List.unmodifiable(_active.values));
@@ -210,8 +218,9 @@ class MockCast implements CastApi {
       if (terminal.isCompleted) throw const KdError(KdErrorCode.castRejected);
     }
 
-    final result = () async {
+    Future<CastSending> connect() async {
       try {
+        cast.update(CastSendingPhase.connecting);
         await step(const Duration(milliseconds: 200));
         final error = switch (target.id) {
           KdErrorCode.castCodeWrong => KdErrorCode.castCodeWrong,
@@ -221,7 +230,6 @@ class MockCast implements CastApi {
           KdErrorCode.castUnsupported => KdErrorCode.castUnsupported,
           KdErrorCode.castPolicyDenied => KdErrorCode.castPolicyDenied,
           KdErrorCode.castUnreachable || 'office' => KdErrorCode.castUnreachable,
-          _ when optionsPlatformIsIos => KdErrorCode.castUnsupported,
           _ when code != null && code != '123456' => KdErrorCode.castCodeWrong,
           _ => null,
         };
@@ -244,11 +252,20 @@ class MockCast implements CastApi {
         end(error.code);
         rethrow;
       }
-    }();
-    return ClientAttempt(result, cast.stop);
+    }
+
+    if (ios) {
+      cast.update(CastSendingPhase.waitingBroadcast);
+      _broadcastStarts[id] = () {
+        unawaited(connect().then<void>((_) {}, onError: (Object _) {}));
+      };
+      return ClientAttempt(Future.value(cast), cast.stop);
+    }
+    return ClientAttempt(connect(), cast.stop);
   }
 
-  bool get optionsPlatformIsIos => options.platform == DevicePlatform.ios;
+  /// Simulates confirmation in the iOS system broadcast picker.
+  void simulateBroadcastStart(String id) => _broadcastStarts.remove(id)?.call();
 
   @override
   ClientAttempt<CastSending> startCastFromQr(String payload, CastOptions options) {

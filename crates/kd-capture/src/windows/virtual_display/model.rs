@@ -133,13 +133,7 @@ pub(super) fn inventory(bytes: [u8; 68]) -> Result<Vec<Record>> {
     Ok(displays)
 }
 
-/// Placement of a newly attached display on the virtual desktop.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Placement {
-    /// Extend to the right of the primary display.
-    #[default]
-    Right,
-}
+pub use crate::DisplaySide as Placement;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LayoutItem<K> {
@@ -149,19 +143,17 @@ pub(super) struct LayoutItem<K> {
     pub height: u32,
 }
 
-pub(super) fn place_right<K>(items: &[LayoutItem<K>], height: u32) -> Point {
+pub(super) fn place<K>(items: &[LayoutItem<K>], placement: Placement, size: (u32, u32)) -> Point {
     let Some(primary) = items.iter().find(|item| item.origin == Point::default()) else {
         return Point::default();
     };
-    let right = items
-        .iter()
-        .filter(|item| {
-            item.origin.y < height as i32 && item.origin.y.saturating_add(item.height as i32) > 0
-        })
-        .map(|item| item.origin.x.saturating_add(item.width as i32))
-        .max()
-        .unwrap_or(primary.width as i32);
-    Point { x: right, y: 0 }
+    let bounds = |item: &LayoutItem<K>| crate::Rect {
+        x: item.origin.x,
+        y: item.origin.y,
+        width: item.width,
+        height: item.height,
+    };
+    placement.origin(bounds(primary), items.iter().map(bounds), size)
 }
 
 pub(super) fn relative_to(origin: Point, primary: Point) -> Point {
@@ -331,7 +323,10 @@ mod tests {
             item(3, 3840, 0),
             item(4, 0, 1080),
         ];
-        assert_eq!(place_right(&items, 1440), Point { x: 5760, y: 0 });
+        assert_eq!(
+            place(&items, Placement::Right, (1600, 1440)),
+            Point { x: 5760, y: 0 }
+        );
         assert_eq!(Placement::default(), Placement::Right);
     }
 

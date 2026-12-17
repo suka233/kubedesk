@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../account/account_support.dart';
+import '../cast/ios_broadcast.dart';
 import '../connect/connect_flow.dart';
 import '../nearby/cast_error_view.dart';
 import '../nearby/cast_texts.dart';
@@ -212,6 +214,12 @@ class _ScanPageState extends State<ScanPage>
       final sending = await attempt.result;
       _castAttempt = null;
       if (!mounted) return;
+      if (Platform.isIOS) {
+        // iOS only sends after the user starts the system broadcast.
+        await showIosBroadcast(context, sending);
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
       unawaited(HapticFeedback.mediumImpact());
       showKdToast(context, l.castPhaseLive(sending.target.name));
       Navigator.of(context).pop();

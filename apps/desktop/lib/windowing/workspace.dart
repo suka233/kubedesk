@@ -464,6 +464,46 @@ class Workspace extends ChangeNotifier {
     return _openSession(session, viewId: viewId, title: title, initial: true);
   }
 
+  /// Opens an extended display in its own full-screen viewing window.
+  Future<({TabState tab, WindowState window})?> openSecondScreen(SecondScreenSession screen) async {
+    final session = screen.session;
+    if (session == null || session.currentState.isClosed) return null;
+    if (!canCreateWindows) {
+      if (screen.physicalDisplayId != null) return null;
+      final tab = _openSession(session, initial: false);
+      final window = windowOfTab(tab.id)!;
+      await window.controls.setFullscreen(true);
+      return (tab: tab, window: window);
+    }
+    final title = '${screen.peerName} (${screen.id})';
+    final viewId = await host.createWindow(
+      CreateWindowSpec(
+        kind: WindowKind.session,
+        size: sessionWindowSize,
+        title: title,
+        minSize: sessionWindowMinSize,
+        activate: screen.physicalDisplayId == null,
+      ),
+    );
+    final window = WindowState(viewId: viewId, isMain: false, host: host);
+    windows.add(window);
+    try {
+      if (screen.physicalDisplayId != null) await screen.pinWindow(title);
+      if (session.currentState.isClosed) {
+        await _destroyWindow(window);
+        await screen.unpinWindow();
+        return null;
+      }
+      await window.controls.setFullscreen(true);
+      final tab = _openSession(session, viewId: viewId, initial: false);
+      return (tab: tab, window: window);
+    } on Object {
+      await _destroyWindow(window);
+      await screen.unpinWindow();
+      rethrow;
+    }
+  }
+
   TabState _openSession(
     RemoteSession session, {
     int? viewId,

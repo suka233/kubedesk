@@ -13,8 +13,8 @@ use kd_capture::{Capturer, DisplayInfo, WindowTarget};
 use kd_crypto::KnownPeers;
 use kd_proto::v1::{self as wire, CastRequest, CastSourceKind, CloseReason, Platform};
 use kd_session::runtime::{
-    CastCodes, CastVideoSource, CollaborationHost, DisplayMap, FeatureOptions, HostDelegate,
-    HostSession, host_hello,
+    CastCodes, CastVideo, CastVideoSource, CollaborationHost, DisplayMap, FeatureOptions,
+    HostDelegate, HostResources, HostSession, host_hello,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -28,6 +28,11 @@ use crate::{
 #[cfg(feature = "assist")]
 pub use kd_assist::lan::discover_with_status;
 pub use kd_proto::v1::{CastScreen as Screen, CastStatus as Status};
+
+#[cfg(target_os = "ios")]
+pub mod broadcast;
+#[cfg(all(test, target_os = "macos"))]
+mod broadcast;
 
 pub(crate) fn failure(status: Status) -> Error {
     kd_session::Error::Cast(status).into()
@@ -71,6 +76,8 @@ pub enum SourceKind {
 }
 
 /// Route to the receiving application.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Route {
     /// Authenticated direct connection using an unverified discovery hint.
     Lan {
@@ -599,6 +606,7 @@ pub struct Sender {
     resources: ResourceFactory,
     videos: SourceVideos,
     collaboration: CollaborationHost,
+    second_screen: Option<crate::second_screen::BackendRef>,
 }
 
 impl Sender {
@@ -614,12 +622,120 @@ impl Sender {
             resources,
             videos: Default::default(),
             collaboration: CollaborationHost::default(),
+            second_screen: None,
         })
+    }
+
+    /// Replaces the virtual display backend alongside application-owned capture resources.
+    pub fn with_second_screen_backend(
+        mut self,
+        backend: Rc<dyn crate::second_screen::Backend>,
+    ) -> Self {
+        self.second_screen = Some(backend);
+        self
+    }
+
+    /// Extends this local desktop onto the authenticated cast receiver.
+    pub async fn start_second_screen(
+        &self,
+        route: Route,
+        side: Option<crate::second_screen::Side>,
+        code: Option<&str>,
+        waiting: impl Fn(),
+    ) -> Result<crate::second_screen::Session> {
+        self.start_second_screen_cast(route, side, code, Vec::new(), waiting)
+            .await
+    }
+
+    pub(crate) async fn start_second_screen_cast(
+        &self,
+        route: Route,
+        side: Option<crate::second_screen::Side>,
+        code: Option<&str>,
+        parent_token: Vec<u8>,
+        waiting: impl Fn(),
+    ) -> Result<crate::second_screen::Session> {
+        use crate::second_screen::{self as screen, Status as ScreenStatus};
+        if !self.node.cast_policy().second_screen {
+            return Err(screen::failure(ScreenStatus::PolicyDenied));
+        }
+        if parent_token.is_empty() {
+            check_native_sender(&self.node)?;
+        }
+        let backend = self
+            .second_screen
+            .clone()
+            .unwrap_or_else(|| Rc::new(screen::Native::local(&self.node)));
+        let support = backend.availability();
+        if support != ScreenStatus::Success {
+            return Err(screen::failure(support));
+        }
+        if !self
+            .node
+            .stored_host_security()
+            .allow_remote_virtual_displays
+        {
+            return Err(screen::failure(ScreenStatus::DisabledInSettings));
+        }
+        if code.is_some_and(|code| !valid_code(code)) {
+            return Err(failure(Status::CodeWrong));
+        }
+        let resources = (self.resources)()?;
+        let mut hello = host_hello(&*resources.encoders);
+        if let Some(caps) = &mut hello.capabilities {
+            caps.codecs.retain(|&codec| {
+                matches!(
+                    wire::Codec::try_from(codec),
+                    Ok(wire::Codec::H264 | wire::Codec::Vp8 | wire::Codec::Vp9)
+                )
+            });
+        }
+        let request = CastRequest {
+            source_kind: CastSourceKind::Display as i32,
+            source_name: "Extended display".into(),
+            allow_control: true,
+            with_code: code.is_some(),
+            second_screen: Some(wire::SecondScreenSetup {
+                side: side.unwrap_or_default() as i32,
+                parent_token,
+                screen: None,
+                use_preferred_side: side.is_none(),
+            }),
+            ..Default::default()
+        };
+        let (mut candidate, server_id, scope) = self.candidate(route).await?;
+        let ready = candidate
+            .session
+            .authenticate_cast_sender(hello, request, code, waiting)
+            .await?;
+        let meta = ready.cast.ok_or(Error::Closed)?;
+        let peer = PeerInfo::from(candidate.session.info());
+        self.node
+            .peer_store(&scope)
+            .commit_on_worker(&peer.id, candidate.session.info().peer_identity)
+            .await?;
+        let id = if server_id.is_empty() {
+            race::local_session_id(&candidate.session)
+        } else {
+            server_id.clone()
+        };
+        screen::StartHost {
+            candidate,
+            id,
+            resources,
+            backend,
+            screen: meta.screen,
+            side: side.unwrap_or_else(|| self.node.second_screen_preference(&peer.fingerprint).0),
+            server_id: Arc::new(Mutex::new((!server_id.is_empty()).then_some(server_id))),
+            security: None,
+        }
+        .start(&self.node)
+        .await
     }
 
     /// Lists display sources and the windows supported by this capture backend.
     pub fn sources(&self) -> Result<Vec<Source>> {
-        check_sender(&self.node)?;
+        check_native_sender(&self.node)?;
         let resources = (self.resources)()?;
         let displays = resources
             .capturer
@@ -648,7 +764,7 @@ impl Sender {
         generation: Vec<u8>,
         waiting: impl Fn(),
     ) -> Result<Outgoing> {
-        check_sender(&self.node)?;
+        check_native_sender(&self.node)?;
         if code.is_some_and(|code| !valid_code(code)) {
             return Err(failure(Status::CodeWrong));
         }
@@ -706,7 +822,44 @@ impl Sender {
             display_id: window.is_none().then(|| display.id.clone()),
             with_code: code.is_some(),
             code_generation: generation,
+            second_screen: None,
         };
+        let connected = self.connect(route, hello, request, code, waiting).await?;
+        let codec = connected.codec;
+        // This wrapper never opens capture itself. It restricts display inventory
+        // and input geometry to the source selected by the local sender.
+        let full_capture = std::mem::replace(
+            &mut resources.capturer,
+            Box::new(SelectedDisplay(display.clone())),
+        );
+        let map = DisplayMap::new(vec![display.clone()])?;
+        resources.input =
+            (resources.rebuild_input)(map.input_geometries()).map_err(kd_session::Error::from)?;
+        let encoders =
+            std::mem::replace(&mut resources.encoders, crate::resources::native_encoders());
+        let video = if let Some((_, video)) = existing {
+            video
+        } else {
+            let mut source = initializing.expect("new cast source");
+            source.codec = codec;
+            source
+                .video
+                .start(full_capture, display.id, window, encoders, codec)
+        };
+        let outgoing =
+            connected.serve(resources, video.clone(), self.collaboration.clone(), lease)?;
+        video.wait_ready().await?;
+        Ok(outgoing)
+    }
+
+    async fn connect(
+        &self,
+        route: Route,
+        hello: wire::Hello,
+        request: CastRequest,
+        code: Option<&str>,
+        waiting: impl Fn(),
+    ) -> Result<ConnectedCast> {
         let (mut candidate, server_id, scope) = self.candidate(route).await?;
         let ready = candidate
             .session
@@ -736,53 +889,14 @@ impl Sender {
             Arc::new(Mutex::new((!server_id.is_empty()).then_some(server_id))),
         )
         .await?;
-        // This wrapper never opens capture itself. It restricts display inventory
-        // and input geometry to the source selected by the local sender.
-        let full_capture = std::mem::replace(
-            &mut resources.capturer,
-            Box::new(SelectedDisplay(display.clone())),
-        );
-        let map = DisplayMap::new(vec![display.clone()])?;
-        resources.input =
-            (resources.rebuild_input)(map.input_geometries()).map_err(kd_session::Error::from)?;
-        let encoders =
-            std::mem::replace(&mut resources.encoders, crate::resources::native_encoders());
-        let video = if let Some((_, video)) = existing {
-            video
-        } else {
-            let mut source = initializing.expect("new cast source");
-            source.codec = codec;
-            source
-                .video
-                .start(full_capture, display.id, window, encoders, codec)
-        };
-        let (host, control) =
-            HostSession::new(candidate.session, resources, Box::new(SenderDelegate))?;
-        let host = host
-            .with_cast_video(video.clone())
-            .with_collaboration(self.collaboration.clone(), id.clone());
-        let (host, _) = host.with_features(FeatureOptions::default());
-        let (ended, outcome) = watch::channel(None);
-        let task = tokio::task::spawn_local(async move {
-            let _lease = lease;
-            let _paths = paths;
-            let result = host.run().await;
-            ended.send_replace(Some(match result {
-                Ok(end) => end.code().into(),
-                Err(error) => error.to_string(),
-            }));
-        });
-        let outgoing = Outgoing {
+        Ok(ConnectedCast {
+            candidate,
             id,
             peer,
+            codec,
             screen: meta.screen,
-            path: candidate.path,
-            control,
-            outcome,
-            task,
-        };
-        video.wait_ready().await?;
-        Ok(outgoing)
+            paths,
+        })
     }
 
     async fn candidate(&self, route: Route) -> Result<(race::Candidate, String, String)> {
@@ -882,6 +996,59 @@ impl Sender {
     }
 }
 
+struct ConnectedCast {
+    candidate: race::Candidate,
+    id: String,
+    peer: PeerInfo,
+    codec: wire::Codec,
+    screen: Screen,
+    paths: Option<crate::paths::PathMonitor>,
+}
+
+impl ConnectedCast {
+    fn serve(
+        self,
+        resources: HostResources,
+        video: CastVideo,
+        collaboration: CollaborationHost,
+        lease: Option<crate::SessionLease>,
+    ) -> Result<Outgoing> {
+        let Self {
+            candidate,
+            id,
+            peer,
+            screen,
+            paths,
+            ..
+        } = self;
+        let (host, control) =
+            HostSession::new(candidate.session, resources, Box::new(SenderDelegate))?;
+        let host = host
+            .with_cast_video(video)
+            .with_collaboration(collaboration, id.clone());
+        let (host, _) = host.with_features(FeatureOptions::default());
+        let (ended, outcome) = watch::channel(None);
+        let task = tokio::task::spawn_local(async move {
+            let _lease = lease;
+            let _paths = paths;
+            let result = host.run().await;
+            ended.send_replace(Some(match result {
+                Ok(end) => end.code().into(),
+                Err(error) => error.to_string(),
+            }));
+        });
+        Ok(Outgoing {
+            id,
+            peer,
+            screen,
+            path: candidate.path,
+            control,
+            outcome,
+            task,
+        })
+    }
+}
+
 fn verify_fingerprint(candidate: &race::Candidate, fingerprint: Option<&str>) -> Result<()> {
     if fingerprint
         .is_some_and(|expected| candidate.session.info().peer_identity.fingerprint() != expected)
@@ -930,17 +1097,21 @@ impl Drop for Outgoing {
     }
 }
 
-fn check_sender(node: &Node) -> Result<()> {
+fn check_native_sender(node: &Node) -> Result<()> {
     if cfg!(target_os = "ios") || !cfg!(feature = "screen") {
         return Err(failure(Status::Unsupported));
     }
+    check_sender_policy(node)
+}
+
+fn check_sender_policy(node: &Node) -> Result<()> {
     if !node.cast_policy().cast_send {
         return Err(failure(Status::PolicyDenied));
     }
     Ok(())
 }
 
-struct SenderDelegate;
+pub(crate) struct SenderDelegate;
 
 #[async_trait::async_trait(?Send)]
 impl HostDelegate for SenderDelegate {

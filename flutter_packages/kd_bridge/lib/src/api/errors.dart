@@ -6,6 +6,12 @@ abstract final class KdErrorCode {
   static const castBusy = 'castBusy';
   static const castUnsupported = 'castUnsupported';
   static const castPolicyDenied = 'castPolicyDenied';
+  static const secondScreenUnsupported = 'secondScreenUnsupported';
+  static const secondScreenNoDriver = 'secondScreenNoDriver';
+  static const secondScreenDisabled = 'secondScreenDisabled';
+  static const secondScreenPolicyDenied = 'secondScreenPolicyDenied';
+  static const secondScreenBusy = 'secondScreenBusy';
+  static const secondScreenRejected = 'secondScreenRejected';
   static const castUnreachable = 'castUnreachable';
 
   /// A field value is invalid.
@@ -46,6 +52,13 @@ abstract final class KdErrorCode {
 
   /// The peer user declined the request.
   static const rejected = 'rejected';
+
+  static const kvmNeedsDirect = 'kvmNeedsDirect';
+  static const kvmPermissionMissing = 'kvmPermissionMissing';
+  static const kvmRejected = 'kvmRejected';
+  static const kvmUnsupported = 'kvmUnsupported';
+  static const kvmPolicyDenied = 'kvmPolicyDenied';
+  static const kvmGroupFull = 'kvmGroupFull';
 
   /// The service cannot share the Wayland sign-in screen.
   static const linuxWaylandSignIn = 'linux_wayland_sign_in';

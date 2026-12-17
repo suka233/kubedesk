@@ -3,10 +3,13 @@
 mod activity;
 pub use activity::{RuntimeActivity, RuntimeOperation, in_runtime_operation};
 mod auth;
+mod second_screen;
+pub use second_screen::{SECOND_SCREEN_PERMISSIONS, SecondScreenChannel, second_screen_media};
+
 mod cast;
 pub use cast::{
-    CastAuthorization, CastCodes, CastReceiver, CastSession, CastVideo, CastVideoSource,
-    validate_cast_screen,
+    CastAuthorization, CastCodes, CastReceiver, CastSession, CastVideo, CastVideoInput,
+    CastVideoSource, validate_cast_screen,
 };
 mod codec_worker;
 mod collaboration;
@@ -24,8 +27,6 @@ pub use kd_proto::v1::{
 mod diagnostics;
 pub use diagnostics::SessionDiagnostics;
 mod features;
-#[cfg(feature = "files")]
-pub use features::AppViewRemoteFiles;
 #[cfg(feature = "audio")]
 pub use features::AudioBackend;
 #[cfg(feature = "assist")]
@@ -47,6 +48,11 @@ pub use features::workspace::{
 };
 #[cfg(feature = "agent")]
 pub use features::{AgentCall, AgentCallOrigin, AgentReply};
+#[cfg(feature = "files")]
+pub use features::{
+    AppViewRemoteFiles, ClipboardFileReader, clipboard_file_descriptors, pull_clipboard_file,
+    send_clipboard_file,
+};
 #[cfg(feature = "screen")]
 pub use features::{CameraHandle, CameraPhase, CameraPolicy, CameraState};
 pub use features::{
@@ -92,8 +98,8 @@ pub use host::{
     AppViewLease, AppViewNotificationSample, AppViewReservation, AppViewScreenCaret,
     AppViewStartWindows, AppViewTarget, CongestionController, CongestionSample, HostHandle,
     HostResources, HostSession, InputRebuilder, MatchWindowBackend, MatchWindowLease,
-    MatchWindowReservation, MatchedDisplay, RemoteVirtualDisplay, VirtualDisplayBackend,
-    VirtualDisplayLease,
+    MatchWindowReservation, MatchedDisplay, RemoteVirtualDisplay, SecondScreenHostControl,
+    SecondScreenLease, VirtualDisplayBackend, VirtualDisplayLease,
 };
 pub use kd_proto::v1::{
     AppViewEndReason, AppViewStatus, DisplayStreamFailure, DisplayStreamStatus, MatchWindowSize,
@@ -106,6 +112,7 @@ pub(super) const MAX_APP_NOTIFICATION_BODY_BYTES: usize = 4096;
 pub(super) const MAX_APP_BADGE_BYTES: usize = 128;
 pub use game_mode::{GameModeStatus, game_mode_bitrate_kbps};
 pub use host::encode_capture_frame;
+pub use host::inject_kvm_input;
 pub use media::{
     DesktopCapture, DesktopEncode, DesktopEncoder, DesktopFrame, DesktopVideo, DisplayMap,
     EncoderFactory, MAX_SUBSCRIBED_DISPLAYS, RegistryEncoderFactory, advertise_app_view,

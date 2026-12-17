@@ -47,6 +47,35 @@ void main() {
     expect(observed.currentState.phase, CastSendingPhase.ended);
   });
 
+  test('iOS prepares both destinations and waits for the system broadcast', () async {
+    final client = MockKubeDeskClient(options: const MockOptions(platform: DevicePlatform.ios));
+    addTearDown(client.dispose);
+    final cast = client.cast;
+    final sources = await cast.sources();
+    expect(sources.single.kind, CastSourceKind.display);
+    final target = (await cast.targets.first).firstWhere((target) => target.acceptsCasts);
+    final options = CastOptions(source: sources.single);
+    final prepared = await cast.startCast(target, options, code: '123456').result;
+    expect(prepared.currentState.phase, CastSendingPhase.waitingBroadcast);
+    expect(prepared.receiverScreen, isNull);
+    await expectLater(
+      cast.startCast(target, options).result,
+      throwsA(isA<KdError>().having((error) => error.code, 'code', KdErrorCode.castBusy)),
+    );
+    await prepared.stop();
+    client.mockCast.simulateBroadcastStart(prepared.id);
+    expect(prepared.currentState.phase, CastSendingPhase.ended);
+
+    final scanned = await cast
+        .startCastFromQr('kubedesk://cast?id=${target.id}&code=123456', options)
+        .result;
+    expect(scanned.currentState.phase, CastSendingPhase.waitingBroadcast);
+    final live = scanned.state.firstWhere((state) => state.phase == CastSendingPhase.live);
+    client.mockCast.simulateBroadcastStart(scanned.id);
+    await live;
+    expect(scanned.receiverScreen, isNotNull);
+  });
+
   test('mock can reproduce every cast failure code', () async {
     final client = MockKubeDeskClient();
     addTearDown(client.dispose);

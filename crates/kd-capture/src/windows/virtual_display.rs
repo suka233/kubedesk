@@ -5,6 +5,7 @@ mod driver;
 mod install;
 mod layout;
 mod model;
+mod open_trace;
 
 use std::{
     sync::Mutex,
@@ -109,6 +110,33 @@ impl VirtualDisplay {
         }
     }
 
+    /// Repositions the extended display without changing its connector or mode.
+    pub fn place(&mut self, placement: Placement) -> Result<()> {
+        match self.inner.as_mut().ok_or(CaptureError::Unsupported)? {
+            Transport::Local(display) => display.place(placement),
+            Transport::Console(client) => client
+                .get_mut()
+                .expect("virtual display client")
+                .place(placement),
+        }
+    }
+
+    /// Requests the nearest Windows per-monitor DPI scaling step for this display.
+    pub fn set_scale(&mut self, percent: u32) -> Result<()> {
+        if !(25..=1600).contains(&percent) {
+            return Err(CaptureError::InvalidInput(
+                "invalid requested display scale".into(),
+            ));
+        }
+        match self.inner.as_mut().ok_or(CaptureError::Unsupported)? {
+            Transport::Local(display) => display.set_scale(percent),
+            Transport::Console(client) => client
+                .get_mut()
+                .expect("virtual display client")
+                .set_scale(percent),
+        }
+    }
+
     /// Removes the display and restores the original desktop arrangement.
     pub fn release(&mut self) -> Result<()> {
         match self.inner.take() {
@@ -158,7 +186,7 @@ impl LocalDisplay {
         let previous = Config::active()?.record();
         let endpoint = driver.add(options.slot.unwrap_or(0), options.mode)?;
         if let Err(error) = attach(endpoint, options, &previous) {
-            // File cleanup also retries removal if this operation fails.
+            // Closing the driver handle also retries removal if this operation fails.
             let _ = driver.remove(endpoint.display);
             drop(driver);
             let _ = Config::active().and_then(|config| config.restore(&previous, endpoint.target));
@@ -220,6 +248,21 @@ impl LocalDisplay {
                 Err(error)
             }
         }
+    }
+
+    fn place(&mut self, placement: Placement) -> Result<()> {
+        if self.options.primary {
+            return Err(CaptureError::Unsupported);
+        }
+        let _layout = PRIMARY_LEASED.lock().expect("desktop arrangement");
+        layout::place_active(self.endpoint, placement)?;
+        self.options.placement = placement;
+        Ok(())
+    }
+
+    fn set_scale(&self, percent: u32) -> Result<()> {
+        let _layout = PRIMARY_LEASED.lock().expect("desktop arrangement");
+        layout::set_scale(self.endpoint, percent)
     }
 
     fn release(&mut self) -> Result<()> {

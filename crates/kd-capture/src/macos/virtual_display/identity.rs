@@ -147,6 +147,7 @@ impl Kind {
             Self::Matched => 4..6,
             // Four applications and one temporary replacement during a resize.
             Self::AppView => 6..11,
+            Self::Extended => 11..16,
         }
     }
 }

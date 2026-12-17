@@ -135,6 +135,8 @@ message SessionMessage {
     AppViewStagePointer app_view_stage_pointer = 874;
     CastRequest cast_request = 900;
     CastResult cast_result = 901;
+    SecondScreenMessage second_screen = 919;
+    KvmPacket kvm = 940;
   }
 }
 
@@ -198,6 +200,14 @@ message Hello {
   // peer advertises it when initiating a cast; the listening peer advertises
   // support independently of whether receiving is currently enabled.
   bool cast = 900;
+  // Opts in to second-screen control messages.
+  bool second_screen = 920;
+  // Present when this viewer is requesting a dedicated second-screen session.
+  SecondScreenSetup second_screen_setup = 921;
+  // This endpoint can accept a companion session authorized by this connection.
+  bool second_screen_companion = 922;
+  // Opts into an input-only keyboard and mouse sharing session.
+  bool kvm = 940;
 }
 
 enum CastSourceKind {
@@ -216,6 +226,7 @@ message CastRequest {
   // The code itself is proved with the existing PAKE messages.
   bool with_code = 907;
   bytes code_generation = 908;
+  SecondScreenSetup second_screen = 923;
 }
 
 message CastScreen {
@@ -245,6 +256,157 @@ message CastResult {
   // Viewer capabilities and the grants accepted by both sides.
   Capabilities viewer = 917;
   repeated Permission granted_permissions = 918;
+  bool second_screen_game_mode = 938;
+}
+
+enum SecondScreenSide {
+  SECOND_SCREEN_SIDE_RIGHT = 0;
+  SECOND_SCREEN_SIDE_LEFT = 1;
+  SECOND_SCREEN_SIDE_TOP = 2;
+  SECOND_SCREEN_SIDE_BOTTOM = 3;
+}
+
+enum SecondScreenStatus {
+  SECOND_SCREEN_STATUS_UNSPECIFIED = 0;
+  SECOND_SCREEN_STATUS_SUCCESS = 1;
+  SECOND_SCREEN_STATUS_UNSUPPORTED = 2;
+  SECOND_SCREEN_STATUS_NO_DRIVER = 3;
+  SECOND_SCREEN_STATUS_OS_TOO_OLD = 4;
+  SECOND_SCREEN_STATUS_DISABLED_IN_SETTINGS = 5;
+  SECOND_SCREEN_STATUS_POLICY_DENIED = 6;
+  SECOND_SCREEN_STATUS_BUSY = 7;
+  SECOND_SCREEN_STATUS_REJECTED = 8;
+}
+
+message SecondScreenSetup {
+  SecondScreenSide side = 924;
+  // A display-initiated session supplies its screen during ordinary authentication.
+  CastScreen screen = 925;
+  // A companion cast proves possession of a one-use grant from the parent session.
+  bytes parent_token = 926;
+  // When absent on a new device pair the host uses the right side.
+  bool use_preferred_side = 939;
+}
+
+message SecondScreenState {
+  SecondScreenStatus status = 927;
+  SecondScreenSide side = 928;
+  uint32 pixel_width = 929;
+  uint32 pixel_height = 930;
+  double scale = 931;
+}
+
+message SecondScreenCompanion {
+  bytes token = 932;
+  SecondScreenSide side = 933;
+}
+
+message SecondScreenMessage {
+  oneof payload {
+    CastScreen screen = 934;
+    SecondScreenState state = 935;
+    SecondScreenCompanion companion = 936;
+    SecondScreenStatus companion_status = 937;
+  }
+}
+
+enum KvmEdge {
+  KVM_EDGE_UNSPECIFIED = 0;
+  KVM_EDGE_LEFT = 940;
+  KVM_EDGE_RIGHT = 941;
+  KVM_EDGE_TOP = 942;
+  KVM_EDGE_BOTTOM = 943;
+}
+
+message KvmScreen {
+  uint64 display_id = 940;
+  uint32 width = 941;
+  uint32 height = 942;
+  double x = 943;
+  double y = 944;
+}
+
+message KvmMember {
+  string device_id = 940;
+  string name = 941;
+  Platform platform = 942;
+  bytes public_key = 943;
+  repeated KvmScreen screens = 944;
+}
+
+message KvmGroup {
+  bytes id = 940;
+  uint64 revision = 941;
+  bytes editor_key = 942;
+  repeated KvmMember members = 943;
+  repeated bytes removed_keys = 944;
+  bytes founder_key = 945;
+  repeated KvmAdmission admissions = 946;
+}
+
+message KvmAdmission {
+  bytes introducer_key = 940;
+  bytes member_key = 941;
+  bytes invite_signature = 942;
+  bytes join_signature = 943;
+}
+
+message KvmPosition {
+  uint64 display_id = 940;
+  KvmEdge edge = 941;
+  // Fraction of the entire edge, measured top-to-bottom or left-to-right.
+  double fraction = 942;
+}
+
+message KvmEnter {
+  KvmPosition source = 940;
+  KvmPosition destination = 941;
+  // The KeyModifier bit mask for keys held at the source.
+  uint32 modifiers = 942;
+  bool swap_ctrl_command = 943;
+}
+
+message KvmLeave {
+  KvmPosition source = 940;
+  KvmPosition destination = 941;
+}
+
+message KvmKey {
+  KeyEvent key = 940;
+  uint32 scan_code = 941;
+  uint32 virtual_key = 942;
+}
+
+message KvmPair {
+  KvmMember member = 940;
+  // Empty on reconnect. A first pairing invitation proposes this group ID.
+  bytes invite_group = 941;
+  bytes invite_signature = 942;
+}
+
+message KvmAck {
+  bool accepted = 940;
+  bytes join_signature = 941;
+}
+
+// Used inside the authenticated direct session. Transfer-scoped messages have
+// a nonzero transfer ID. Group and pairing messages have transfer ID zero.
+message KvmPacket {
+  uint64 transfer_id = 940;
+  oneof action {
+    KvmAck open = 941;
+    KvmPair pair = 942;
+    KvmGroup group = 943;
+    KvmEnter enter = 944;
+    KvmLeave leave = 945;
+    KvmAck ack = 946;
+    KvmAck heartbeat = 947;
+    RelativeMouseMove motion = 948;
+    KvmKey key = 949;
+    MouseButton button = 950;
+    MouseWheel wheel = 951;
+    InputRelease release = 952;
+  }
 }
 
 message Presence {

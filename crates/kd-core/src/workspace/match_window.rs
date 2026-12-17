@@ -548,7 +548,7 @@ impl SavedWindows {
     ) -> Outcome<usize> {
         let mut skipped = 0;
         for item in windows {
-            if item.pid == std::process::id() {
+            if kd_capture::is_second_screen_window(item.id.0) || item.pid == std::process::id() {
                 tracing::info!(
                     window_id = item.id.0,
                     pid = item.pid,
@@ -640,7 +640,11 @@ impl SavedWindows {
             }
             let window_id = record.window.id.0;
             let pid = record.window.owner.pid;
-            let result = restore(record, record.placement.expect("original window placement"));
+            let result = if kd_capture::is_second_screen_window(window_id) {
+                Ok(())
+            } else {
+                restore(record, record.placement.expect("original window placement"))
+            };
             let clear = match result {
                 Err(AccessibilityError::WindowNotFound) => {
                     record.zoom = 0;
@@ -720,6 +724,10 @@ fn move_windows<'a>(
     let mut skipped = 0;
     for (saved, bounds) in windows {
         let window = saved.original.window;
+        if kd_capture::is_second_screen_window(window.id.0) {
+            skipped += 1;
+            continue;
+        }
         match move_window(window, bounds, from, to, &mut resize) {
             Ok(()) => moved += 1,
             Err(error) => {
@@ -1184,6 +1192,45 @@ mod tests {
         assert!(matches!(lock_desktop(&path), Err(MatchStatus::Occupied)));
         drop(first);
         assert!(lock_desktop(&path).is_ok());
+    }
+
+    #[test]
+    fn playback_window_is_skipped_before_location_lookup_and_during_moves() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut saved = saved_windows(directory.path());
+        let mut existing = listed_windows(1).remove(0);
+        existing.id = WindowId(u64::from(u32::MAX - 6));
+        saved
+            .save_windows(ORIGIN, [existing], |item| {
+                Ok(Some((window(item.id.0), PLACEMENT)))
+            })
+            .unwrap();
+        let mut playback = listed_windows(1).remove(0);
+        playback.id = WindowId(u64::from(u32::MAX - 5));
+        let _playback = kd_capture::reserve_second_screen_window(playback.id.0 as u32);
+        assert_eq!(
+            saved
+                .save_windows(ORIGIN, [playback], |_| panic!("playback moved"))
+                .unwrap(),
+            1
+        );
+
+        let id = saved.records[0].original.window.id.0 as u32;
+        let _reserved_after_save = kd_capture::reserve_second_screen_window(id);
+        assert_eq!(
+            saved
+                .move_to_display(
+                    PLACEMENT.bounds,
+                    PLACEMENT.bounds,
+                    |_, _| { panic!("saved playback window moved") },
+                    || true
+                )
+                .unwrap(),
+            (0, 1)
+        );
+        saved
+            .restore_windows(true, |_, _| panic!("playback restored to another window"))
+            .unwrap();
     }
 
     #[test]

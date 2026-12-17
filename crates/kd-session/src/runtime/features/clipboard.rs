@@ -641,7 +641,8 @@ async fn publish(
     Ok(())
 }
 #[cfg(feature = "files")]
-fn descriptors(entries: &[wire::FileEntry]) -> Result<Vec<FileDescriptor>> {
+/// Validates an incoming clipboard file list and converts it to native descriptors.
+pub fn descriptors(entries: &[wire::FileEntry]) -> Result<Vec<FileDescriptor>> {
     let descriptors: Vec<_> = entries
         .iter()
         .map(|entry| {
@@ -671,10 +672,22 @@ struct RemoteFiles {
     descriptors: Vec<FileDescriptor>,
 }
 #[cfg(feature = "files")]
-pub(super) struct NetworkReader {
+/// Synchronous reader for a bounded asynchronous clipboard transfer.
+pub struct NetworkReader {
     pub(super) chunks: mpsc::Receiver<io::Result<Vec<u8>>>,
     pub(super) current: io::Cursor<Vec<u8>>,
     pub(super) completed: bool,
+}
+#[cfg(feature = "files")]
+impl NetworkReader {
+    /// Wraps validated chunks. An empty vector marks successful completion.
+    pub fn new(chunks: mpsc::Receiver<io::Result<Vec<u8>>>) -> Self {
+        Self {
+            chunks,
+            current: io::Cursor::new(Vec::new()),
+            completed: false,
+        }
+    }
 }
 #[cfg(feature = "files")]
 impl Read for NetworkReader {
@@ -738,11 +751,7 @@ impl FileContentProvider for RemoteFiles {
             Ok(())
         })
         .map_err(io::Error::other)?;
-        Ok(Box::new(NetworkReader {
-            chunks,
-            current: io::Cursor::new(Vec::new()),
-            completed: false,
-        }))
+        Ok(Box::new(NetworkReader::new(chunks)))
     }
 }
 #[cfg(feature = "files")]
@@ -782,7 +791,7 @@ async fn pull_file(
         ..Default::default()
     };
     pull_data(
-        &ctx,
+        &ctx.session,
         read,
         size,
         chunks,
@@ -798,8 +807,9 @@ async fn pull_file(
 }
 
 #[cfg(feature = "files")]
-pub(super) async fn pull_data(
-    ctx: &Context,
+/// Pulls only the requested file stream, enforcing its size and checksum.
+pub async fn pull_data(
+    session: &super::SecureSession,
     mut read: wire::OpenRead,
     size: u64,
     chunks: mpsc::Sender<io::Result<Vec<u8>>>,
@@ -810,8 +820,8 @@ pub(super) async fn pull_data(
     // Complete the opening exchange before allowing feature cancellation. The
     // initial response proves the peer consumed the preamble, so subsequent
     // feature cancellation can safely reset the stream.
-    let (sender, mut receiver) = ctx.session.open_channel(ChannelKind::File).await?;
-    let request_id = if ctx.session.info().role == Role::Controller {
+    let (sender, mut receiver) = session.open_channel(ChannelKind::File).await?;
+    let request_id = if session.info().role == Role::Controller {
         2
     } else {
         1
@@ -944,7 +954,8 @@ async fn send_file(
 }
 
 #[cfg(feature = "files")]
-pub(super) async fn send_data(
+/// Streams a selected clipboard file with exact length and checksum validation.
+pub async fn send_data(
     sender: MessageSender,
     receiver: &mut MessageReceiver,
     read: wire::OpenRead,

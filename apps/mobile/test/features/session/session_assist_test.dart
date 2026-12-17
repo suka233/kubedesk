@@ -46,6 +46,14 @@ class _PlainSession implements RemoteSession {
   final MockRemoteSession _m;
 
   @override
+  bool get peerCanBeSecondScreen => _m.peerCanBeSecondScreen;
+  @override
+  Stream<bool> get peerSecondScreenChanges => _m.peerSecondScreenChanges;
+  @override
+  Future<void> setPeerAlsoSecondScreen(bool on, {SecondScreenSide? side}) =>
+      _m.setPeerAlsoSecondScreen(on, side: side);
+
+  @override
   String get sessionId => _m.sessionId;
   @override
   String get peerId => _m.peerId;

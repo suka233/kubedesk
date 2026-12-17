@@ -50,6 +50,8 @@ const CREATE: u32 = 1;
 const DISPLAY: u32 = 2;
 const RESIZE: u32 = 3;
 const RELEASE: u32 = 4;
+const PLACE: u32 = 5;
+const SCALE: u32 = 6;
 const MAX_ID_BYTES: usize = 512;
 
 fn pipe_name(session: u32) -> Vec<u16> {
@@ -249,16 +251,26 @@ fn mode(width: u32, height: u32, hz: u32) -> Mode {
     Mode { width, height, hz }
 }
 
+fn placement(value: u32) -> Result<Placement> {
+    match value {
+        0 => Ok(Placement::Right),
+        1 => Ok(Placement::Left),
+        2 => Ok(Placement::Top),
+        3 => Ok(Placement::Bottom),
+        _ => Err(invalid_request()),
+    }
+}
+
 fn serve(mut file: File) -> io::Result<()> {
-    let [version, command, slot, width, height, hz, primary] = read_words::<28, 7>(&mut file)?;
-    if version != VERSION || command != CREATE || primary > 1 {
+    let [version, command, slot, width, height, hz, flags] = read_words::<28, 7>(&mut file)?;
+    if version != VERSION || command != CREATE || flags > 7 {
         return send(&mut file, Err(invalid_request()));
     }
     let options = Options {
         mode: mode(width, height, hz),
         slot: (slot != 0).then_some(slot),
-        placement: Placement::Right,
-        primary: primary == 1,
+        placement: placement(flags >> 1).expect("validated placement"),
+        primary: flags & 1 != 0,
     };
     let mut display = match LocalDisplay::create(options) {
         Ok(display) => display,
@@ -276,6 +288,10 @@ fn serve(mut file: File) -> io::Result<()> {
                 .validate()
                 .and_then(|()| display.resize(mode(width, height, hz)))
                 .map(|()| None),
+            PLACE => placement(width)
+                .and_then(|side| display.place(side))
+                .map(|()| None),
+            SCALE if (25..=1600).contains(&width) => display.set_scale(width).map(|()| None),
             RELEASE => return send(&mut file, display.release().map(|()| None)),
             _ => break,
         };
@@ -386,7 +402,7 @@ impl Client {
             width,
             height,
             hz,
-            u32::from(options.primary),
+            u32::from(options.primary) | ((options.placement as u32) << 1),
         ])?;
         Ok(client)
     }
@@ -453,6 +469,16 @@ impl Client {
 
     pub(super) fn resize(&mut self, Mode { width, height, hz }: Mode) -> Result<()> {
         self.request([VERSION, RESIZE, 0, width, height, hz, 0])
+            .map(|_| ())
+    }
+
+    pub(super) fn place(&mut self, placement: Placement) -> Result<()> {
+        self.request([VERSION, PLACE, 0, placement as u32, 0, 0, 0])
+            .map(|_| ())
+    }
+
+    pub(super) fn set_scale(&mut self, percent: u32) -> Result<()> {
+        self.request([VERSION, SCALE, 0, percent, 0, 0, 0])
             .map(|_| ())
     }
 
