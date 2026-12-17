@@ -79,6 +79,12 @@ pub(crate) async fn start(
         return Ok(None);
     };
     let id = recovery.id().ok_or(Error::Closed)?;
+    let server_events = node
+        .control
+        .lock()
+        .await
+        .as_ref()
+        .map(|control| control.events());
     let token: [u8; 16] = id[..16].try_into().expect("fixed routing token");
     let peer_key = session.info().peer_identity;
     let (route, incoming) = node.route(token, peer_key)?;
@@ -97,12 +103,6 @@ pub(crate) async fn start(
     let node_task = node.clone();
     let role = session.transport_role();
     let peer_id = session.info().peer.id.clone();
-    let server_events = node
-        .control
-        .lock()
-        .await
-        .as_ref()
-        .map(|control| control.events());
     let session_id = session_id.to_owned();
     let monitored_id = server_id.clone();
     let monitored_policy = policy_ended.clone();

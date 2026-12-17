@@ -372,6 +372,17 @@ impl SecureSession {
         let mut guard = self.cancellation_guard();
         let result = tokio::time::timeout(Duration::from_secs(60), async {
             let peer_hello = self.exchange_hello(&mut hello).await?;
+            match peer_hello
+                .near
+                .as_ref()
+                .map_or(wire::NearStatus::Unspecified, |near| near.status())
+            {
+                wire::NearStatus::AppClosed => return Err(Error::Cast(CastStatus::AppClosed)),
+                wire::NearStatus::PolicyDenied => {
+                    return Err(Error::Cast(CastStatus::PolicyDenied));
+                }
+                wire::NearStatus::Unspecified => {}
+            }
             if !peer_hello.cast || hello.second_screen && !peer_hello.second_screen {
                 return Err(Error::Cast(CastStatus::Unsupported));
             }
@@ -475,15 +486,22 @@ impl SecureSession {
         }
     }
 
+    /// Reads a cast request after Hello, before choosing the interactive owner.
+    #[doc(hidden)]
+    pub async fn take_near_cast_request(&self) -> Result<CastRequest> {
+        let Some(Payload::CastRequest(request)) = self.recv_auth().await?.payload else {
+            return Err(Error::Cast(CastStatus::Unsupported));
+        };
+        validate_request(&request)?;
+        Ok(request)
+    }
+
     pub(super) async fn receive_cast(
         &self,
         peer: &Hello,
         delegate: &dyn CastReceiver,
     ) -> Result<SessionReady> {
-        let Some(Payload::CastRequest(request)) = self.recv_auth().await?.payload else {
-            return Err(Error::Cast(CastStatus::Unsupported));
-        };
-        validate_request(&request)?;
+        let request = self.take_near_cast_request().await?;
         let second_screen = request.second_screen.is_some();
         if second_screen && !peer.second_screen {
             return Err(Error::Cast(CastStatus::Unsupported));
@@ -634,7 +652,9 @@ impl SecureSession {
         Ok(())
     }
 
-    pub(super) async fn refuse_cast(&self, status: CastStatus) {
+    /// Ends a cast before feature authentication and returns the service's refusal.
+    #[doc(hidden)]
+    pub async fn refuse_cast(&self, status: CastStatus) {
         let _ = tokio::time::timeout(
             Duration::from_secs(1),
             self.control_sender()

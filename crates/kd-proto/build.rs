@@ -13,6 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .boxed(".kubedesk.v1.AppViewResult.notice")
         .boxed(".kubedesk.v1.AppViewResult.window")
         .boxed(".kubedesk.v1.Hello.second_screen_setup")
+        .boxed(".kubedesk.v1.Hello.near")
         .type_attribute(".kubedesk.v1.AppViewWindowCatalog", "#[derive(Eq)]")
         .compile_fds(descriptors)?;
     Ok(())

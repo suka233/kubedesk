@@ -10,7 +10,7 @@ use std::{
 };
 
 use kd_capture::{Capturer, DisplayInfo, WindowTarget};
-use kd_crypto::KnownPeers;
+use kd_crypto::{KnownPeers, PublicIdentity};
 use kd_proto::v1::{self as wire, CastRequest, CastSourceKind, CloseReason, Platform};
 use kd_session::runtime::{
     CastCodes, CastVideo, CastVideoSource, CollaborationHost, DisplayMap, FeatureOptions,
@@ -291,6 +291,26 @@ impl Node {
         .map(|(host, _)| host)
     }
 
+    /// Handles locally delegated casts while the installation owns network registration.
+    pub async fn cast_desktop_listener(&self) -> Result<HostHandle> {
+        let node = self.own.upgrade().ok_or(Error::Closed)?;
+        node.start_host(
+            HostConfig {
+                approval: crate::Approval::Deny,
+                pattern: true,
+                policy: crate::HostPolicy {
+                    permissions: Vec::new(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            false,
+            6,
+        )
+        .await
+        .map(|(host, _)| host)
+    }
+
     /// Subscribes the local application to accepted cast viewer sessions.
     pub fn cast_incoming(&self) -> mpsc::UnboundedReceiver<Incoming> {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -344,6 +364,15 @@ impl Node {
         self.cast.receiving()
     }
 
+    /// Current geometry of the interactive cast receiver.
+    pub fn cast_screen(&self) -> Option<Screen> {
+        self.cast
+            .state
+            .lock()
+            .expect("cast receiver poisoned")
+            .screen
+    }
+
     /// Refreshes the discovery record after the server assigns a device ID.
     #[cfg(feature = "assist")]
     pub fn refresh_cast_discovery(&self) -> Result<()> {
@@ -354,25 +383,27 @@ impl Node {
     pub fn cast_invite(&self) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
         let (code, generation) = self.cast.codes.current()?;
         let mut url = reqwest::Url::parse("kubedesk://cast").expect("static cast URI");
-        let fingerprint = self.fingerprint();
-        let id = self.session_id();
+        let identity = self
+            .near_desktop_identity()
+            .unwrap_or_else(|| self.near_service_identity());
+        let fingerprint = PublicIdentity::from_bytes(identity.key).ok()?.fingerprint();
         let generation = generation
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         url.query_pairs_mut()
-            .append_pair("id", &id)
+            .append_pair("id", &identity.id)
             .append_pair("code", &code)
             .append_pair("generation", &generation)
             .append_pair("fingerprint", &fingerprint);
-        if let Some(address) = self.cast_invite_address() {
+        if let Some(address) = identity.address {
             url.query_pairs_mut()
                 .append_pair("address", &address.to_string());
         }
         Some((code, Zeroizing::new(url.into())))
     }
 
-    fn cast_invite_address(&self) -> Option<SocketAddr> {
+    pub(crate) fn cast_invite_address(&self) -> Option<SocketAddr> {
         let local = self.local_addr().ok()?;
         if !local.ip().is_unspecified() {
             return Some(local);
@@ -665,15 +696,21 @@ impl Sender {
         let backend = self
             .second_screen
             .clone()
+            .or_else(|| {
+                self.node
+                    .second_screen_service_backend()
+                    .map(|backend| Rc::new(backend) as _)
+            })
             .unwrap_or_else(|| Rc::new(screen::Native::local(&self.node)));
         let support = backend.availability();
         if support != ScreenStatus::Success {
             return Err(screen::failure(support));
         }
-        if !self
-            .node
-            .stored_host_security()
-            .allow_remote_virtual_displays
+        if self.node.second_screen_service_backend().is_none()
+            && !self
+                .node
+                .stored_host_security()
+                .allow_remote_virtual_displays
         {
             return Err(screen::failure(ScreenStatus::DisabledInSettings));
         }
@@ -690,6 +727,7 @@ impl Sender {
                 )
             });
         }
+        let companion = !parent_token.is_empty();
         let request = CastRequest {
             source_kind: CastSourceKind::Display as i32,
             source_name: "Extended display".into(),
@@ -703,7 +741,8 @@ impl Sender {
             }),
             ..Default::default()
         };
-        let (mut candidate, server_id, scope) = self.candidate(route).await?;
+        let (mut candidate, server_id, scope) =
+            Box::pin(self.near_candidate(route, !companion, true)).await?;
         let ready = candidate
             .session
             .authenticate_cast_sender(hello, request, code, waiting)
@@ -860,7 +899,8 @@ impl Sender {
         code: Option<&str>,
         waiting: impl Fn(),
     ) -> Result<ConnectedCast> {
-        let (mut candidate, server_id, scope) = self.candidate(route).await?;
+        let (mut candidate, server_id, scope) =
+            Box::pin(self.near_candidate(route, true, false)).await?;
         let ready = candidate
             .session
             .authenticate_cast_sender(hello, request, code, waiting)
@@ -899,7 +939,34 @@ impl Sender {
         })
     }
 
-    async fn candidate(&self, route: Route) -> Result<(race::Candidate, String, String)> {
+    async fn near_candidate(
+        &self,
+        route: Route,
+        use_service: bool,
+        extended: bool,
+    ) -> Result<(race::Candidate, String, String)> {
+        if use_service
+            && self.node.near_desktop_identity().is_some()
+            && (matches!(route, Route::Lan { .. }) || self.node.near_server_matches())
+        {
+            let (candidate, server_id) = self
+                .node
+                .dial_near(crate::near::Dial::Cast { route, extended })
+                .await?;
+            let scope = if server_id.is_empty() {
+                "cast-lan"
+            } else {
+                self.node.server_address().unwrap_or_default()
+            };
+            return Ok((candidate, server_id, scope.into()));
+        }
+        self.candidate(route).await
+    }
+
+    pub(crate) async fn candidate(
+        &self,
+        route: Route,
+    ) -> Result<(race::Candidate, String, String)> {
         match route {
             Route::Server(id) => self.server_candidate(&id, None).await,
             Route::Lan {

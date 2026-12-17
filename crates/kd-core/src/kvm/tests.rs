@@ -684,6 +684,7 @@ async fn kvm_registered_pairing_uses_the_direct_path_and_owned_device_consent() 
                     name: b.node.name(),
                     platform: "macos".into(),
                     online: true,
+                    same_account: true,
                 }])
                 .await;
             b.service
@@ -692,6 +693,7 @@ async fn kvm_registered_pairing_uses_the_direct_path_and_owned_device_consent() 
                     name: a.node.name(),
                     platform: "macos".into(),
                     online: true,
+                    same_account: true,
                 }])
                 .await;
             a.call(json!({"kind":"invite","deviceId": b.node.session_id()}))
@@ -742,4 +744,96 @@ fn kvm_refuses_relays_and_public_direct_addresses() {
         SessionPath::Direct(DirectRoute::Overlay),
         None
     ));
+}
+
+#[tokio::test]
+async fn installed_devices_pair_both_ways_with_one_registered_identity_each() {
+    tokio::time::timeout(Duration::from_secs(35), tokio::task::LocalSet::new().run_until(async {
+        let directory = tempfile::tempdir().unwrap();
+        let server = kd_server::start(kd_server::Config {
+            data_dir: directory.path().join("server"),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+            public_url: "http://127.0.0.1:0".into(),
+            ..Default::default()
+        }).await.unwrap();
+        let open = |name: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let node = Node::new(crate::NodeConfig {
+                data_dir: Some(dir.path().into()),
+                device_name: Some(name.into()),
+                server: Some(format!("http://{}", server.http_addr)),
+                server_key: Some(server.public_key().to_bytes()),
+                ..Default::default()
+            }).unwrap();
+            (dir, node)
+        };
+        let (_a_data, a_service) = open("Service A");
+        let (_b_data, b_service) = open("Service B");
+        a_service.route_near_to_desktop();
+        b_service.route_near_to_desktop();
+        let mut a_host = a_service.host(crate::HostConfig {
+            id: Some("installed-a".into()), pattern: true, ..Default::default()
+        }).await.unwrap();
+        let mut b_host = b_service.host(crate::HostConfig {
+            id: Some("installed-b".into()), pattern: true, ..Default::default()
+        }).await.unwrap();
+        let (a_dir, a_node) = open("Console A");
+        let (b_dir, b_node) = open("Console B");
+        a_node.set_near_service_identity(Some(a_service.near_service_identity()));
+        b_node.set_near_service_identity(Some(b_service.near_service_identity()));
+        let a = Device::with_node(a_dir, a_node.clone()).await;
+        let b = Device::with_node(b_dir, b_node.clone()).await;
+        *a.node.kvm.service.lock().unwrap() = Some(a.service.clone());
+        *b.node.kvm.service.lock().unwrap() = Some(b.service.clone());
+        let attach = |service: &Arc<Node>, app: Arc<Node>| {
+            let endpoint = crate::near::Endpoint::new().unwrap();
+            let mut attachment = service.attach_near_desktop(endpoint.key()).unwrap();
+            let mut requests = app.near_dialer();
+            tokio::task::spawn_local(async move {
+                let mut dials = tokio::task::JoinSet::new();
+                loop {
+                    tokio::select! {
+                        Some(offer) = attachment.next() => endpoint.adopt(&app, offer).await.unwrap(),
+                        Some(request) = requests.next() => {
+                            let id = request.id;
+                            let work = attachment.dial(request);
+                            dials.spawn_local(async move { (id, work.await) });
+                        }
+                        Some(Ok((id, result))) = dials.join_next(), if !dials.is_empty() => {
+                            if let Err(error) = result { app.near_dial_failed(id, crate::cast::status(&error)); }
+                        }
+                    }
+                }
+            })
+        };
+        let a_panel = attach(&a_service, a_node);
+        let candidate = |node: &Node| AccountCandidate {
+            id: node.session_id(), name: node.name(), platform: "macos".into(),
+            online: true, same_account: true,
+        };
+        a.service.set_account_devices(vec![candidate(&b_service)]).await;
+        b.service.set_account_devices(vec![candidate(&a_service)]).await;
+        let invitation = json!({"kind":"invite","deviceId": "installed-b"});
+        let error = a.call(invitation.clone()).await.unwrap_err();
+        assert_eq!(error.code(), "nearAppClosed");
+        let b_panel = attach(&b_service, b_node);
+        a.call(invitation).await.unwrap();
+        b.wait(|state| state["members"].as_array().unwrap().len() == 2).await;
+        a.wait(|state| {
+            let members = state["members"].as_array().unwrap();
+            members.len() == 2 && members.iter().any(|member| member["deviceId"] == "installed-b" && member["direct"] == true)
+        }).await;
+        b.call(json!({"kind":"switchTo","deviceId":"installed-a"})).await.unwrap();
+        b.role("sending").await;
+        a.role("receiving").await;
+        b.call(json!({"kind":"switchTo","deviceId":null})).await.unwrap();
+        a.role("idle").await;
+        a_panel.abort();
+        b_panel.abort();
+        let _ = tokio::join!(a_panel, b_panel);
+        a_host.stop().await.unwrap();
+        b_host.stop().await.unwrap();
+        server.shutdown().await.unwrap();
+    })).await.unwrap();
 }

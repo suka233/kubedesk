@@ -168,6 +168,8 @@ mod runtime_watchdog;
 
 /// Sender-initiated screen sharing.
 pub mod cast;
+/// Handoff between an authenticated local service and its interactive desktop.
+pub mod near;
 
 /// An orchestration or local-state failure.
 #[derive(Debug, thiserror::Error)]

@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use kd_crypto::PublicIdentity;
 use kd_proto::v1::{self as wire, kvm_packet::Action, session_message::Payload};
 use kd_session::{Role, SecureSession, runtime::SessionEnd};
@@ -17,17 +18,34 @@ use super::{Error, Key, Result};
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(4);
 
-#[derive(Clone, Debug)]
-pub(super) struct Target {
-    pub id: String,
-    pub key: Option<Key>,
-    pub addresses: Vec<SocketAddr>,
-    pub fingerprint: Option<String>,
-    pub server: bool,
+/// A direct-only keyboard sharing route supplied by the console.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Target {
+    pub(super) id: String,
+    pub(super) key: Option<Key>,
+    pub(super) addresses: Vec<SocketAddr>,
+    pub(super) fingerprint: Option<String>,
+    pub(super) server: bool,
 }
 
 impl Target {
-    pub async fn connect(&self, node: &Arc<Node>) -> Result<SecureSession> {
+    pub(super) async fn connect(&self, node: &Arc<Node>) -> Result<SecureSession> {
+        if node.near_desktop_identity().is_some() {
+            let mut target = self.clone();
+            target.server &= node.near_server_matches();
+            let (candidate, _) = node
+                .dial_near(crate::near::Dial::Kvm(target))
+                .await
+                .map_err(|error| match crate::cast::status(&error) {
+                    wire::CastStatus::PolicyDenied => Error::PolicyDenied,
+                    _ => Error::NeedsDirect,
+                })?;
+            return Ok(candidate.session);
+        }
+        Ok(self.dial(node).await?.session)
+    }
+
+    pub(crate) async fn dial(&self, node: &Arc<Node>) -> Result<race::Candidate> {
         if node.proxy().is_some() {
             return Err(Error::NeedsDirect);
         }
@@ -36,10 +54,9 @@ impl Target {
             for address in self.addresses.iter().take(8).copied() {
                 let node = node.clone();
                 let fingerprint = self.fingerprint.clone();
-                let key = self.key;
-                direct.spawn(async move {
-                    dial_address(&node, address, key, fingerprint.as_deref()).await
-                });
+                direct.spawn(
+                    async move { dial_address(&node, address, fingerprint.as_deref()).await },
+                );
             }
             let server = async {
                 if self.server {
@@ -85,15 +102,10 @@ fn local_path(candidate: &mut race::Candidate, address: SocketAddr) -> Result<()
 async fn dial_address(
     node: &Node,
     address: SocketAddr,
-    key: Option<Key>,
     fingerprint: Option<&str>,
-) -> Result<SecureSession> {
+) -> Result<race::Candidate> {
     let endpoint = node.direct_endpoint()?;
-    let link = if let Some(key) = key {
-        endpoint.connect(address, key).await?
-    } else {
-        endpoint.connect_unpinned(address).await?
-    };
+    let link = endpoint.connect_unpinned(address).await?;
     let observed =
         PublicIdentity::from_bytes(link.peer_public_key()).map_err(crate::Error::from)?;
     if fingerprint.is_some_and(|fingerprint| observed.fingerprint() != fingerprint) {
@@ -113,7 +125,7 @@ async fn dial_address(
     .await?;
     local_path(&mut candidate, address)?;
     race::select_kvm(&candidate.session, candidate.path).await?;
-    Ok(candidate.session)
+    Ok(candidate)
 }
 
 pub(super) async fn accept_address(node: &Node, link: QuicLink) -> Result<SecureSession> {
@@ -141,7 +153,7 @@ pub(super) async fn accept_address(node: &Node, link: QuicLink) -> Result<Secure
     Ok(candidate.session)
 }
 
-async fn dial_registered(node: &Node, target: &Target) -> Result<SecureSession> {
+async fn dial_registered(node: &Node, target: &Target) -> Result<race::Candidate> {
     let scope = node.server_address().ok_or(Error::NeedsDirect)?;
     let control = node.server_control().await?;
     let interfaces = node.read_interface_snapshot().await;
@@ -158,12 +170,6 @@ async fn dial_registered(node: &Node, target: &Target) -> Result<SecureSession> 
             .map_err(|_| Error::Rejected)?,
     )
     .map_err(crate::Error::from)?;
-    if target
-        .key
-        .is_some_and(|expected| expected != key.to_bytes())
-    {
-        return Err(Error::Rejected);
-    }
     let attempt = Attempt {
         role: Role::Controller,
         token: plan
@@ -180,10 +186,9 @@ async fn dial_registered(node: &Node, target: &Target) -> Result<SecureSession> 
         scope,
         session_id: &plan.session_id,
     };
-    Ok(race::race_kvm(node, attempt)
+    race::race_kvm(node, attempt)
         .await
-        .map_err(|_| Error::NeedsDirect)?
-        .session)
+        .map_err(|_| Error::NeedsDirect)
 }
 
 #[derive(Clone)]
@@ -200,7 +205,7 @@ pub(super) struct Remote {
     pub files: bool,
 }
 
-pub(super) async fn hello(session: &SecureSession) -> Result<Remote> {
+pub(super) async fn hello(node: &Node, session: &SecureSession) -> Result<Remote> {
     let info = session.info();
     let mut channels = vec![wire::ChannelKind::Control as i32];
     if cfg!(feature = "clipboard") {
@@ -209,10 +214,21 @@ pub(super) async fn hello(session: &SecureSession) -> Result<Remote> {
     if cfg!(all(feature = "clipboard", feature = "files")) {
         channels.push(wire::ChannelKind::File as i32);
     }
+    let signer = (node.public_key() != info.local_identity.to_bytes()).then(|| {
+        let key = SigningKey::from_bytes(&node.identity.to_seed());
+        key.sign(&signing_context(info, true)).to_bytes().to_vec()
+    });
     let hello = wire::Hello {
         protocol_version: kd_proto::PROTOCOL_VERSION,
         platform: crate::node::platform() as i32,
         kvm: true,
+        near: signer.map(|proof| {
+            Box::new(wire::NearHello {
+                signing_key: node.public_key().to_vec(),
+                signing_proof: proof,
+                ..Default::default()
+            })
+        }),
         capabilities: Some(wire::Capabilities {
             channels,
             ..Default::default()
@@ -229,6 +245,15 @@ pub(super) async fn hello(session: &SecureSession) -> Result<Remote> {
             return Err(Error::Unsupported);
         };
         kd_session::core::validate_hello(&hello)?;
+        match hello
+            .near
+            .as_ref()
+            .map_or(wire::NearStatus::Unspecified, |near| near.status())
+        {
+            wire::NearStatus::AppClosed => return Err(Error::AppClosed),
+            wire::NearStatus::PolicyDenied => return Err(Error::PolicyDenied),
+            wire::NearStatus::Unspecified => {}
+        }
         if !hello.kvm || !hello.requested_permissions.is_empty() {
             return Err(Error::Unsupported);
         }
@@ -239,8 +264,26 @@ pub(super) async fn hello(session: &SecureSession) -> Result<Remote> {
                 .as_ref()
                 .is_some_and(|caps| caps.channels.contains(&(kind as i32)))
         };
+        let key = match &hello.near {
+            None => info.peer_identity.to_bytes(),
+            Some(near) => {
+                let key: Key = near
+                    .signing_key
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| Error::Rejected)?;
+                PublicIdentity::from_bytes(key).map_err(|_| Error::Rejected)?;
+                let signature =
+                    Signature::from_slice(&near.signing_proof).map_err(|_| Error::Rejected)?;
+                VerifyingKey::from_bytes(&key)
+                    .map_err(|_| Error::Rejected)?
+                    .verify_strict(&signing_context(info, false), &signature)
+                    .map_err(|_| Error::Rejected)?;
+                key
+            }
+        };
         Ok(Remote {
-            key: info.peer_identity.to_bytes(),
+            key,
             id: info.peer.id.clone(),
             name: info.peer.name.clone(),
             fingerprint: info.peer_identity.fingerprint(),
@@ -254,6 +297,19 @@ pub(super) async fn hello(session: &SecureSession) -> Result<Remote> {
     })
     .await
     .unwrap_or(Err(Error::Unsupported))
+}
+
+fn signing_context(info: &kd_session::runtime::SessionInfo, local: bool) -> Vec<u8> {
+    let mut context = b"kubedesk/input-sharing/signing-key/1".to_vec();
+    context.extend_from_slice(&info.handshake_hash);
+    let (signer, verifier) = if local {
+        (info.local_identity, info.peer_identity)
+    } else {
+        (info.peer_identity, info.local_identity)
+    };
+    context.extend_from_slice(signer.as_bytes());
+    context.extend_from_slice(verifier.as_bytes());
+    context
 }
 
 pub(super) fn packet(id: u64, action: Action) -> wire::KvmPacket {

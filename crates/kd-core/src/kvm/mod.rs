@@ -6,6 +6,7 @@ mod desktop;
 mod group;
 mod layout;
 mod link;
+pub use link::Target;
 mod switching;
 #[cfg(test)]
 mod tests;
@@ -46,6 +47,9 @@ pub enum Error {
     /// A local direct or overlay route is required.
     #[error("Keyboard and mouse sharing requires a direct connection")]
     NeedsDirect,
+    /// The installed device's console application is unavailable.
+    #[error("KubeDesk is not open on the other device")]
+    AppClosed,
     /// The source does not have permission to capture input.
     #[error("Keyboard and mouse capture needs operating-system permission")]
     PermissionMissing,
@@ -83,6 +87,7 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NeedsDirect => "kvmNeedsDirect",
+            Self::AppClosed => "nearAppClosed",
             Self::PermissionMissing => "kvmPermissionMissing",
             Self::Rejected => "kvmRejected",
             Self::Unsupported => "kvmUnsupported",
@@ -149,7 +154,7 @@ enum Operation {
     SwitchTo { device_id: Option<String> },
 }
 
-/// A candidate vouched for by the signed-in account's device directory.
+/// A candidate from the signed-in device directory or address book.
 #[derive(Clone)]
 pub struct AccountCandidate {
     /// Device ID from the authenticated directory.
@@ -160,6 +165,8 @@ pub struct AccountCandidate {
     pub platform: String,
     /// Server presence.
     pub online: bool,
+    /// Ownership confirmed by the authenticated account directory.
+    pub same_account: bool,
 }
 
 enum Command {

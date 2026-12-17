@@ -62,7 +62,8 @@ pub fn list() -> Result<Vec<(u32, Mode)>> {
         .collect())
 }
 
-pub(super) fn start_console_worker() {
+/// Starts the SYSTEM-only display pipe in the active console helper.
+pub fn start_console_worker() {
     bridge::start();
 }
 

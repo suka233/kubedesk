@@ -265,10 +265,14 @@ impl Root {
                 let result = node
                     .set_cast_screen(screen)
                     .map_err(|cause| error(core::status(&cause)));
-                if !enabled && let Some(mut listener) = self.casting.listener.take() {
+                if !enabled
+                    && node.near_desktop_identity().is_none()
+                    && let Some(mut listener) = self.casting.listener.take()
+                {
                     let _ = listener.stop().await;
                     let _ = node.set_controller_only(true).await;
                 }
+                self.update_near_discovery().await;
                 self.casting.refresh_trust(account);
                 result.map(|_| receiver_json(Some(&desk)).to_string())
             }
@@ -413,6 +417,11 @@ fn remember_account_devices(
 }
 
 async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient>) -> Vec<Target> {
+    let service = desk.core_node().near_desktop_identity();
+    let own = |id: &str| {
+        desk.device_id().as_deref() == Some(id)
+            || service.as_ref().is_some_and(|service| service.id == id)
+    };
     let address_books = async {
         let Some(account) = account
             .as_ref()
@@ -434,7 +443,7 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
                     || desk
                         .core_node()
                         .cast_previously_allowed(&entry.device_id, None);
-                if desk.device_id().as_deref() == Some(&entry.device_id) {
+                if own(&entry.device_id) {
                     continue;
                 }
                 out.entry(entry.device_id.clone())
@@ -455,6 +464,26 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
                     });
             }
         }
+        for device in &devices {
+            if !own(&device.id)
+                && device
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| user.as_ref().is_some_and(|user| owner.id == user.id))
+            {
+                out.entry(device.id.clone()).or_insert_with(|| Target {
+                    id: device.id.clone(),
+                    name: device.alias.clone().unwrap_or_else(|| device.name.clone()),
+                    platform: device.platform.clone(),
+                    reach: "server".into(),
+                    accepts_casts: false,
+                    trusted: true,
+                    online: Some(device.online),
+                    addresses: Vec::new(),
+                    fingerprint: None,
+                });
+            }
+        }
         out.into_values().collect::<Vec<_>>()
     };
     let (book, found) = tokio::join!(
@@ -467,7 +496,10 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
         .collect();
     for entry in found.unwrap_or_default() {
         let device = entry.device;
-        if device.fingerprint == desk.fingerprint() || device.addresses.is_empty() {
+        if own(&device.id)
+            || device.fingerprint == desk.fingerprint()
+            || device.addresses.is_empty()
+        {
             continue;
         }
         if let Some(existing) = targets.get_mut(&device.id) {
@@ -617,6 +649,7 @@ pub(super) fn error(status: Status) -> BridgeError {
         Status::Busy => ("castBusy", "The device is unavailable to receive a cast"),
         Status::Unsupported => ("castUnsupported", "Casting this source is unsupported"),
         Status::PolicyDenied => ("castPolicyDenied", "The current policy blocks casting"),
+        Status::AppClosed => ("nearAppClosed", "KubeDesk is not open on the other device"),
         _ => ("castUnreachable", "The cast device could not be reached"),
     };
     BridgeError::new(code, message)

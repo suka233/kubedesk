@@ -100,7 +100,7 @@ impl Actor {
         for device in self.account.values() {
             if device.id != self.local.device_id && !self.group_has_id(&device.id) {
                 values.insert(device.id.clone(), json!({
-                    "deviceId": device.id, "name": device.name, "platform": device.platform, "sameAccount": true,
+                    "deviceId": device.id, "name": device.name, "platform": device.platform, "sameAccount": device.same_account,
                 }));
             }
         }
@@ -125,13 +125,23 @@ impl Actor {
         let Some(node) = self.node.upgrade() else {
             return;
         };
-        if self.group.is_none() {
-            self.local.device_id = node.session_id();
-        }
+        let canonical = node.near_desktop_identity().map(|identity| identity.id);
+        let local_id = canonical.or_else(|| self.group.is_none().then(|| node.session_id()));
+        let changed_id = local_id.is_some_and(|id| {
+            if self.local.device_id == id || self.group_has_id(&id) {
+                return false;
+            }
+            self.local.device_id = id;
+            true
+        });
         let name = node.name();
         let changed_name = self.local.name != name;
         self.local.name = name;
-        if before == self.desktop.displays() && !self.local.screens.is_empty() && !changed_name {
+        if before == self.desktop.displays()
+            && !self.local.screens.is_empty()
+            && !changed_name
+            && !changed_id
+        {
             return;
         }
         self.end_transfer(None);
@@ -161,7 +171,9 @@ impl Actor {
                 .members
                 .iter_mut()
                 .find(|member| member.public_key == self.key)
-            && (member.screens != self.local.screens || member.name != self.local.name)
+            && (member.screens != self.local.screens
+                || member.name != self.local.name
+                || member.device_id != self.local.device_id)
         {
             *member = self.local.clone();
             if let Err(error) = self.edit_group(group) {
@@ -178,7 +190,10 @@ impl Actor {
         let Some(node) = self.node.upgrade() else {
             return;
         };
-        if self.advertisement_id.as_deref() != Some(&node.session_id())
+        if node.near_desktop_identity().is_some() {
+            self.advertisement.take();
+            self.advertisement_id.take();
+        } else if self.advertisement_id.as_deref() != Some(&node.session_id())
             && let Ok(address) = node.local_addr()
         {
             let id = node.session_id();
@@ -203,14 +218,7 @@ impl Actor {
     fn target(&self, id: &str, key: Option<Key>) -> Option<link::Target> {
         let node = self.node.upgrade()?;
         let mut addresses = Vec::new();
-        let fingerprint = key
-            .and_then(|key| kd_crypto::PublicIdentity::from_bytes(key).ok())
-            .map(|key| key.fingerprint());
-        for hint in self.lan.iter().filter(|hint| {
-            fingerprint
-                .as_ref()
-                .map_or(hint.id == id, |value| hint.fingerprint == *value)
-        }) {
+        for hint in self.lan.iter().filter(|hint| hint.id == id) {
             addresses.extend_from_slice(&hint.addresses);
         }
         if let Some(address) = key.and_then(|key| self.last_paths.get(&key)) {
@@ -223,12 +231,11 @@ impl Actor {
         if addresses.is_empty() && !server {
             return None;
         }
-        let fingerprint = fingerprint.or_else(|| {
-            self.lan
-                .iter()
-                .find(|hint| hint.id == id)
-                .map(|hint| hint.fingerprint.clone())
-        });
+        let fingerprint = self
+            .lan
+            .iter()
+            .find(|hint| hint.id == id)
+            .map(|hint| hint.fingerprint.clone());
         Some(link::Target {
             id: id.into(),
             key,
@@ -268,7 +275,7 @@ impl Actor {
         tokio::task::spawn_local(async move {
             let result = async {
                 let session = target.connect(&node).await?;
-                let remote = link::hello(&session).await?;
+                let remote = link::hello(&node, &session).await?;
                 if target.key.is_some_and(|key| key != remote.key)
                     || target.key.is_none() && target.id != remote.id
                 {
@@ -344,9 +351,12 @@ impl Actor {
             return;
         };
         let network = self.network.clone();
+        let Some(node) = self.node.upgrade() else {
+            return;
+        };
         tokio::task::spawn_local(async move {
             let _permit = permit;
-            if let Ok(remote) = link::hello(&session).await {
+            if let Ok(remote) = link::hello(&node, &session).await {
                 let _ = network
                     .send(Network::Connected {
                         session: Box::new(session),
@@ -367,6 +377,9 @@ impl Actor {
         let Some(node) = self.node.upgrade() else {
             return;
         };
+        if node.near_desktop_identity().is_some() {
+            return;
+        }
         let network = self.network.clone();
         tokio::task::spawn_local(async move {
             let _permit = permit;
@@ -375,7 +388,7 @@ impl Actor {
                 super::link::accept_address(&node, link),
             )
             .await
-                && let Ok(remote) = super::link::hello(&session).await
+                && let Ok(remote) = super::link::hello(&node, &session).await
             {
                 let _ = network
                     .send(Network::Connected {
@@ -491,7 +504,7 @@ impl Actor {
             .iter()
             .find(|consent| consent.peer == remote.key && consent.expires_ms > clock_ms())
             .map(|consent| consent.group.clone());
-        if let Some(address) = session.metrics().peer_addr {
+        if let Some(address) = session.network_peer_address() {
             self.last_paths.insert(remote.key, address);
         }
         let serial = self.next_id();
@@ -576,7 +589,11 @@ impl Actor {
             self.disconnect(serial);
             return;
         }
-        let automatically = peer.via_server && self.account.contains_key(&peer.remote.id);
+        let automatically = peer.via_server
+            && self
+                .account
+                .get(&peer.remote.id)
+                .is_some_and(|candidate| candidate.same_account);
         let known_group = self
             .group
             .as_ref()

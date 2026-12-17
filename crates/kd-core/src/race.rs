@@ -58,6 +58,8 @@ pub(crate) struct Candidate {
     pub probes: Vec<SocketAddr>,
     pub mode: ConnectionPath,
     pub kvm: bool,
+    pub desktop_handoff: bool,
+    pub companion_display: Option<crate::second_screen::PhysicalScreen>,
 }
 
 struct CandidatePeers {
@@ -125,6 +127,8 @@ pub(crate) async fn handshake(
         probes: peer_addr.into_iter().collect(),
         mode: ConnectionPath::Auto,
         kvm: false,
+        desktop_handoff: false,
+        companion_display: None,
     })
 }
 
