@@ -6,25 +6,45 @@ use super::{
     layout::{self, Located},
 };
 
-pub(super) trait Desktop {
+/// The interactive desktop used by a keyboard and mouse sharing service.
+pub trait Desktop {
+    /// Whether to browse for devices and advertise the local node.
     fn advertise_lan(&self) -> bool {
         true
     }
     #[cfg(feature = "clipboard")]
+    /// Whether transfers can synchronize the desktop clipboard.
     fn clipboard_enabled(&self) -> bool {
         false
     }
+    #[cfg(feature = "clipboard")]
+    /// Opens the clipboard for the login that owns this transfer.
+    fn clipboard_factory(&self) -> Option<kd_session::runtime::ClipboardFactory> {
+        None
+    }
+    /// Reports capture permission and interactive desktop availability.
     fn status(&self) -> capture::Status;
+    /// Requests OS permission to monitor physical input.
     fn request_input_monitoring(&self) {}
+    /// Samples the physical pointer and shortcut keys without capturing input.
     fn cursor(&self) -> Option<capture::Cursor>;
-    fn refresh_displays(&mut self);
+    /// Updates the display inventory and reports a desktop or geometry change.
+    fn refresh_displays(&mut self) -> bool;
+    /// The most recent display inventory in physical pixels.
     fn displays(&self) -> &[DisplayGeometry];
-    fn start(&mut self, hotkey: capture::Hotkey) -> Result<()>;
+    /// Starts exclusive capture with the configured emergency release shortcut.
+    fn start(&mut self, hotkey: &str) -> Result<()>;
+    /// Releases capture, optionally restoring the pointer position.
     fn stop(&mut self, point: Option<capture::Point>);
+    /// Renews an active capture lease.
     fn renew(&self) {}
+    /// Reads the next captured event without waiting for input.
     fn event(&self) -> Option<capture::Event>;
-    fn place(&mut self, screen: &wire::KvmScreen, pointer: Located) -> Result<()>;
+    /// Places the pointer on a display at a point in the sharing layout.
+    fn place(&mut self, screen: &wire::KvmScreen, point: capture::Point) -> Result<()>;
+    /// Validates and applies a key, button or wheel event from the current peer.
     fn inject(&mut self, payload: Payload) -> Result<()>;
+    /// Releases keys and buttons held by the peer.
     fn release(&mut self) -> Result<()>;
 }
 
@@ -69,19 +89,21 @@ impl Desktop for Native {
     fn cursor(&self) -> Option<capture::Cursor> {
         capture::cursor()
     }
-    fn refresh_displays(&mut self) {
+    fn refresh_displays(&mut self) -> bool {
         let displays = kd_input::display_geometries().unwrap_or_default();
-        if displays != self.displays {
-            let _ = self.release();
-            self.injector.take();
-            self.displays = displays;
+        if displays == self.displays {
+            return false;
         }
+        let _ = self.release();
+        self.injector.take();
+        self.displays = displays;
+        true
     }
     fn displays(&self) -> &[DisplayGeometry] {
         &self.displays
     }
-    fn start(&mut self, hotkey: capture::Hotkey) -> Result<()> {
-        self.capture = Some(capture::Capture::start(hotkey)?);
+    fn start(&mut self, hotkey: &str) -> Result<()> {
+        self.capture = Some(capture::Capture::start(capture::Hotkey::parse(hotkey)?)?);
         Ok(())
     }
     fn stop(&mut self, point: Option<capture::Point>) {
@@ -97,12 +119,9 @@ impl Desktop for Native {
     fn event(&self) -> Option<capture::Event> {
         self.capture.as_ref()?.try_event()
     }
-    fn place(&mut self, screen: &wire::KvmScreen, pointer: Located) -> Result<()> {
-        self.injector()?.mouse_move(
-            pointer.display,
-            pointer.point.x - screen.x,
-            pointer.point.y - screen.y,
-        )?;
+    fn place(&mut self, screen: &wire::KvmScreen, point: capture::Point) -> Result<()> {
+        self.injector()?
+            .mouse_move(screen.display_id, point.x - screen.x, point.y - screen.y)?;
         Ok(())
     }
     fn inject(&mut self, payload: Payload) -> Result<()> {

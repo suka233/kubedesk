@@ -146,9 +146,16 @@ fn foreground_blocks_input() -> bool {
 
 pub(super) fn status() -> Status {
     Status {
+        secure_input: foreground_blocks_input(),
+        ..service_status()
+    }
+}
+
+pub(super) fn service_status() -> Status {
+    Status {
         supported: true,
         permission: Permission::NotApplicable,
-        secure_input: foreground_blocks_input(),
+        secure_input: false,
         locked: desktop_locked(),
     }
 }
@@ -461,7 +468,7 @@ struct Grab {
 }
 
 impl Grab {
-    fn new(anchor: Point) -> Result<Self, Error> {
+    fn new(anchor: Point, clip_cursor: bool) -> Result<Self, Error> {
         // SAFETY: Current process module, with a null name selecting the executable.
         let instance = unsafe { GetModuleHandleW(ptr::null()) };
         let mut grab = Self {
@@ -526,18 +533,20 @@ impl Grab {
             if grab.mouse.is_null() || grab.keyboard.is_null() {
                 return Err(std::io::Error::last_os_error().into());
             }
-            let (x, y) = (anchor.x as i32, anchor.y as i32);
-            let rect = RECT {
-                left: x,
-                top: y,
-                right: x.saturating_add(1),
-                bottom: y.saturating_add(1),
-            };
-            let previous = current_clip().ok_or(Error::Desktop)?;
-            if ClipCursor(&rect) == 0 {
-                return Err(std::io::Error::last_os_error().into());
+            if clip_cursor {
+                let (x, y) = (anchor.x as i32, anchor.y as i32);
+                let rect = RECT {
+                    left: x,
+                    top: y,
+                    right: x.saturating_add(1),
+                    bottom: y.saturating_add(1),
+                };
+                let previous = current_clip().ok_or(Error::Desktop)?;
+                if ClipCursor(&rect) == 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                grab.clip = Some((previous, rect));
             }
-            grab.clip = Some((previous, rect));
             loop {
                 grab.hidden += 1;
                 if ShowCursor(0) < 0 {
@@ -748,7 +757,9 @@ pub(super) fn run(
         consumed_slots: Cell::new(0),
     };
     HOOKS.with(|slot| slot.set(ptr::from_ref(&hooks).cast()));
-    let mut grab = match Grab::new(settings.anchor).and_then(|grab| {
+    // A service job can terminate this process without running destructors.
+    // Its mouse hook suppresses motion without leaving a global clip behind.
+    let mut grab = match Grab::new(settings.anchor, settings.clip_cursor).and_then(|grab| {
         verify_startup_probe(&hooks)?;
         Ok(grab)
     }) {
@@ -762,6 +773,7 @@ pub(super) fn run(
     release_local_keys();
     let _ = ready.send(Ok(()));
     let mut last_probe = Instant::now();
+    let mut service_restore = None;
     loop {
         pump_messages(&hooks);
         if hooks.released.get().is_some() {
@@ -793,6 +805,9 @@ pub(super) fn run(
         match stop.try_recv() {
             Ok(restore) => {
                 grab.anchor = restore.unwrap_or(settings.anchor);
+                if !settings.clip_cursor {
+                    service_restore = restore;
+                }
                 break;
             }
             Err(TryRecvError::Disconnected) => break,
@@ -802,6 +817,12 @@ pub(super) fn run(
     }
     drop(grab);
     HOOKS.with(|slot| slot.set(ptr::null()));
+    if let Some(point) = service_restore
+        && !desktop_locked()
+    {
+        // SAFETY: Capture has released its hooks and the default desktop is active.
+        unsafe { SetPhysicalCursorPos(point.x as i32, point.y as i32) };
+    }
     if let Some(reason) = hooks.released.get() {
         events.released(reason);
     }

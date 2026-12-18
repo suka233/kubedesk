@@ -1,6 +1,6 @@
 //! Resource implementations shared by the user worker and local IPC tests.
 
-use crate::user_rpc::{self, Endpoint, Operation};
+use crate::user_rpc::{self, ClipboardOrigin, Endpoint, Operation};
 use kd_core::{
     Clipboard, ClipboardContent, ClipboardSnapshot, FileContentProvider, FileDescriptor,
     internal::{
@@ -488,9 +488,22 @@ impl user_rpc::Handler for Server {
                 }
                 user_rpc::encode(&sequence)
             }
-            ClipboardRead { id } => {
+            ClipboardRead { id, origin } => {
                 let clip = self.clipboard(id)?;
-                let snapshot = blocking(move || clip.clipboard.read().map_err(clip_error)).await?;
+                let snapshot = blocking(move || {
+                    match origin {
+                        None => clip.clipboard.read().map(Some),
+                        Some(ClipboardOrigin::External) => clip.clipboard.read_external_change(),
+                        Some(ClipboardOrigin::OtherPeer(source)) => {
+                            clip.clipboard.read_from_other_peer(source)
+                        }
+                    }
+                    .map_err(clip_error)
+                })
+                .await?;
+                let Some(snapshot) = snapshot else {
+                    return user_rpc::encode(&Option::<Snapshot>::None);
+                };
                 let provider = snapshot
                     .file_provider
                     .map(|provider| self.provider(provider))
@@ -501,6 +514,17 @@ impl user_rpc::Handler for Server {
                     contents,
                     provider,
                 })
+            }
+            ClipboardFromPeer { id, source } => {
+                let clip = self.clipboard(id)?;
+                let content = ClipboardContent::from(user_rpc::decode::<Content>(&blob)?);
+                blocking(move || {
+                    clip.clipboard
+                        .write_from_peer(content, source)
+                        .map_err(clip_error)
+                })
+                .await?;
+                Ok(Vec::new())
             }
             ClipboardText { id } | ClipboardHtml { id } | ClipboardImage { id } => {
                 let clip = self.clipboard(id)?;
@@ -711,13 +735,34 @@ pub struct RemoteClipboard {
     pub server: Arc<Server>,
     /// Clipboard identifier in that worker.
     pub id: u64,
+    sharing: bool,
 }
 impl RemoteClipboard {
     /// Opens a remote clipboard using the authenticated login worker.
-    #[cfg(any(target_os = "linux", windows))]
-    pub(crate) fn open(peer: Arc<Endpoint>, server: Arc<Server>) -> io::Result<Arc<dyn Clipboard>> {
+    pub fn open(peer: Arc<Endpoint>, server: Arc<Server>) -> io::Result<Arc<dyn Clipboard>> {
+        Self::open_proxy(peer, server, false)
+    }
+
+    /// Opens a clipboard that preserves the origin of content shared with a peer.
+    pub fn open_sharing(
+        peer: Arc<Endpoint>,
+        server: Arc<Server>,
+    ) -> io::Result<Arc<dyn Clipboard>> {
+        Self::open_proxy(peer, server, true)
+    }
+
+    fn open_proxy(
+        peer: Arc<Endpoint>,
+        server: Arc<Server>,
+        sharing: bool,
+    ) -> io::Result<Arc<dyn Clipboard>> {
         let id = user_rpc::decode(&peer.blocking(Operation::ClipboardOpen, Vec::new())?)?;
-        Ok(Arc::new(Self { peer, server, id }))
+        Ok(Arc::new(Self {
+            peer,
+            server,
+            id,
+            sharing,
+        }))
     }
 
     fn call(&self, operation: Operation, bytes: Vec<u8>) -> kd_clipboard::Result<Vec<u8>> {
@@ -725,12 +770,19 @@ impl RemoteClipboard {
             .blocking(operation, bytes)
             .map_err(kd_core::ClipboardError::Io)
     }
-}
-impl Clipboard for RemoteClipboard {
-    fn read(&self) -> kd_clipboard::Result<ClipboardSnapshot> {
-        let snapshot: Snapshot =
-            user_rpc::decode(&self.call(Operation::ClipboardRead { id: self.id }, Vec::new())?)?;
-        Ok(ClipboardSnapshot {
+
+    fn read_origin(
+        &self,
+        origin: Option<ClipboardOrigin>,
+    ) -> kd_clipboard::Result<Option<ClipboardSnapshot>> {
+        let snapshot: Option<Snapshot> = user_rpc::decode(&self.call(
+            Operation::ClipboardRead {
+                id: self.id,
+                origin,
+            },
+            Vec::new(),
+        )?)?;
+        Ok(snapshot.map(|snapshot| ClipboardSnapshot {
             sequence: snapshot.sequence,
             contents: snapshot
                 .contents
@@ -743,7 +795,54 @@ impl Clipboard for RemoteClipboard {
                     id,
                 }) as Arc<dyn FileContentProvider>
             }),
-        })
+        }))
+    }
+}
+impl Clipboard for RemoteClipboard {
+    fn read(&self) -> kd_clipboard::Result<ClipboardSnapshot> {
+        self.read_origin(None)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData).into())
+    }
+    fn read_external_change(&self) -> kd_clipboard::Result<Option<ClipboardSnapshot>> {
+        if self.sharing {
+            self.read_origin(Some(ClipboardOrigin::External))
+        } else {
+            self.read().map(Some)
+        }
+    }
+    fn read_from_other_peer(
+        &self,
+        source: kd_clipboard::ClipboardSource,
+    ) -> kd_clipboard::Result<Option<ClipboardSnapshot>> {
+        if self.sharing {
+            self.read_origin(Some(ClipboardOrigin::OtherPeer(source)))
+        } else {
+            Ok(None)
+        }
+    }
+    fn write_from_peer(
+        &self,
+        content: ClipboardContent,
+        source: kd_clipboard::ClipboardSource,
+    ) -> kd_clipboard::Result<()> {
+        if !self.sharing {
+            return match content {
+                ClipboardContent::Text(text) => self.write_text(&text),
+                ClipboardContent::Html { html, alt_text } => self.write_html(&html, &alt_text),
+                ClipboardContent::Image(png) => self.write_image(&png),
+                ClipboardContent::Files(_) => Err(kd_clipboard::Error::Invalid(
+                    "use write_files_deferred for files".into(),
+                )),
+            };
+        }
+        self.call(
+            Operation::ClipboardFromPeer {
+                id: self.id,
+                source,
+            },
+            user_rpc::encode(&Content::from(content))?,
+        )?;
+        Ok(())
     }
     fn write_text(&self, text: &str) -> kd_clipboard::Result<()> {
         self.call(

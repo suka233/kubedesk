@@ -62,12 +62,14 @@ impl Desktop for Fake {
         })
     }
 
-    fn refresh_displays(&mut self) {}
+    fn refresh_displays(&mut self) -> bool {
+        false
+    }
     fn displays(&self) -> &[DisplayGeometry] {
         &self.displays
     }
 
-    fn start(&mut self, _: capture::Hotkey) -> Result<()> {
+    fn start(&mut self, _: &str) -> Result<()> {
         self.inputs.lock().unwrap().captured = true;
         Ok(())
     }
@@ -87,8 +89,11 @@ impl Desktop for Fake {
         self.inputs.lock().unwrap().events.pop_front()
     }
 
-    fn place(&mut self, _: &wire::KvmScreen, pointer: layout::Located) -> Result<()> {
-        self.inputs.lock().unwrap().positions.push(pointer);
+    fn place(&mut self, screen: &wire::KvmScreen, point: capture::Point) -> Result<()> {
+        self.inputs.lock().unwrap().positions.push(layout::Located {
+            display: screen.display_id,
+            point,
+        });
         Ok(())
     }
 
@@ -167,6 +172,10 @@ impl Device {
     }
 
     async fn with_node(dir: tempfile::TempDir, node: Arc<Node>) -> Self {
+        Self::with_owner(dir, node, false).await
+    }
+
+    async fn with_owner(dir: tempfile::TempDir, node: Arc<Node>, installed: bool) -> Self {
         let input = Arc::new(Mutex::new(Inputs {
             point: Some(capture::Point { x: 50.0, y: 40.0 }),
             ..Default::default()
@@ -182,7 +191,13 @@ impl Device {
                 scale_factor: 1.0,
             }],
         };
-        let service = Service::start(&node, move || Box::new(fake)).unwrap();
+        let make_desktop = move || -> Box<dyn Desktop> { Box::new(fake) };
+        let service = if installed {
+            node.route_near_to_desktop();
+            node.start_service_kvm(make_desktop).unwrap()
+        } else {
+            Service::start(&node, make_desktop).unwrap()
+        };
         let device = Self {
             _dir: dir,
             node,
@@ -900,6 +915,15 @@ mod clipboard_tests {
 
 #[tokio::test]
 async fn kvm_registered_pairing_uses_the_direct_path_and_owned_device_consent() {
+    registered_pairing(false).await;
+}
+
+#[tokio::test]
+async fn service_kvm_pairs_without_a_panel_and_requires_consent_for_panel_hints() {
+    registered_pairing(true).await;
+}
+
+async fn registered_pairing(service_owned: bool) {
     tokio::task::LocalSet::new()
         .run_until(async {
             let directory = tempfile::tempdir().unwrap();
@@ -943,29 +967,50 @@ async fn kvm_registered_pairing_uses_the_direct_path_and_owned_device_consent() 
                 .await
                 .unwrap();
             let a = Device::with_node(a_dir, a_node).await;
-            let b = Device::with_node(b_dir, b_node).await;
-            *b.node.kvm.service.lock().unwrap() = Some(b.service.clone());
+            let b = Device::with_owner(b_dir, b_node, service_owned).await;
+            if !service_owned {
+                *b.node.kvm.service.lock().unwrap() = Some(b.service.clone());
+            }
+            let candidate = |node: &Node| AccountCandidate {
+                id: node.session_id(),
+                name: node.name(),
+                platform: "macos".into(),
+                online: true,
+                same_account: true,
+            };
             a.service
-                .set_account_devices(vec![AccountCandidate {
-                    id: b.node.session_id(),
-                    name: b.node.name(),
-                    platform: "macos".into(),
-                    online: true,
-                    same_account: true,
-                }])
+                .set_account_devices(vec![candidate(&b.node)])
                 .await;
-            b.service
-                .set_account_devices(vec![AccountCandidate {
-                    id: a.node.session_id(),
-                    name: a.node.name(),
-                    platform: "macos".into(),
-                    online: true,
-                    same_account: true,
-                }])
+            let invitation = a.call(json!({"kind":"invite","deviceId": b.node.session_id()}));
+            if service_owned {
+                b.service.set_panel_devices(vec![candidate(&a.node)]);
+                b.wait(|state| {
+                    state["candidates"].as_array().is_some_and(|candidates| {
+                        candidates.iter().any(|candidate| {
+                            candidate["deviceId"] == a.node.session_id()
+                                && candidate["sameAccount"] == false
+                        })
+                    })
+                })
                 .await;
-            a.call(json!({"kind":"invite","deviceId": b.node.session_id()}))
-                .await
-                .unwrap();
+                let answer = async {
+                    let snapshot = b.wait(|state| state["invites"][0]["id"].is_number()).await;
+                    b.call(
+                        json!({"kind":"answer","id":snapshot["invites"][0]["id"],"accept":true}),
+                    )
+                    .await
+                    .unwrap();
+                };
+                let (result, ()) = tokio::join!(invitation, answer);
+                result.unwrap();
+                assert!(b.node.near_desktop_lifetime().is_none());
+                assert!(b.node.data_dir().join("input-sharing.json").is_file());
+            } else {
+                b.service
+                    .set_account_devices(vec![candidate(&a.node)])
+                    .await;
+                invitation.await.unwrap();
+            }
             a.wait(|state| {
                 state["members"].as_array().unwrap().iter().any(|member| {
                     member["deviceId"] == b.node.session_id() && member["direct"] == true

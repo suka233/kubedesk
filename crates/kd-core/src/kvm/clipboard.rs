@@ -24,9 +24,29 @@ use super::Network;
 type Result<T> = kd_session::Result<T>;
 const MAX_SNAPSHOT: usize = kd_proto::MAX_MESSAGE_SIZE - 4096;
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) type System = Arc<OnceCell<Arc<dyn Clipboard>>>;
+#[derive(Clone)]
+pub(super) enum System {
+    Native(Arc<OnceCell<Arc<dyn Clipboard>>>),
+    User(kd_session::runtime::ClipboardFactory),
+}
+
+impl Default for System {
+    fn default() -> Self {
+        Self::Native(Default::default())
+    }
+}
 
 async fn backend(system: &System) -> Result<Arc<dyn Clipboard>> {
+    let System::Native(system) = system else {
+        let System::User(factory) = system else {
+            unreachable!()
+        };
+        let factory = factory.clone();
+        return tokio::task::spawn_blocking(move || factory())
+            .await
+            .map_err(|_| Error::Closed)?
+            .map_err(|_| Error::Unavailable);
+    };
     system
         .get_or_try_init(|| async {
             let native = tokio::task::spawn_blocking(kd_clipboard::clipboard)

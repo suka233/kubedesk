@@ -90,6 +90,9 @@ pub struct Snapshot {
     /// Whether this service can browse the LAN for an attached console.
     #[serde(default)]
     pub near_browse_supported: bool,
+    /// The service-owned keyboard and mouse sharing snapshot, in bridge JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_kvm: Option<String>,
     #[serde(default)]
     pub display_lease_supported: bool,
     #[serde(default)]
@@ -424,6 +427,12 @@ pub enum Command {
     NearSecondScreen {
         session: String,
         side: Option<i32>,
+    },
+    NearKvm {
+        operation: String,
+    },
+    NearKvmCandidates {
+        devices: Vec<kd_core::kvm::AccountCandidate>,
     },
     #[cfg(target_os = "macos")]
     NearPlaybackWindow {
@@ -786,6 +795,47 @@ mod tests {
         assert!(snapshot.retry_reason.is_none());
         assert!(snapshot.error_code.is_none());
         assert!(snapshot.error_message.is_none());
+        assert!(snapshot.near_kvm.is_none());
+    }
+
+    #[tokio::test]
+    async fn input_sharing_operation_and_snapshot_round_trip_as_bridge_json() {
+        let operation = r#"{ "kind": "setReleaseHotkey", "hotkey": "Ctrl+F12" }"#;
+        let mut frame = Vec::new();
+        let call = ClientMessage::Call {
+            id: 42,
+            command: Command::NearKvm {
+                operation: operation.into(),
+            },
+        };
+        write(&mut frame, &call).await.unwrap();
+        assert!(matches!(
+            read::<ClientMessage>(&mut frame.as_slice()).await.unwrap(),
+            ClientMessage::Call { id: 42, command: Command::NearKvm { operation: decoded } } if decoded == operation
+        ));
+
+        #[derive(Deserialize)]
+        enum OldMessage {
+            State { device_id: String },
+        }
+        let original = r#"{ "role": "idle", "enabled": false }"#;
+        let snapshot = Snapshot {
+            device_id: Some("example-device".into()),
+            near_kvm: Some(original.into()),
+            ..Default::default()
+        };
+        frame.clear();
+        write(&mut frame, &ServerMessage::State(Box::new(snapshot)))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read::<ServerMessage>(&mut frame.as_slice()).await.unwrap(),
+            ServerMessage::State(snapshot) if snapshot.near_kvm.as_deref() == Some(original)
+        ));
+        assert!(matches!(
+            read::<OldMessage>(&mut frame.as_slice()).await.unwrap(),
+            OldMessage::State { device_id } if device_id == "example-device"
+        ));
     }
 
     #[test]

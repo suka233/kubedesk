@@ -160,8 +160,7 @@ impl Actor {
     }
 
     pub(super) fn refresh_desktop(&mut self) {
-        let before = self.desktop.displays().to_vec();
-        self.desktop.refresh_displays();
+        let desktop_changed = self.desktop.refresh_displays();
         let Some(node) = self.node.upgrade() else {
             return;
         };
@@ -177,11 +176,7 @@ impl Actor {
         let name = node.name();
         let changed_name = self.local.name != name;
         self.local.name = name;
-        if before == self.desktop.displays()
-            && !self.local.screens.is_empty()
-            && !changed_name
-            && !changed_id
-        {
+        if !desktop_changed && !self.local.screens.is_empty() && !changed_name && !changed_id {
             return;
         }
         self.end_transfer("displays_changed", None);
@@ -230,7 +225,9 @@ impl Actor {
         let Some(node) = self.node.upgrade() else {
             return;
         };
-        if node.near_uses_service() {
+        if node.service_owns_kvm() {
+            node.set_service_kvm_ready(true);
+        } else if node.near_uses_service() {
             self.advertisement.take();
             self.advertisement_id.take();
         } else if self.advertisement_id.as_deref() != Some(&node.session_id())

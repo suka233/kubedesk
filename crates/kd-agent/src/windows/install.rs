@@ -39,6 +39,7 @@ fn require_service_data_directory(directory: &Path) -> Result<()> {
             "identity.key",
             "settings.toml",
             "known-peers.json",
+            "input-sharing.json",
             "state.lock",
             "agent.log",
             "agent.log.1",

@@ -293,6 +293,16 @@ async fn run(
     let next_slot = Arc::new(AtomicU64::new(1));
     let user = super::user::Resources::new(stop.clone(), user_epoch.clone(), &directory);
     let _user_supervisor = user.supervise();
+    let kvm = if temporary.is_none() {
+        let desktop = (rpc.clone(), user.clone());
+        node.start_service_kvm(move || {
+            Box::new(super::kvm::ServiceDesktop::new(desktop.0, desktop.1))
+        })
+        .inspect_err(|error| tracing::warn!(%error, "input sharing service unavailable"))
+        .ok()
+    } else {
+        None
+    };
     let agent_rpc = rpc.clone();
     let agent_slots = next_slot.clone();
     let allow_no_user = settings.agent.allow_no_user;
@@ -463,7 +473,13 @@ async fn run(
         loop {
             tokio::select! {
                 biased;
-                _ = stopped.changed() => { host.shutdown().await?; return Ok(()); }
+                _ = stopped.changed() => {
+                    if let Some(kvm) = &kvm {
+                        kvm.set_policy_allowed(false);
+                    }
+                    host.shutdown().await?;
+                    return Ok(());
+                }
                 _ = network_tick.tick(), if node.server_address().is_some() => {
                     if network_check.is_empty() {
                         network_check.spawn_blocking(kd_core::internal::kd_overlay::interfaces);

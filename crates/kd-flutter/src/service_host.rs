@@ -35,6 +35,7 @@ pub(crate) struct ServiceHost {
     pub near: Option<std::sync::Arc<kd_core::near::Endpoint>>,
     pub near_discovery: Option<(bool, bool)>,
     pub near_dials: Option<tokio::task::JoinHandle<()>>,
+    kvm_discovery: Option<tokio::task::JoinHandle<()>>,
 }
 impl ServiceHost {
     #[cfg(target_os = "linux")]
@@ -92,6 +93,20 @@ impl ServiceHost {
             .iter()
             .any(|session| session.id == id)
     }
+    pub fn kvm_account(&mut self, account: Option<&(String, kd_sdk::account::AccountClient)>) {
+        if let Some(task) = self.kvm_discovery.take() {
+            task.abort();
+        }
+        if self.snapshot.near_kvm.is_some() {
+            let account = account
+                .filter(|(server, _)| {
+                    server.trim_end_matches('/') == self.snapshot.server.trim_end_matches('/')
+                })
+                .map(|(_, client)| client.clone());
+            let backend = crate::kvm::Backend::Service(self.client.clone());
+            self.kvm_discovery = Some(crate::kvm::discover(backend, account));
+        }
+    }
     pub async fn next(&mut self) -> Option<Update> {
         loop {
             tokio::select! {
@@ -127,6 +142,7 @@ impl ServiceHost {
             near: None,
             near_discovery: None,
             near_dials: None,
+            kvm_discovery: None,
         }
     }
     pub fn apply(&mut self, snapshot: Snapshot) -> Result<ClientInfo, BridgeError> {
@@ -319,6 +335,12 @@ impl ServiceHost {
             text: snapshot.security_state().to_string(),
             ..Default::default()
         });
+        if cfg!(any(windows, test)) && self.snapshot.near_kvm != snapshot.near_kvm {
+            match &snapshot.near_kvm {
+                Some(snapshot) => crate::kvm::publish(snapshot),
+                None => crate::kvm::reset(),
+            }
+        }
         self.snapshot = snapshot;
         self.answered_confirmations.retain(|id| {
             self.snapshot
@@ -405,6 +427,12 @@ impl ServiceHost {
 }
 impl Drop for ServiceHost {
     fn drop(&mut self) {
+        if let Some(task) = self.kvm_discovery.take() {
+            task.abort();
+        }
+        if cfg!(any(windows, test)) && self.snapshot.near_kvm.is_some() {
+            crate::kvm::reset();
+        }
         if let Some(dials) = self.near_dials.take() {
             dials.abort();
         }

@@ -68,7 +68,7 @@ struct Attachment {
 struct NearSessions {
     attachment: Option<kd_core::near::Attachment>,
     dials: JoinSet<(u64, kd_core::Result<()>)>,
-    browses: JoinSet<(u64, Result<serde_json::Value, Failure>)>,
+    replies: JoinSet<(u64, Result<serde_json::Value, Failure>)>,
 }
 
 impl Drop for NearSessions {
@@ -143,6 +143,7 @@ impl Panel {
         fallback: Rc<dyn Fallback>,
     ) -> kd_core::Result<Rc<Self>> {
         node.route_near_to_desktop();
+        let mut kvm = node.service_kvm().map(|kvm| kvm.subscribe());
         let mut snapshot = Snapshot {
             host_security: host.host_security(),
             host_security_supported: true,
@@ -150,6 +151,9 @@ impl Panel {
             switch_supported: true,
             near_identity: Some(node.near_service_identity()),
             near_browse_supported: true,
+            near_kvm: kvm
+                .as_mut()
+                .map(|snapshots| snapshots.borrow_and_update().clone()),
             second_screen_policy: host.second_screen_policy_status() as i32,
             server: node.server_address().unwrap_or_default().into(),
             server_key: node.server_public_key()?.map(Vec::from),
@@ -215,6 +219,7 @@ impl Panel {
                     Collaboration(Arc<Vec<kd_core::HostCollaborationState>>),
                     CollaborationNotice(kd_core::HostCollaborationEvent),
                     GroupChat(kd_core::HostGroupChatMessage),
+                    Kvm(Option<String>),
                     Tick,
                 }
                 let update = tokio::select! {
@@ -232,6 +237,12 @@ impl Panel {
                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
+                    snapshot = async {
+                        match &mut kvm {
+                            Some(snapshots) => snapshots.changed().await.ok().map(|()| snapshots.borrow_and_update().clone()),
+                            None => std::future::pending().await,
+                        }
+                    } => Update::Kvm(snapshot),
                     _ = tick.tick() => Update::Tick,
                 };
                 let Some(panel) = weak.upgrade() else {
@@ -269,6 +280,12 @@ impl Panel {
                         }
                     }
                     Update::Collaboration(rooms) => snapshot_collaboration(&panel.states, &rooms),
+                    Update::Kvm(snapshot) => {
+                        if snapshot.is_none() {
+                            kvm = None;
+                        }
+                        panel.change(|state| state.near_kvm = snapshot);
+                    }
                     Update::CollaborationNotice(notice) => {
                         let _ = panel.events.send(PanelEvent::Collaboration(
                             kd_core::collaboration::host_event(&notice),
@@ -974,7 +991,9 @@ impl Panel {
             | Command::NearDiscovery { .. }
             | Command::NearBrowse { .. }
             | Command::NearDial(_)
-            | Command::NearSecondScreen { .. } => return Err(near_denied()),
+            | Command::NearSecondScreen { .. }
+            | Command::NearKvm { .. }
+            | Command::NearKvmCandidates { .. } => return Err(near_denied()),
             #[cfg(target_os = "macos")]
             Command::NearPlaybackWindow { .. } => return Err(near_denied()),
             Command::SwitchCheck { direct } => {
@@ -1241,6 +1260,19 @@ impl Panel {
         let mut events = self.events.subscribe();
         let mut states = self.states.subscribe();
         let mut near = NearSessions::default();
+        struct KvmPanel(Option<kd_core::kvm::Service>);
+        impl Drop for KvmPanel {
+            fn drop(&mut self) {
+                if let Some(kvm) = &self.0 {
+                    kvm.set_panel_devices(Vec::new());
+                }
+            }
+        }
+        let kvm = KvmPanel(
+            (peer.near_console && peer.interactive && !peer.settings_read_only && live_events)
+                .then(|| self.node.service_kvm())
+                .flatten(),
+        );
         #[cfg(target_os = "macos")]
         let mut playback_windows = HashMap::new();
         #[cfg(any(windows, test))]
@@ -1255,6 +1287,9 @@ impl Panel {
             if !peer.near_console || !live_events {
                 state.near_identity = None;
                 state.second_screens.clear();
+            }
+            if kvm.0.is_none() {
+                state.near_kvm = None;
             }
             #[cfg(any(windows, test))]
             {
@@ -1313,11 +1348,11 @@ impl Panel {
                         Some(ClientMessage::Call { id, command: Command::NearBrowse { millis } }) => {
                             let error = if near.attachment.is_none() {
                                 near_denied()
-                            } else if near.browses.len() >= 4 {
+                            } else if near.replies.len() >= 4 {
                                 Failure::new("busy", "Too many LAN discovery requests")
                             } else {
                                 let node = self.node.clone();
-                                near.browses.spawn_local(async move {
+                                near.replies.spawn_local(async move {
                                     let result = node
                                         .discover_lan_with_status(Duration::from_millis(millis.min(2000)))
                                         .await
@@ -1331,17 +1366,42 @@ impl Panel {
                             ServerMessage::Reply { id, result: Err(error) }
                         }
                         Some(ClientMessage::Call { id, command: Command::NearDial(request) }) => {
-                            let result = near.attachment.as_ref().ok_or_else(near_denied).and_then(|attachment| {
-                                if near.dials.len() >= 16 { return Err(Failure::new("busy", "Too many near sessions")); }
-                                let request_id = request.id;
-                                let dial = attachment.dial(request);
-                                near.dials.spawn_local(async move { (request_id, dial.await) });
-                                Ok(serde_json::Value::Null)
-                            });
+                            let result = if self.node.service_owns_kvm() && matches!(&request.destination, kd_core::near::Dial::Kvm(_)) {
+                                Err(kvm_failure(kd_core::kvm::Error::Unsupported))
+                            } else {
+                                near.attachment.as_ref().ok_or_else(near_denied).and_then(|attachment| {
+                                    if near.dials.len() >= 16 { return Err(Failure::new("busy", "Too many near sessions")); }
+                                    let request_id = request.id;
+                                    let dial = attachment.dial(request);
+                                    near.dials.spawn_local(async move { (request_id, dial.await) });
+                                    Ok(serde_json::Value::Null)
+                                })
+                            };
                             ServerMessage::Reply { id, result }
                         }
                         Some(ClientMessage::Call { id, command: Command::NearSecondScreen { session, side } }) => {
                             let result = if near.attachment.is_some() { self.second_screen(&session, side).await } else { Err(near_denied()) };
+                            ServerMessage::Reply { id, result }
+                        }
+                        Some(ClientMessage::Call { id, command: Command::NearKvm { operation } }) => {
+                            let error = match &kvm.0 {
+                                Some(service) if near.replies.len() < 8 => {
+                                    let service = service.clone();
+                                    near.replies.spawn_local(async move {
+                                        (id, service.call(&operation).await.map(|()| serde_json::Value::Null).map_err(kvm_failure))
+                                    });
+                                    continue;
+                                }
+                                Some(_) => Failure::new("busy", "Too many near requests"),
+                                None => kvm_failure(kd_core::kvm::Error::Unsupported),
+                            };
+                            ServerMessage::Reply { id, result: Err(error) }
+                        }
+                        Some(ClientMessage::Call { id, command: Command::NearKvmCandidates { devices } }) => {
+                            let result = kvm.0.as_ref().ok_or_else(|| kvm_failure(kd_core::kvm::Error::Unsupported)).map(|service| {
+                                service.set_panel_devices(devices);
+                                serde_json::Value::Null
+                            });
                             ServerMessage::Reply { id, result }
                         }
                         #[cfg(target_os = "macos")]
@@ -1405,7 +1465,7 @@ impl Panel {
                     }),
                     _ => continue,
                 },
-                result = near.browses.join_next(), if !near.browses.is_empty() => match result {
+                result = near.replies.join_next(), if !near.replies.is_empty() => match result {
                     Some(Ok((id, result))) => ServerMessage::Reply { id, result },
                     _ => continue,
                 },
@@ -1508,6 +1568,10 @@ fn near_denied() -> Failure {
         "permission_denied",
         "Near sessions require the current console application",
     )
+}
+
+fn kvm_failure(error: kd_core::kvm::Error) -> Failure {
+    Failure::new(error.code(), &error.to_string())
 }
 
 #[cfg(target_os = "macos")]

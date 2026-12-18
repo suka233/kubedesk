@@ -9,6 +9,7 @@ pub mod elevation;
 pub(crate) mod exec;
 pub mod install;
 mod install_state;
+mod kvm;
 pub mod pipe;
 pub mod process;
 pub mod registry;

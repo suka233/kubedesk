@@ -150,6 +150,89 @@ fn state() -> Snapshot {
 }
 
 #[test]
+fn service_kvm_forwards_operations_and_snapshots_and_resets_on_disconnect() {
+    kd_sdk::run(async {
+        let data = tempfile::tempdir().unwrap();
+        let desk = KubeDesk::builder()
+            .data_dir(data.path())
+            .server("")
+            .listen("127.0.0.1:0".parse().unwrap())
+            .build()
+            .unwrap();
+        desk.core_node().mark_near_service_managed();
+        let mut root = Root { current_console: Some(true), ..Default::default() };
+        root.set_desk(Some(desk));
+        assert!(root.kvm.is_none());
+
+        let initial = r#"{ "role": "idle", "enabled": false }"#;
+        let changed = r#"{ "role": "idle", "enabled": true }"#;
+        let (client, mut states, mut calls, updates, task) = fake_service(Snapshot {
+            near_kvm: Some(initial.into()),
+            ..state()
+        }).await;
+        let snapshot = states.borrow_and_update().clone();
+        let mut service = ServiceHost::new(client, states);
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        service.apply(snapshot).unwrap();
+        root.service = Some(service);
+
+        let (reply, response) = tokio::sync::oneshot::channel();
+        let operation = r#"{ "kind": "setEnabled", "on": true }"#;
+        root.client_assistance(assistance::AssistanceRequest {
+            kind: "kvm".into(),
+            text: operation.into(),
+            ..Default::default()
+        }, reply).await;
+        assert_eq!(response.await.unwrap().unwrap(), "null");
+        assert_eq!(calls.recv().await.unwrap(), json!({ "kind": "NearKvm", "operation": operation }));
+
+        updates.send_modify(|snapshot| snapshot.near_kvm = Some(changed.into()));
+        let service = root.service.as_mut().unwrap();
+        let Some(crate::service_host::Update::State(snapshot)) = service.next().await else {
+            panic!("missing keyboard and mouse sharing snapshot");
+        };
+        service.apply(*snapshot).unwrap();
+        task.abort();
+        assert!(service.next().await.is_none());
+        assert!(matches!(root.kvm_backend().unwrap().call(operation).await, Err(error) if error.code == "kvmUnsupported"));
+        root.service.take();
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            let kvm: Vec<_> = events.iter().filter(|event| event.kind.starts_with("kvm")).map(|event| (event.kind.as_str(), event.text.as_str())).collect();
+            assert_eq!(kvm, [("kvm", initial), ("kvm", changed), ("kvm_reset", "")]);
+        });
+
+        let portable = KubeDesk::builder()
+            .data_dir(data.path().join("portable"))
+            .server("")
+            .listen("127.0.0.1:0".parse().unwrap())
+            .build().unwrap();
+        root.set_desk(Some(portable));
+        assert!(root.kvm.is_none());
+        assert!(matches!(root.kvm_backend(), Err(error) if error.code == "kvmUnsupported"));
+    }).unwrap();
+}
+
+#[test]
+fn service_kvm_does_not_send_unknown_commands_to_older_services() {
+    kd_sdk::run(async {
+        let (client, _states, mut calls, _updates, task) = fake_service(state()).await;
+        let result = crate::kvm::Backend::Service(client.clone())
+            .call(r#"{"kind":"leaveGroup"}"#)
+            .await;
+        assert!(matches!(result, Err(error) if error.code == "kvmUnsupported"));
+        assert!(calls.try_recv().is_err());
+        client
+            .call(kd_agent::control_protocol::Command::RefreshPassword)
+            .await
+            .unwrap();
+        assert_eq!(calls.recv().await.unwrap()["kind"], "RefreshPassword");
+        task.abort();
+    })
+    .unwrap();
+}
+
+#[test]
 fn service_console_browses_through_the_service_only_when_asked() {
     kd_sdk::run(async {
         let data = tempfile::tempdir().unwrap();
@@ -639,7 +722,8 @@ fn windows_service_in_another_session_leaves_an_online_controller_without_hostin
         )
         .await;
         assert_eq!(result.await.unwrap().unwrap_err().code, "remoteSession");
-        assert!(!root.kvm.as_ref().unwrap().enabled());
+        assert!(root.kvm_service_mode);
+        assert!(root.kvm.is_none());
 
         let (reply, result) = oneshot::channel();
         root.second_screen_call(second_screen::Request::Support, reply)

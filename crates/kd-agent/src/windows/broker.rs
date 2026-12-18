@@ -134,6 +134,15 @@ impl Broker {
             .filter(|desktop| desktop.login == login && !desktop.codecs.is_empty())?;
         Some(desktop.codecs.iter().copied().map(Into::into).collect())
     }
+
+    pub(super) fn kvm_input(&self) -> Option<((u32, u64), queue::Sender<Call>)> {
+        let login = self.destination.session().ok()?;
+        let ready = self.ready.borrow();
+        let desktop = ready
+            .as_ref()
+            .filter(|desktop| desktop.login == login && !desktop.input.is_closed())?;
+        Some((login, desktop.input.clone()))
+    }
 }
 
 impl Rpc for Broker {

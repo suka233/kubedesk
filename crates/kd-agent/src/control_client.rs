@@ -78,6 +78,7 @@ pub struct Client {
     claim_supported: bool,
     fraud_warnings_supported: bool,
     near_browse_supported: bool,
+    near_kvm_supported: bool,
 }
 impl Client {
     /// Connects to the platform service. Does not start or install a service.
@@ -155,6 +156,7 @@ impl Client {
         let claim_supported = snapshot.claim_supported;
         let fraud_warnings_supported = snapshot.fraud_warnings_supported;
         let near_browse_supported = snapshot.near_browse_supported;
+        let near_kvm_supported = snapshot.near_kvm.is_some();
         let (states, receiver) = watch::channel(snapshot);
         let (events, _) = broadcast::channel(128);
         let event_sender = events.clone();
@@ -199,6 +201,7 @@ impl Client {
                 claim_supported,
                 fraud_warnings_supported,
                 near_browse_supported,
+                near_kvm_supported,
             },
             receiver,
         ))
@@ -245,12 +248,23 @@ impl Client {
                 "Service cannot change fraud warnings",
             ));
         }
+        let kvm = matches!(
+            command,
+            Command::NearKvm { .. } | Command::NearKvmCandidates { .. }
+        );
+        if kvm && !self.near_kvm_supported {
+            return Err(Failure::new(
+                "kvmUnsupported",
+                "Keyboard and mouse sharing is unavailable on the service",
+            ));
+        }
+        let wait = Duration::from_secs(if kvm { 50 } else { 30 });
         let (reply, received) = oneshot::channel();
         self.sender
             .send((command, reply))
             .await
             .map_err(|_| Failure::new("offline", "Service disconnected"))?;
-        tokio::time::timeout(Duration::from_secs(30), received)
+        tokio::time::timeout(wait, received)
             .await
             .map_err(|_| Failure::new("timeout", "Service operation timed out"))?
             .map_err(|_| Failure::new("offline", "Service disconnected"))?

@@ -71,7 +71,7 @@ async fn start(
         let (input, mut child) = tokio::io::duplex(4096);
         let worker = thread::spawn(move || {
             runtime()
-                .block_on(helper::serve_input(&mut child, factory, false))
+                .block_on(helper::serve_input(&mut child, factory, false, None))
                 .unwrap();
         });
         let mut pipes = Pipes::new(

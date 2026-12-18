@@ -73,6 +73,9 @@ pub struct Request {
     pub command: Command,
 }
 
+#[cfg(any(windows, test))]
+pub(crate) const KVM_SLOT: u64 = u64::MAX;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Command {
     Power {
@@ -130,6 +133,8 @@ pub enum Command {
     },
     Cursor,
     Input(Input),
+    #[cfg(any(windows, test))]
+    Kvm(KvmCapture),
     RebuildInput(Vec<Geometry>),
     CreateEncoder {
         id: u64,
@@ -181,6 +186,64 @@ pub enum Input {
     Character { value: char, down: bool },
     Text(String),
     Release,
+}
+
+/// Capture commands on the installed service's authenticated input pipe.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum KvmCapture {
+    Status,
+    Start { hotkey: String },
+    Renew,
+    Stop { restore: Option<[f64; 2]> },
+    Inject,
+}
+
+/// The input-sharing cursor sample in physical desktop coordinates.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KvmCursor {
+    pub point: [f64; 2],
+    pub modifiers: u8,
+    pub switch_slot: Option<u8>,
+    pub dragging: bool,
+}
+
+/// Physical input that stays on the service's authenticated helper pipe.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum KvmEvent {
+    Motion {
+        dx: i32,
+        dy: i32,
+    },
+    Button {
+        button: u8,
+        down: bool,
+    },
+    Wheel {
+        dx: f64,
+        dy: f64,
+        pixels: bool,
+    },
+    Key {
+        hid: u32,
+        down: bool,
+        modifiers: u8,
+        scan_code: u32,
+        virtual_key: u32,
+        character: Option<char>,
+    },
+    Switch(u8),
+    Released(KvmRelease),
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KvmRelease {
+    Hotkey,
+    Desktop,
+    CaptureLost,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -512,6 +575,21 @@ pub enum Response {
     Frame(Option<Frame>),
     FrameInfo(Option<FrameInfo>),
     Cursor(Cursor),
+    #[cfg(any(windows, test))]
+    KvmStatus {
+        locked: bool,
+        secure_input: bool,
+    },
+    #[cfg(any(windows, test))]
+    KvmCursor(Option<KvmCursor>),
+    #[cfg(any(windows, test))]
+    KvmDisplays(Vec<Geometry>),
+    #[cfg(any(windows, test))]
+    KvmEvents(Vec<KvmEvent>),
+    #[cfg(any(windows, test))]
+    KvmCaptureFailed {
+        locked: bool,
+    },
     Encoded(Vec<Encoded>),
     EncodedDisplay {
         packets: Vec<Encoded>,

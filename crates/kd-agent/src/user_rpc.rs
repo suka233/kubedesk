@@ -96,6 +96,8 @@ pub enum Operation {
     ClipboardOpen,
     ClipboardRead {
         id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<ClipboardOrigin>,
     },
     ClipboardChanged {
         id: u64,
@@ -108,6 +110,10 @@ pub enum Operation {
     },
     ClipboardImage {
         id: u64,
+    },
+    ClipboardFromPeer {
+        id: u64,
+        source: kd_clipboard::ClipboardSource,
     },
     ClipboardFiles {
         id: u64,
@@ -123,6 +129,13 @@ pub enum Operation {
     Drop {
         id: u64,
     },
+}
+
+/// Clipboard origin filters used during keyboard and mouse sharing.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum ClipboardOrigin {
+    External,
+    OtherPeer(kd_clipboard::ClipboardSource),
 }
 
 #[async_trait]

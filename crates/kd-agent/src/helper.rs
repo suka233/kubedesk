@@ -498,6 +498,8 @@ impl Desktop {
             Command::AgentOpen | Command::AgentClose | Command::Agent { .. } => unreachable!(),
             #[cfg(windows)]
             Command::HardwareActivity => unreachable!("handled before opening slot"),
+            #[cfg(any(windows, test))]
+            Command::Kvm(_) => bail!("input sharing requires the service input pipe"),
             Command::Displays => {
                 response.message = Response::Displays(
                     platform
@@ -712,7 +714,7 @@ impl Desktop {
     }
 }
 
-fn inject(injector: &mut dyn InputInjector, event: Input) -> Result<()> {
+pub(crate) fn inject(injector: &mut dyn InputInjector, event: Input) -> Result<()> {
     match event {
         Input::Move { display, x, y } => injector.mouse_move(display, x, y)?,
         Input::RelativeMove { display, dx, dy } => injector.mouse_move_relative(display, dx, dy)?,
@@ -849,9 +851,28 @@ pub(crate) async fn serve_input(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     factory: impl Fn() -> kd_core::Result<HostResources>,
     _native: bool,
+    mut kvm: Option<crate::kvm_capture::Desktop>,
 ) -> Result<()> {
     let mut slots = HashMap::new();
-    while let Some(packet) = read_request(stream).await? {
+    loop {
+        let request = read_request(stream);
+        let packet = match &mut kvm {
+            Some(kvm) => kvm.read(request).await?,
+            None => request.await?,
+        };
+        let Some(packet) = packet else { break };
+        if packet.message.slot == protocol::KVM_SLOT {
+            let response = kvm
+                .as_mut()
+                .context("service input sharing is unavailable")
+                .and_then(|kvm| kvm.call(packet))
+                .unwrap_or_else(|error| Response::Error(format!("{error:#}")));
+            protocol::write(stream, &Packet::new(response)).await?;
+            continue;
+        }
+        if matches!(packet.message.command, Command::ReleaseAll) {
+            kvm.take();
+        }
         #[cfg(windows)]
         let _desktop = match enter_desktop(_native, &packet.message.command) {
             Ok(guard) => guard,
@@ -891,6 +912,7 @@ pub async fn serve_native(
         None => crate::windows::capture::native_resources(),
     };
     let worker = if let Some((name, parent)) = input_pipe {
+        let system = pattern.is_none() && crate::windows::process::Token::current()?.is_system()?;
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let worker = std::thread::Builder::new()
             .name("desktop.input".into())
@@ -903,7 +925,8 @@ pub async fn serve_native(
                         tokio::select! {
                             result = async {
                                 let mut stream = crate::windows::pipe::connect(&name, parent).await?;
-                                serve_input(&mut stream, factory, true).await
+                                let kvm = system.then(crate::kvm_capture::Desktop::native);
+                                serve_input(&mut stream, factory, true, kvm).await
                             } => result,
                             _ = stopped => Ok(()),
                         }
@@ -971,6 +994,14 @@ pub(crate) async fn serve_inner(
 ) -> Result<()> {
     let mut desktop = Desktop::new(factory);
     while let Some(packet) = read_request(stream).await? {
+        #[cfg(any(windows, test))]
+        if packet.message.slot == protocol::KVM_SLOT {
+            let response = Packet::new(Response::Error(
+                "input sharing requires the service input pipe".into(),
+            ));
+            protocol::write(stream, &response).await?;
+            continue;
+        }
         if separate_input && packet.message.command.is_desktop_input() {
             let response = Packet::new(Response::Error("input requires the input pipe".into()));
             protocol::write(stream, &response).await?;

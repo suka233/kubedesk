@@ -24,6 +24,9 @@ use windows as platform;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) const INJECTED_TAG: u32 = 0x4b44_4950;
 
+/// Maximum time a capture owner may go without renewing its lease.
+pub const LEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Operating-system permission for global capture.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Permission {
@@ -211,6 +214,8 @@ struct Settings {
     hotkey: Hotkey,
     anchor: Point,
     modifiers: u8,
+    #[cfg(windows)]
+    clip_cursor: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -223,7 +228,7 @@ struct Events {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Events {
     fn expired(&self) -> bool {
-        self.lease.age() > std::time::Duration::from_millis(500)
+        self.lease.age() >= LEASE_TIMEOUT
     }
 
     fn push(&self, event: Event) -> Result<(), Release> {
@@ -272,60 +277,79 @@ impl Capture {
             Err(Error::Unsupported)
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        {
-            let status = status();
-            if !matches!(
-                status.permission,
-                Permission::Granted | Permission::NotApplicable
-            ) {
-                return Err(Error::Permission(status.permission));
-            }
-            if status.locked {
-                return Err(Error::Desktop);
-            }
-            if status.secure_input {
-                return Err(Error::SecureInput);
-            }
-            let cursor = cursor().ok_or(Error::Desktop)?;
-            if cursor.dragging {
-                return Err(Error::Busy);
-            }
-            let settings = Settings {
-                hotkey,
-                anchor: cursor.point,
-                modifiers: cursor.modifiers,
-            };
-            let (stop, commands) = mpsc::sync_channel(1);
-            let (events, input) = mpsc::sync_channel(512);
-            let (released_tx, released) = mpsc::sync_channel(1);
-            let (ready, started) = mpsc::sync_channel(1);
-            let lease = Arc::new(Lease {
-                since: Instant::now(),
-                renewed: AtomicU64::new(0),
-            });
-            let worker_lease = lease.clone();
-            let worker = std::thread::Builder::new()
-                .name("input.capture".into())
-                .spawn(move || {
-                    let events = Events {
-                        input: events,
-                        released: released_tx,
-                        lease: worker_lease,
-                    };
-                    platform::run(settings, &events, &commands, ready);
-                })?;
-            let capture = Self {
-                stop,
-                worker: Some(worker),
-                input,
-                released,
-                lease,
-            };
-            started
-                .recv()
-                .map_err(|error| Error::Os(std::io::Error::other(error)))??;
-            Ok(capture)
+        return Self::start_with_status(
+            hotkey,
+            status(),
+            #[cfg(windows)]
+            true,
+        );
+    }
+
+    /// Starts capture in a LocalSystem desktop helper on the default input desktop.
+    #[cfg(windows)]
+    pub fn start_for_service(hotkey: Hotkey) -> Result<Self, Error> {
+        Self::start_with_status(hotkey, service_status(), false)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn start_with_status(
+        hotkey: Hotkey,
+        status: Status,
+        #[cfg(windows)] clip_cursor: bool,
+    ) -> Result<Self, Error> {
+        if !matches!(
+            status.permission,
+            Permission::Granted | Permission::NotApplicable
+        ) {
+            return Err(Error::Permission(status.permission));
         }
+        if status.locked {
+            return Err(Error::Desktop);
+        }
+        if status.secure_input {
+            return Err(Error::SecureInput);
+        }
+        let cursor = cursor().ok_or(Error::Desktop)?;
+        if cursor.dragging {
+            return Err(Error::Busy);
+        }
+        let settings = Settings {
+            hotkey,
+            anchor: cursor.point,
+            modifiers: cursor.modifiers,
+            #[cfg(windows)]
+            clip_cursor,
+        };
+        let (stop, commands) = mpsc::sync_channel(1);
+        let (events, input) = mpsc::sync_channel(512);
+        let (released_tx, released) = mpsc::sync_channel(1);
+        let (ready, started) = mpsc::sync_channel(1);
+        let lease = Arc::new(Lease {
+            since: Instant::now(),
+            renewed: AtomicU64::new(0),
+        });
+        let worker_lease = lease.clone();
+        let worker = std::thread::Builder::new()
+            .name("input.capture".into())
+            .spawn(move || {
+                let events = Events {
+                    input: events,
+                    released: released_tx,
+                    lease: worker_lease,
+                };
+                platform::run(settings, &events, &commands, ready);
+            })?;
+        let capture = Self {
+            stop,
+            worker: Some(worker),
+            input,
+            released,
+            lease,
+        };
+        started
+            .recv()
+            .map_err(|error| Error::Os(std::io::Error::other(error)))??;
+        Ok(capture)
     }
 
     /// Renews the local capture lease. Without a renewal, capture returns to the desktop.
@@ -381,6 +405,12 @@ pub fn status() -> Status {
         secure_input: false,
         locked: false,
     }
+}
+
+/// Safety status for a LocalSystem helper whose ability to capture is verified by hooks.
+#[cfg(windows)]
+pub fn service_status() -> Status {
+    windows::service_status()
 }
 
 /// Asks macOS for permission to listen to other applications' input.

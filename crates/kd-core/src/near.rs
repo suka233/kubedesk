@@ -207,11 +207,12 @@ impl Attachment {
     /// Publishes whether the interactive desktop is accepting casts or KVM invitations.
     pub fn discovery(&self, cast: bool, kvm: bool) {
         let cast_changed = self.state.cast_ready.swap(cast, Ordering::AcqRel) != cast;
-        let kvm_changed = self.state.kvm_ready.swap(kvm, Ordering::AcqRel) != kvm;
-        if (cast_changed || kvm_changed)
-            && let Some(node) = self.owner.upgrade()
-        {
-            refresh_discovery(&node);
+        if let Some(node) = self.owner.upgrade() {
+            let kvm = kvm && !node.service_owns_kvm();
+            let kvm_changed = self.state.kvm_ready.swap(kvm, Ordering::AcqRel) != kvm;
+            if cast_changed || kvm_changed {
+                refresh_discovery(&node);
+            }
         }
     }
 
@@ -256,6 +257,9 @@ fn refresh_discovery(_node: &Node) {
 #[derive(Default)]
 pub(crate) struct State {
     service: AtomicBool,
+    pub(crate) kvm_service: AtomicBool,
+    #[cfg(feature = "assist")]
+    kvm_ready: AtomicBool,
     attached: Mutex<Option<Arc<Attached>>>,
     desktop_managed: AtomicBool,
     service_device_id: Mutex<Option<String>>,
@@ -335,6 +339,11 @@ impl Node {
 
     pub(crate) fn near_service(&self) -> bool {
         self.near.service.load(Ordering::Acquire)
+    }
+
+    /// Whether the installed service handles keyboard and mouse sharing itself.
+    pub fn service_owns_kvm(&self) -> bool {
+        self.near.kvm_service.load(Ordering::Acquire)
     }
 
     /// Captures the console attachment. Dropping it retires pending and live transfers.
@@ -548,12 +557,22 @@ impl Node {
 
     #[cfg(feature = "assist")]
     pub(crate) fn near_kvm_ready(&self) -> bool {
+        if self.service_owns_kvm() {
+            return self.near.kvm_ready.load(Ordering::Acquire);
+        }
         self.near
             .attached
             .lock()
             .expect("near attachment poisoned")
             .as_ref()
             .is_some_and(|attachment| attachment.kvm_ready.load(Ordering::Acquire))
+    }
+
+    #[cfg(feature = "assist")]
+    pub(crate) fn set_service_kvm_ready(&self, ready: bool) {
+        if self.service_owns_kvm() && self.near.kvm_ready.swap(ready, Ordering::AcqRel) != ready {
+            refresh_discovery(self);
+        }
     }
 
     pub(crate) async fn open_desktop_near(
@@ -809,6 +828,9 @@ async fn serve_dial(node: &Arc<Node>, attached: Arc<Attached>, request: DialRequ
             }
             #[cfg(feature = "assist")]
             Dial::Kvm(target) => {
+                if node.service_owns_kvm() {
+                    return Err(crate::cast::failure(wire::CastStatus::Unsupported));
+                }
                 let policy = node.cast_policy();
                 if !policy.kvm || !policy.permissions.contains(&crate::Permission::Input) {
                     return Err(crate::cast::failure(wire::CastStatus::PolicyDenied));

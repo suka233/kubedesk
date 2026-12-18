@@ -11,6 +11,8 @@ mod diagnostics;
 #[cfg(any(windows, test))]
 pub mod display_lease;
 pub mod helper;
+#[cfg(any(windows, test))]
+mod kvm_capture;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod protocol;

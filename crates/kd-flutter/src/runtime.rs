@@ -619,6 +619,7 @@ struct Root {
     desk: Option<KubeDesk>,
     casting: cast::Casting,
     kvm: Option<crate::kvm::Bridge>,
+    kvm_service_mode: bool,
     second_screen: second_screen::Bridge,
     account: Option<(String, kd_sdk::account::AccountClient)>,
     account_events: Option<tokio::sync::watch::Receiver<Option<kd_sdk::account::AccountUser>>>,
@@ -779,24 +780,40 @@ impl Root {
 
     fn set_desk(&mut self, desk: Option<KubeDesk>) {
         self.kvm.take();
-        self.kvm = desk.as_ref().and_then(|desk| {
-            let account = self
-                .account
+        if cfg!(any(windows, test))
+            && desk
                 .as_ref()
-                .filter(|(server, _)| {
-                    desk.core_node().server_address() == Some(server.trim_end_matches('/'))
-                })
-                .map(|(_, account)| account.clone());
-            crate::kvm::Bridge::attach(desk, account)
-                .inspect_err(
-                    |error| tracing::warn!(%error, "keyboard and mouse sharing unavailable"),
-                )
-                .ok()
-        });
+                .is_some_and(|desk| desk.core_node().near_service_managed())
+        {
+            self.kvm_service_mode = true;
+        }
+        self.kvm = desk
+            .as_ref()
+            .filter(|_| !self.kvm_service_mode)
+            .and_then(|desk| {
+                let account = self
+                    .account
+                    .as_ref()
+                    .filter(|(server, _)| {
+                        desk.core_node().server_address() == Some(server.trim_end_matches('/'))
+                    })
+                    .map(|(_, account)| account.clone());
+                crate::kvm::Bridge::attach(desk, account)
+                    .inspect_err(
+                        |error| tracing::warn!(%error, "keyboard and mouse sharing unavailable"),
+                    )
+                    .ok()
+            });
         self.desk = desk;
     }
 
     fn refresh_kvm_account(&mut self) {
+        if self.kvm_service_mode {
+            if let Some(service) = &mut self.service {
+                service.kvm_account(self.account.as_ref());
+            }
+            return;
+        }
         let configured = self
             .desk
             .as_ref()
@@ -809,6 +826,23 @@ impl Root {
         if let Some(bridge) = &mut self.kvm {
             bridge.account(account);
         }
+    }
+
+    fn kvm_backend(&self) -> Result<crate::kvm::Backend, BridgeError> {
+        if self.remote_service_session() {
+            return Err(remote_near_error());
+        }
+        if self.kvm_service_mode {
+            return self
+                .service
+                .as_ref()
+                .map(|service| crate::kvm::Backend::Service(service.client.clone()))
+                .ok_or_else(crate::kvm::unavailable);
+        }
+        self.kvm
+            .as_ref()
+            .map(crate::kvm::Bridge::backend)
+            .ok_or_else(crate::kvm::unavailable)
     }
 
     fn switch_backend(&self) -> Option<control_switch::Backend> {
@@ -1349,6 +1383,8 @@ impl Root {
         self.abandon_switches();
         #[cfg(windows)]
         {
+            self.kvm_service_mode = true;
+            self.kvm.take();
             self.elevation.backend(false);
             self.elevation.emit();
             if self.desk.is_some() {
@@ -1478,6 +1514,9 @@ impl Root {
                 })));
         }
         self.service = Some(service);
+        if self.kvm_service_mode {
+            self.refresh_kvm_account();
+        }
         self.update_near_discovery().await;
         #[cfg(any(windows, target_os = "linux"))]
         tracing::info!("local service control panel connected");
@@ -2067,23 +2106,15 @@ impl Root {
             return;
         }
         if request.kind == "kvm" {
-            if self.remote_service_session() {
-                let _ = reply.send(Err(remote_near_error()));
-            } else if let Some(bridge) = &self.kvm {
-                let service = bridge.service();
-                tokio::task::spawn_local(async move {
-                    let result = service
-                        .call(&request.text)
-                        .await
-                        .map(|()| "null".into())
-                        .map_err(crate::kvm::Bridge::error);
-                    let _ = reply.send(result);
-                });
-            } else {
-                let _ = reply.send(Err(BridgeError::new(
-                    "kvmUnsupported",
-                    "Keyboard and mouse sharing is unavailable",
-                )));
+            match self.kvm_backend() {
+                Ok(backend) => {
+                    tokio::task::spawn_local(async move {
+                        let _ = reply.send(backend.call(&request.text).await);
+                    });
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
             }
             return;
         }
@@ -3020,6 +3051,7 @@ impl Root {
         let windows_controller = windows_access != WindowsServiceAccess::NotRunning;
         #[cfg(not(windows))]
         let windows_controller = false;
+        self.kvm_service_mode = windows_controller;
         let desk = self
             .app_desk(self.macos_controller || windows_controller)
             .await?;

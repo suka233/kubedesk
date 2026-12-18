@@ -2843,7 +2843,22 @@ async fn run_host(
         return Err(kd_session::Error::PermissionDenied.into());
     }
     let mut desktop_lifetime = None;
-    if node.near_service() {
+    let service_kvm = candidate.kvm && node.service_owns_kvm();
+    if service_kvm {
+        let policy = callbacks.effective.borrow();
+        let scoped = invitation
+            .as_ref()
+            .is_some_and(|request| request.server_authorized);
+        if scoped
+            || !crate::near::verified(&candidate.session)
+            || !policy.kvm
+            || !policy.permissions.contains(&Permission::Input)
+        {
+            drop(policy);
+            return crate::near::reject(&candidate.session, kd_proto::v1::NearStatus::PolicyDenied)
+                .await;
+        }
+    } else if node.near_service() {
         let hello =
             tokio::time::timeout(Duration::from_secs(8), candidate.session.take_near_hello())
                 .await

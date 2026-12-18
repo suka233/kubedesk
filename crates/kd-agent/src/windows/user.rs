@@ -15,7 +15,7 @@ use kd_core::internal::{
     ProxiedWorkspace, WorkspaceProvider, journal,
     kd_session::{
         self,
-        runtime::{FeatureAvailability, FeatureLease},
+        runtime::{ClipboardFactory, FeatureAvailability, FeatureLease},
     },
     workspace_operations,
 };
@@ -40,6 +40,7 @@ struct Worker {
     server: Arc<Server>,
     available: watch::Receiver<bool>,
     workspace: watch::Receiver<bool>,
+    kvm_clipboard: Arc<StdMutex<Option<Arc<dyn kd_clipboard::Clipboard>>>>,
 }
 /// Selects and supervises resources for an interactive login.
 pub struct Resources {
@@ -237,6 +238,7 @@ impl Resources {
             server,
             available: lease,
             workspace: workspace_lease,
+            kvm_clipboard: Default::default(),
         });
         *self
             .annotation_peer
@@ -257,6 +259,36 @@ impl Resources {
     pub(super) fn annotation(self: &Arc<Self>) -> Arc<dyn Overlay> {
         Arc::new(AnnotationProxy {
             resources: self.clone(),
+        })
+    }
+
+    /// Pins the clipboard to the same console login as the input sharing helper.
+    pub(super) fn kvm_clipboard(self: &Arc<Self>, login: (u32, u64)) -> ClipboardFactory {
+        let worker = self
+            .worker
+            .try_lock()
+            .ok()
+            .and_then(|worker| worker.clone())
+            .filter(|worker| (worker.context.session, worker.epoch) == login);
+        let resources = self.clone();
+        Arc::new(move || {
+            let worker = worker.as_ref().ok_or_else(user_rpc::unavailable)?;
+            if !*worker.available.borrow()
+                || !worker.peer.running()
+                || resources.context()? != (worker.context.clone(), worker.epoch)
+            {
+                return Err(user_rpc::unavailable());
+            }
+            let mut clipboard = worker
+                .kvm_clipboard
+                .lock()
+                .expect("input sharing clipboard poisoned");
+            if let Some(clipboard) = &*clipboard {
+                return Ok(clipboard.clone());
+            }
+            let opened = RemoteClipboard::open_sharing(worker.peer.clone(), worker.server.clone())?;
+            *clipboard = Some(opened.clone());
+            Ok(opened)
         })
     }
 }

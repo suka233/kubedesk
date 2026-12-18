@@ -34,7 +34,7 @@ use tokio::{
 };
 
 use crate::Node;
-use desktop::Desktop;
+pub use desktop::Desktop;
 use layout::Key;
 
 const TICK: Duration = Duration::from_millis(10);
@@ -178,7 +178,7 @@ enum Operation {
 }
 
 /// A candidate from the signed-in device directory or address book.
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccountCandidate {
     /// Device ID from the authenticated directory.
     pub id: String,
@@ -290,6 +290,7 @@ enum Network {
 #[derive(Clone)]
 pub struct Service {
     commands: mpsc::Sender<Command>,
+    panel_devices: watch::Sender<Vec<AccountCandidate>>,
     incoming: mpsc::Sender<(SecureSession, bool)>,
     snapshots: watch::Receiver<String>,
     allowed: Arc<AtomicBool>,
@@ -320,6 +321,14 @@ impl Service {
         let _ = self.commands.send(Command::Account(devices)).await;
     }
 
+    /// Updates discovery hints supplied by the panel, which cannot approve pairing.
+    pub fn set_panel_devices(&self, mut devices: Vec<AccountCandidate>) {
+        for device in &mut devices {
+            device.same_account = false;
+        }
+        self.panel_devices.send_replace(devices);
+    }
+
     /// Updates the local policy checkpoint. Revoking it ends any active capture.
     pub fn set_policy_allowed(&self, allowed: bool) {
         self.allowed.store(allowed, Ordering::Release);
@@ -338,6 +347,7 @@ impl Service {
             Err(error) => return Err(error.into()),
         };
         let (commands, command_in) = mpsc::channel(32);
+        let (panel_devices, panel_in) = watch::channel(Vec::new());
         let (incoming, session_in) = mpsc::channel(8);
         let (route, quic_in) = mpsc::channel(8);
         let (snapshot_tx, snapshots) = watch::channel(String::new());
@@ -361,11 +371,15 @@ impl Service {
                 let mut actor =
                     Actor::new(weak, path, file, local, desktop, constraints, snapshot_tx);
                 let local_tasks = tokio::task::LocalSet::new();
-                local_tasks.block_on(&runtime, actor.run(command_in, session_in, quic_in));
+                local_tasks.block_on(
+                    &runtime,
+                    actor.run(command_in, panel_in, session_in, quic_in),
+                );
             })?;
         *node.routes.kvm.lock().expect("KVM route poisoned") = Some(route);
         Ok(Self {
             commands,
+            panel_devices,
             incoming,
             snapshots,
             allowed,
@@ -407,12 +421,49 @@ impl Slot {
 impl Node {
     /// Starts or retrieves the keyboard and mouse service for this interactive node.
     pub fn kvm(&self) -> Result<Service> {
+        self.start_kvm(false, || Box::<desktop::Native>::default())
+    }
+
+    /// Routes keyboard and mouse sharing to an installed service's desktop backend.
+    pub fn start_service_kvm(
+        &self,
+        make_desktop: impl FnOnce() -> Box<dyn Desktop> + Send + 'static,
+    ) -> Result<Service> {
+        self.start_kvm(true, make_desktop)
+    }
+
+    /// Returns the installed service's sharing actor, when available.
+    pub fn service_kvm(&self) -> Option<Service> {
+        if !self.service_owns_kvm() {
+            return None;
+        }
+        self.kvm
+            .service
+            .lock()
+            .expect("KVM service poisoned")
+            .clone()
+    }
+
+    fn start_kvm(
+        &self,
+        installed: bool,
+        make_desktop: impl FnOnce() -> Box<dyn Desktop> + Send + 'static,
+    ) -> Result<Service> {
         let mut slot = self.kvm.service.lock().expect("KVM service poisoned");
+        let service_owned = self.service_owns_kvm();
         if let Some(service) = &*slot {
+            if installed && !service_owned {
+                return Err(Error::Rejected);
+            }
             return Ok(service.clone());
         }
+        if installed {
+            self.near.kvm_service.store(true, Ordering::Release);
+        } else if service_owned {
+            return Err(Error::Unsupported);
+        }
         let node = self.kvm.node.upgrade().ok_or(Error::Unsupported)?;
-        let service = Service::start(&node, || Box::<desktop::Native>::default())?;
+        let service = Service::start(&node, make_desktop)?;
         *slot = Some(service.clone());
         Ok(service)
     }
@@ -518,7 +569,10 @@ impl Actor {
     fn policy_allows(&self) -> bool {
         self.allowed.load(Ordering::Acquire)
             && self.node.upgrade().is_some_and(|node| {
-                node.cast_policy.borrow().kvm
+                let policy = node.cast_policy.borrow();
+                policy.kvm
+                    && (!node.service_owns_kvm()
+                        || policy.permissions.contains(&crate::Permission::Input))
                     && (!node.near_service_managed() || node.near_desktop_identity().is_some())
             })
     }
@@ -551,6 +605,7 @@ impl Actor {
     async fn run(
         &mut self,
         mut commands: mpsc::Receiver<Command>,
+        mut panel_devices: watch::Receiver<Vec<AccountCandidate>>,
         mut sessions: mpsc::Receiver<(SecureSession, bool)>,
         mut links: mpsc::Receiver<QuicLink>,
     ) {
@@ -571,12 +626,17 @@ impl Actor {
                     if self.enabled() { self.accept_link(link); }
                 }
                 Some(event) = network.recv() => self.network(event),
+                Ok(()) = panel_devices.changed() => {
+                    self.update_account_devices(panel_devices.borrow_and_update().clone());
+                }
                 command = commands.recv() => match command {
-                    Some(Command::Operation(operation, reply)) => self.command(operation, reply),
-                    Some(Command::Account(devices)) => {
-                        self.account = devices.into_iter().map(|device| (device.id.clone(), device)).collect();
-                        self.publish();
+                    Some(Command::Operation(operation, reply)) => {
+                        if panel_devices.has_changed().unwrap_or(false) {
+                            self.update_account_devices(panel_devices.borrow_and_update().clone());
+                        }
+                        self.command(operation, reply);
                     }
+                    Some(Command::Account(devices)) => self.update_account_devices(devices),
                     #[cfg(test)]
                     Some(Command::Network(event)) => self.network(*event),
                     #[cfg(test)]
@@ -588,7 +648,7 @@ impl Actor {
                         }
                     }
                     #[cfg(all(test, feature = "clipboard", feature = "files"))]
-                    Some(Command::TestClipboard(clipboard)) => { self.clipboard = Arc::new(tokio::sync::OnceCell::from(clipboard)); }
+                    Some(Command::TestClipboard(clipboard)) => { self.clipboard = clipboard::System::Native(Arc::new(tokio::sync::OnceCell::from(clipboard))); }
                     None => break,
                 },
                 change = policy.changed() => {
@@ -609,6 +669,17 @@ impl Actor {
         }
         self.end_transfer("service_stopped", None);
         self.clear_peers(wire::KvmPairFailure::Unavailable);
+        if let Some(node) = self.node.upgrade() {
+            node.set_service_kvm_ready(false);
+        }
+    }
+
+    fn update_account_devices(&mut self, devices: Vec<AccountCandidate>) {
+        self.account = devices
+            .into_iter()
+            .map(|device| (device.id.clone(), device))
+            .collect();
+        self.publish();
     }
 
     fn command(&mut self, operation: Operation, reply: Reply) {
@@ -732,12 +803,21 @@ impl Actor {
         });
         self.advertisement.take();
         self.advertisement_id.take();
+        if let Some(node) = self.node.upgrade() {
+            node.set_service_kvm_ready(false);
+        }
     }
 
     fn tick(&mut self, now: Instant) {
         self.switch_tick(now);
         if !self.enabled() {
-            if !self.peers.is_empty() || self.advertisement.is_some() {
+            if !self.peers.is_empty()
+                || self.advertisement.is_some()
+                || self
+                    .node
+                    .upgrade()
+                    .is_some_and(|node| node.service_owns_kvm() && node.near_kvm_ready())
+            {
                 self.disable("sharing_unavailable");
             }
         } else {

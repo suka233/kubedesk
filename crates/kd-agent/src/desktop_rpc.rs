@@ -3,7 +3,7 @@
 use std::{
     io,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tokio::{
@@ -20,12 +20,15 @@ use crate::{
 const QUEUE_CAPACITY: usize = 64;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const RELEASE_TIMEOUT: Duration = Duration::from_millis(300);
+#[cfg(windows)]
+const KVM_TIMEOUT: Duration = Duration::from_millis(300);
 
 type Reply = io::Result<Packet<Response>>;
 
 pub(crate) struct Call {
     pub(crate) packet: Packet<Request>,
     reply: ReplyTo,
+    expires: Option<Instant>,
 }
 
 enum ReplyTo {
@@ -64,11 +67,25 @@ pub(crate) fn call(
     } else {
         main
     };
+    call_with_deadline(sender, packet, None)
+}
+
+#[cfg(windows)]
+pub(crate) fn call_kvm(input: &queue::Sender<Call>, packet: Packet<Request>) -> Reply {
+    call_with_deadline(input, packet, Some(Instant::now() + KVM_TIMEOUT))
+}
+
+fn call_with_deadline(
+    sender: &queue::Sender<Call>,
+    packet: Packet<Request>,
+    expires: Option<Instant>,
+) -> Reply {
     let (reply, receiver) = mpsc::sync_channel(1);
     sender
         .try_send(Call {
             packet,
             reply: ReplyTo::Caller(reply),
+            expires,
         })
         .map_err(|error| match error {
             queue::error::TrySendError::Full(_) => {
@@ -77,7 +94,9 @@ pub(crate) fn call(
             queue::error::TrySendError::Closed(_) => disconnected(),
         })?;
     receiver
-        .recv_timeout(Duration::from_secs(25))
+        .recv_timeout(expires.map_or(Duration::from_secs(25), |at| {
+            at.saturating_duration_since(Instant::now())
+        }))
         .map_err(|error| match error {
             mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
             mpsc::RecvTimeoutError::Disconnected => disconnected(),
@@ -193,6 +212,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Pipes<S> {
             .send(Call {
                 packet: Packet::new(Request { slot, command }),
                 reply: ReplyTo::Broker(reply),
+                expires: None,
             })
             .await
             .map_err(|_| disconnected())?;
@@ -249,7 +269,14 @@ async fn serve_input(
             call.finish(Err(error));
             break;
         }
-        let result = exchange(&mut stream, &call.packet, helper, REQUEST_TIMEOUT).await;
+        let wait = call.expires.map_or(REQUEST_TIMEOUT, |at| {
+            at.saturating_duration_since(Instant::now())
+        });
+        if wait.is_zero() {
+            call.finish(Err(io::ErrorKind::TimedOut.into()));
+            continue;
+        }
+        let result = exchange(&mut stream, &call.packet, helper, wait).await;
         if result.is_err() {
             // Close a pipe whose framing or request outcome is uncertain.
             call.finish(result);

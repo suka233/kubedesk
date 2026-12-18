@@ -725,7 +725,7 @@ impl Actor {
                 .find(|screen| screen.display_id == pointer.display)
                 .ok_or(Error::Invalid)?;
             self.desktop.release()?;
-            self.desktop.place(screen, pointer)?;
+            self.desktop.place(screen, pointer.point)?;
             let now = Instant::now();
             let transfer = Transfer::new(
                 link,
@@ -782,8 +782,7 @@ impl Actor {
             if sample.is_some_and(|sample| sample.dragging) {
                 return Err(Error::Rejected);
             }
-            self.desktop
-                .start(capture::Hotkey::parse(&self.prefs.release_hotkey)?)?;
+            self.desktop.start(&self.prefs.release_hotkey)?;
             Ok(())
         })();
         if result.is_ok() {
@@ -815,13 +814,11 @@ impl Actor {
             }
             #[cfg(feature = "clipboard")]
             if sent
-                && self.desktop.clipboard_enabled()
+                && let Some(clipboard) = self.transfer_clipboard()
                 && let Some(peer) = self.peers.get(&link)
                 && peer.remote.clipboard
             {
-                peer.clipboard
-                    .0
-                    .start(self.clipboard.clone(), id, peer.remote.files);
+                peer.clipboard.0.start(clipboard, id, peer.remote.files);
             }
         } else if let Err(error) = &result {
             tracing::info!(link_id = transfer.link, transfer_id = transfer.id, %error, peer_accepted = accepted, permission = ?self.status.permission, secure_input = self.status.secure_input, "KVM switch failed");
@@ -863,7 +860,7 @@ impl Actor {
             self.end_transfer("display_unavailable", None);
             return;
         };
-        if self.desktop.place(screen, next).is_err() {
+        if self.desktop.place(screen, next.point).is_err() {
             self.end_transfer("input_injection_failed", None);
             return;
         }
@@ -904,24 +901,34 @@ impl Actor {
     }
 
     #[cfg(feature = "clipboard")]
+    fn transfer_clipboard(&self) -> Option<clipboard::System> {
+        if !self.desktop.clipboard_enabled() {
+            return None;
+        }
+        Some(
+            self.desktop
+                .clipboard_factory()
+                .map_or_else(|| self.clipboard.clone(), clipboard::System::User),
+        )
+    }
+
+    #[cfg(feature = "clipboard")]
     pub(super) fn incoming_clipboard(&mut self, link: u64, offer: clipboard::Offer) {
-        if let Mode::Receiving {
-            transfer,
-            clipboard_received,
-            ..
-        } = &mut self.switching.mode
+        if let Some(clipboard) = self.transfer_clipboard()
+            && let Mode::Receiving {
+                transfer,
+                clipboard_received,
+                ..
+            } = &mut self.switching.mode
             && transfer.link == link
             && transfer.id == offer.wire.sequence
             && !*clipboard_received
-            && self.desktop.clipboard_enabled()
             && let Some(peer) = self.peers.get(&link)
             && peer.authorized
             && peer.remote.clipboard
         {
             *clipboard_received = true;
-            peer.clipboard
-                .0
-                .accept(self.clipboard.clone(), offer, peer.remote.files);
+            peer.clipboard.0.accept(clipboard, offer, peer.remote.files);
         }
     }
 }

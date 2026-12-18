@@ -4,7 +4,7 @@ mod clipboard;
 use clipboard::{BytesProvider, FakeClipboard};
 use kd_agent::{
     user_resources::{BoundResources, RemoteClipboard, Server},
-    user_rpc::{self, Endpoint, Operation},
+    user_rpc::Endpoint,
 };
 use kd_core::internal::kd_session::{
     self,
@@ -97,17 +97,46 @@ impl FeatureAvailability for Console {
                 root: login.root.clone(),
             }),
             terminal: backend,
-            clipboard: Arc::new(move || {
-                let id = user_rpc::decode(&peer.blocking(Operation::ClipboardOpen, Vec::new())?)?;
-                Ok(Arc::new(RemoteClipboard {
-                    peer: peer.clone(),
-                    server: server.clone(),
-                    id,
-                }))
-            }),
+            clipboard: Arc::new(move || RemoteClipboard::open(peer.clone(), server.clone())),
         })
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sharing_clipboard_preserves_the_peer_origin_in_the_login_worker() {
+    let console = Console::default();
+    let directory = tempfile::tempdir().unwrap();
+    console.login(
+        directory.path().to_owned(),
+        Arc::new(FakeClipboard::default()),
+    );
+    let (peer, server) = {
+        let login = console.0.lock().unwrap();
+        let login = login.as_ref().unwrap();
+        (login.peer.clone(), login.server.clone())
+    };
+    tokio::task::spawn_blocking(move || {
+        let sharing = RemoteClipboard::open_sharing(peer.clone(), server.clone()).unwrap();
+        let regular = RemoteClipboard::open(peer, server).unwrap();
+        let text = ClipboardContent::Text("example clipboard".into());
+        sharing.write_from_peer(text.clone(), [1; 32]).unwrap();
+        assert!(sharing.read_from_other_peer([1; 32]).unwrap().is_none());
+        assert_eq!(
+            sharing
+                .read_from_other_peer([2; 32])
+                .unwrap()
+                .unwrap()
+                .contents,
+            std::slice::from_ref(&text)
+        );
+        assert!(regular.read_from_other_peer([2; 32]).unwrap().is_none());
+        assert_eq!(regular.read().unwrap().contents, [text]);
+    })
+    .await
+    .unwrap();
+    console.logout();
+}
+
 fn node(root: PathBuf) -> Arc<Node> {
     Node::new(NodeConfig {
         data_dir: Some(root),
