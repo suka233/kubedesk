@@ -1,4 +1,5 @@
 import 'agent_scenes.dart';
+import 'cast_scenes.dart';
 import 'collaboration_scenes.dart';
 import 'hero_scenes.dart';
 import 'kvm_scenes.dart';
@@ -22,4 +23,5 @@ void main() {
   registerAgentScenes();
   registerKvmScenes();
   registerSecondScreenScenes();
+  registerCastScenes();
 }

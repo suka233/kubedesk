@@ -45,6 +45,8 @@ python3 tools/media/build.py --only web-connect
 | `second-screen-short` | `second-screen-short` | The same in 8 seconds with the tablet already a second screen: the window is dragged onto it and two fingers scroll it, as a README WebP; it also makes the GIF for sharing |
 | `collaboration` | `collaboration` | 16:10 video at 30 fps on a stage: a second person joins, a named pointer, the request for control and Allow, who is operating, annotations in two colours |
 | `collaboration-short` | `collaboration-short` | The same in 8 seconds, as a README WebP |
+| `cast` | `cast` | 16:10 video at 30 fps on a split stage, a Windows laptop on the left and a Mac screen in a meeting room on the right: the screen shows its cast code, the laptop picks it under Nearby devices, chooses the slides window and types the code, the screen goes full screen with that window, and a page turned on the laptop turns on the screen |
+| `cast-short` | `cast-short` | The same in 8 seconds, with the page of Nearby devices already open: pick the screen, type the code, the window fills the screen, turn a page, as a README WebP; it also makes the GIF for sharing |
 | `admin-qr` | `admin-qr` | 16:10 video at 30 fps on a stage: the console opened from outside the network shows only a code, the phone scans it, asks twice, and the browser enters |
 | `admin-qr-short` | `admin-qr-short` | The same in 8 seconds, as a README WebP |
 | `admin-login` | — | Browser captures of the sign-in views that `admin-qr` reads |
