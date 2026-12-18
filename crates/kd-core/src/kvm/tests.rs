@@ -262,6 +262,12 @@ impl Device {
         self.wait(|state| state["role"] == role).await;
     }
 
+    fn saved_group(&self) -> wire::KvmGroup {
+        let saved = std::fs::read(self.node.data_dir().join("input-sharing.json")).unwrap();
+        let saved: Preferences = serde_json::from_slice(&saved).unwrap();
+        group::decode(&saved.group).unwrap()
+    }
+
     async fn paired(a: &Device, b: &Device) {
         a.see(b).await;
         let join = a.call(json!({"kind": "invite", "deviceId": b.node.session_id()}));
@@ -707,6 +713,156 @@ async fn kvm_loopback_decline_layout_sync_and_exit() {
             .await,
         Err(Error::Invalid)
     ));
+}
+
+#[tokio::test]
+async fn kvm_rejoin_from_a_solo_group() {
+    let invitee = Device::new("Desk A").await;
+    let inviter = Device::new("Desk B").await;
+    Device::paired(&invitee, &inviter).await;
+    let old_group = invitee.saved_group().id;
+
+    invitee
+        .call(json!({"kind": "removeMember", "deviceId": inviter.node.session_id()}))
+        .await
+        .unwrap();
+    inviter
+        .wait(|state| state["members"].as_array().unwrap().len() == 1)
+        .await;
+    let solo = invitee.saved_group();
+    assert_eq!(solo.id, old_group);
+    assert_eq!(solo.members.len(), 1);
+
+    Device::paired(&inviter, &invitee).await;
+    assert_eq!(invitee.saved_group().id, inviter.saved_group().id);
+    assert_ne!(invitee.saved_group().id, old_group);
+}
+
+#[tokio::test]
+async fn kvm_rejoin_after_move_to_service_replaces_group_and_notifies_members() {
+    let original = Device::new("Original desk").await;
+    let invitee = Device::new("Desk A").await;
+    let first = Device::new("Desk B").await;
+    let second = Device::new("Desk C").await;
+    Device::paired(&original, &invitee).await;
+    Device::paired(&invitee, &first).await;
+    Device::paired(&invitee, &second).await;
+    let old_group = invitee.saved_group();
+    assert_eq!(old_group.members.len(), layout::MAX_MEMBERS);
+    let device_id = original.node.session_id();
+    let original_key = original.node.public_key();
+    drop(original);
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = "http://127.0.0.1:0";
+    let node = Node::new(crate::NodeConfig {
+        data_dir: Some(dir.path().into()),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        server: Some(server.into()),
+        device_name: Some("Installed desk".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    node.state
+        .update(|settings| {
+            settings
+                .registrations
+                .insert(server.into(), device_id.clone());
+        })
+        .unwrap();
+    let inviter = Device::with_owner(dir, node, true).await;
+    assert_eq!(inviter.node.session_id(), device_id);
+    assert_ne!(inviter.node.public_key(), original_key);
+
+    inviter.see(&invitee).await;
+    let invite = inviter.call(json!({"kind": "invite", "deviceId": invitee.node.session_id()}));
+    let confirm = async {
+        let pending = invitee
+            .wait(|state| state["invites"][0]["id"].is_u64())
+            .await;
+        assert_eq!(pending["invites"][0]["fromId"], device_id);
+        assert_eq!(invitee.saved_group().id, old_group.id);
+        invitee
+            .call(json!({"kind": "answer", "id": pending["invites"][0]["id"], "accept": true}))
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(invite, confirm);
+    result.unwrap();
+    invitee
+        .wait(|state| state["members"].as_array().unwrap().len() == 2)
+        .await;
+    assert_eq!(invitee.saved_group().id, inviter.saved_group().id);
+    assert_ne!(invitee.saved_group().id, old_group.id);
+
+    for remaining in [&first, &second] {
+        remaining
+            .wait(|state| {
+                state["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|member| member["deviceId"] != invitee.node.session_id())
+            })
+            .await;
+        let group = remaining.saved_group();
+        assert_eq!(group.id, old_group.id);
+        assert!(
+            group
+                .removed_keys
+                .contains(&invitee.node.public_key().to_vec())
+        );
+    }
+}
+
+#[tokio::test]
+async fn kvm_rejoin_accepts_a_new_group_from_an_existing_key() {
+    let inviter = Device::new("Desk A").await;
+    let invitee = Device::new("Desk B").await;
+    Device::paired(&inviter, &invitee).await;
+    let old_group = invitee.saved_group().id;
+
+    inviter
+        .call(json!({"kind": "setEnabled", "on": false}))
+        .await
+        .unwrap();
+    invitee
+        .wait(|state| {
+            state["members"].as_array().unwrap().iter().any(|member| {
+                member["deviceId"] == inviter.node.session_id() && member["direct"] == false
+            })
+        })
+        .await;
+    let Device {
+        _dir: dir,
+        node,
+        service,
+        ..
+    } = inviter;
+    drop(service);
+    std::fs::remove_file(dir.path().join("input-sharing.json")).unwrap();
+    let restarted = Device::with_node(dir, node).await;
+
+    Device::paired(&restarted, &invitee).await;
+    assert_eq!(invitee.saved_group().id, restarted.saved_group().id);
+    assert_ne!(invitee.saved_group().id, old_group);
+}
+
+#[tokio::test]
+async fn kvm_rejoin_refuses_an_inviter_outside_the_current_group() {
+    let invitee = Device::new("Desk A").await;
+    let member = Device::new("Desk B").await;
+    let inviter = Device::new("Desk C").await;
+    Device::paired(&invitee, &member).await;
+    let old_group = invitee.saved_group();
+
+    inviter.see(&invitee).await;
+    let invitation = inviter.call(json!({"kind": "invite", "deviceId": invitee.node.session_id()}));
+    let result = tokio::time::timeout(Duration::from_secs(6), invitation)
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(Error::AlreadyGrouped)));
+    assert_eq!(invitee.saved_group(), old_group);
 }
 
 #[test]

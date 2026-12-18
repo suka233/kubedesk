@@ -153,6 +153,13 @@ impl Actor {
             .is_some_and(|group| group.members.iter().any(|member| member.device_id == id))
     }
 
+    fn can_replace_group(&self, inviter_id: &str) -> bool {
+        self.group
+            .as_ref()
+            .is_some_and(|group| group.members.len() == 1)
+            || self.group_has_id(inviter_id)
+    }
+
     fn full(&self) -> bool {
         self.group
             .as_ref()
@@ -637,13 +644,25 @@ impl Actor {
         }
         let automatically = peer.via_server
             && self
+                .group
+                .as_ref()
+                .is_none_or(|group| group.id == pair.invite_group)
+            && self
                 .account
                 .get(&peer.remote.id)
                 .is_some_and(|candidate| candidate.same_account);
+        let requested_group = if pair.invite_group.is_empty() {
+            peer.approved_group.as_ref()
+        } else {
+            Some(&pair.invite_group)
+        };
         let known_group = self
             .group
             .as_ref()
-            .filter(|group| layout::member(group, &key).is_some())
+            .filter(|group| {
+                layout::member(group, &key).is_some()
+                    && requested_group.is_none_or(|id| id == &group.id)
+            })
             .cloned();
         let Some(peer) = self.peers.get_mut(&serial) else {
             return;
@@ -678,15 +697,15 @@ impl Actor {
                 &pair.invite_signature,
             )
             || self.prefs.retired.contains(&pair.invite_group)
-            || self
-                .group
-                .as_ref()
-                .is_some_and(|group| group.removed_keys.contains(&key.to_vec()))
+            || self.group.as_ref().is_some_and(|group| {
+                group.removed_keys.contains(&key.to_vec())
+                    && (group.id == pair.invite_group || !self.can_replace_group(&member.device_id))
+            })
         {
             self.reject_pair(serial, &Error::Invalid);
             return;
         }
-        if let Err(error) = self.join_ready(&pair.invite_group) {
+        if let Err(error) = self.join_ready(&pair.invite_group, &member.device_id) {
             self.reject_pair(serial, &error);
             return;
         }
@@ -724,22 +743,20 @@ impl Actor {
         }
     }
 
-    fn join_ready(&mut self, group_id: &[u8]) -> Result<()> {
+    fn join_ready(&mut self, group_id: &[u8], inviter_id: &str) -> Result<()> {
         self.permitted()?;
         self.status = self.desktop.status();
         self.receive_permission()?;
         if self.status.locked {
             return Err(Error::DesktopUnavailable);
         }
-        if self
-            .group
-            .as_ref()
-            .is_some_and(|group| group.id != group_id)
-        {
-            return Err(Error::AlreadyGrouped);
-        }
-        if self.full() {
-            return Err(Error::GroupFull);
+        if let Some(group) = &self.group {
+            if group.id != group_id && !self.can_replace_group(inviter_id) {
+                return Err(Error::AlreadyGrouped);
+            }
+            if group.id == group_id && self.full() {
+                return Err(Error::GroupFull);
+            }
         }
         if !layout::member_valid(&self.local) {
             return Err(Error::Unsupported);
@@ -776,7 +793,10 @@ impl Actor {
         }
         let group_id = approval.incoming.invite_group.clone();
         let key = peer.remote.key;
-        let result = self.accept_pair(serial, group_id, key);
+        let inviter_id = peer.remote.id.clone();
+        let result = self
+            .join_ready(&group_id, &inviter_id)
+            .and_then(|()| self.accept_pair(serial, group_id, key));
         if let Err(error) = &result {
             self.reject_pair(serial, error);
         }
@@ -784,7 +804,6 @@ impl Actor {
     }
 
     fn accept_pair(&mut self, serial: u64, group_id: Vec<u8>, key: Key) -> Result<()> {
-        self.join_ready(&group_id)?;
         let signature = self.sign(&group_id, key, self.key, true)?;
         let now = clock_ms();
         self.configure(|prefs| {
@@ -889,10 +908,14 @@ impl Actor {
         }
         let key = peer.remote.key;
         let was_authorized = peer.authorized;
-        let current = self.group.clone();
-        let joining = current.is_none()
-            && peer.approved_group.as_ref() == Some(&incoming.id)
-            && layout::member(&incoming, &key).is_some();
+        let mut current = self.group.clone();
+        let joining = peer.approved_group.as_ref() == Some(&incoming.id)
+            && layout::member(&incoming, &key).is_some()
+            && current.as_ref().is_none_or(|group| {
+                group.id != incoming.id
+                    && self.can_replace_group(&peer.remote.id)
+                    && layout::member(&incoming, &self.key).is_some()
+            });
         if !joining
             && current.as_ref().is_none_or(|group| {
                 group.id != incoming.id
@@ -903,6 +926,7 @@ impl Actor {
             self.disconnect(serial);
             return;
         }
+        let previous_group = if joining { current.take() } else { None };
         let mut echo = !was_authorized;
         if let Some(mut current) = current {
             if (incoming.revision, &incoming.editor_key) < (current.revision, &current.editor_key) {
@@ -959,8 +983,13 @@ impl Actor {
             return;
         }
         if self.group.as_ref() != Some(&incoming) {
-            self.end_transfer("group_changed", None);
-            if let Err(error) = self.commit_group(Some(incoming.clone()), None) {
+            let result = if let Some(previous) = previous_group {
+                self.leave_group(previous, Some((incoming.clone(), serial)))
+            } else {
+                self.end_transfer("group_changed", None);
+                self.commit_group(Some(incoming.clone()), None)
+            };
+            if let Err(error) = result {
                 tracing::warn!(%error, "could not persist sharing group");
                 self.disconnect(serial);
                 return;
@@ -1107,19 +1136,29 @@ impl Actor {
         if layout::member(&group, &key).is_none() {
             return Err(Error::Invalid);
         }
+        if key == self.key {
+            return self.leave_group(group, None);
+        }
         group.members.retain(|member| member.public_key != key);
         group.removed_keys.push(key.to_vec());
-        if key == self.key {
-            self.end_transfer("left_group", None);
-            group.revision = group.revision.checked_add(1).ok_or(Error::Invalid)?;
-            group.editor_key = key.to_vec();
-            self.commit_group(None, Some(&group))?;
-            self.broadcast_group(&group, None);
-            self.peers.clear();
-            Ok(())
-        } else {
-            self.edit_group(group)
-        }
+        self.edit_group(group)
+    }
+
+    fn leave_group(
+        &mut self,
+        mut group: KvmGroup,
+        replacement: Option<(KvmGroup, u64)>,
+    ) -> Result<()> {
+        group.members.retain(|member| member.public_key != self.key);
+        group.removed_keys.push(self.key.to_vec());
+        self.end_transfer("left_group", None);
+        group.revision = group.revision.checked_add(1).ok_or(Error::Invalid)?;
+        group.editor_key = self.key.to_vec();
+        let (next, keep) = replacement.unzip();
+        self.commit_group(next, Some(&group))?;
+        self.broadcast_group(&group, keep);
+        self.peers.retain(|&serial, _| Some(serial) == keep);
+        Ok(())
     }
 
     pub(super) fn set_layout(&mut self, edits: Vec<ScreenEdit>) -> Result<()> {
