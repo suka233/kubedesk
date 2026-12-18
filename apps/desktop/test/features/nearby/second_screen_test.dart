@@ -3,9 +3,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 import 'package:kubedesk_desktop/features/home/home_navigation.dart';
+import 'package:kubedesk_desktop/features/home/home_page.dart';
 import 'package:kubedesk_desktop/features/nearby/nearby_page.dart';
 import 'package:kubedesk_desktop/features/nearby/second_screen_dialogs.dart';
 import 'package:kubedesk_desktop/features/nearby/second_screen_texts.dart';
+import 'package:kubedesk_desktop/features/settings/settings_page.dart';
 import 'package:kubedesk_desktop/l10n/l10n.dart';
 
 import '_cast_fakes.dart';
@@ -92,6 +94,99 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('second-open-settings')));
       await tester.pump();
       expect(HomeNavigation.route.value, HomeRoute.settings);
+    });
+
+    group('from the home page', () {
+      const virtualSwitch = ValueKey('settings-remote-virtual-displays');
+      final windows = TargetPlatformVariant.only(TargetPlatform.windows);
+
+      Finder settingsScroll() =>
+          find.descendant(of: find.byType(SettingsPage), matching: find.byType(Scrollable)).first;
+
+      double marker(WidgetTester tester) {
+        final box = tester.widget<DecoratedBox>(
+          find.byKey(const ValueKey('settings-anchor-marker')),
+        );
+        return (box.decoration as BoxDecoration).color!.a;
+      }
+
+      /// Nearby is open, with the banner that says virtual displays are off.
+      Future<void> openNearby(WidgetTester tester, {String reason = 'disabledInSettings'}) async {
+        await NearbyEnv.create(
+          tester,
+          second: FakeSecondScreen(
+            support: SecondScreenHostSupport(supported: false, reason: reason),
+          ),
+        );
+        await pumpNearby(tester, const HomePage(), size: const Size(1180, 700));
+        await tester.tap(find.byKey(const ValueKey('nearby-entry')));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> pressOpenSettings(WidgetTester tester) async {
+        final button = find.byKey(const ValueKey('second-open-settings'));
+        await tester.ensureVisible(button);
+        await tester.pump();
+        await tester.tap(button);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      testWidgets('the switch that is off is brought into view and marked for a moment', (
+        tester,
+      ) async {
+        await openNearby(tester);
+        await pressOpenSettings(tester);
+
+        expect(HomeNavigation.route.value, HomeRoute.settings);
+        expect(find.byType(SettingsPage), findsOneWidget);
+        final view = tester.view.physicalSize;
+        final rect = tester.getRect(find.byKey(virtualSwitch));
+        expect(rect.top, greaterThan(0));
+        expect(rect.bottom, lessThan(view.height));
+        // It sits far down the page: the page has moved there.
+        expect(tester.state<ScrollableState>(settingsScroll()).position.pixels, greaterThan(0));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(marker(tester), greaterThan(0.5));
+        // The request was taken: nothing is left to fire again.
+        expect(HomeNavigation.settingsTarget.value, isNull);
+
+        await tester.pump(const Duration(seconds: 3));
+        expect(marker(tester), 0);
+      }, variant: windows);
+
+      testWidgets('Back goes to Nearby, where the button was', (tester) async {
+        await openNearby(tester);
+        await pressOpenSettings(tester);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(HomeNavigation.route.value, HomeRoute.nearby);
+        expect(find.byType(NearbyPage), findsOneWidget);
+        expect(find.byType(SettingsPage), findsNothing);
+
+        // Back from Nearby is still the home page.
+        await tester.tap(find.byKey(const ValueKey('nearby-back')));
+        await tester.pumpAndSettle();
+        expect(HomeNavigation.route.value, HomeRoute.home);
+      }, variant: windows);
+
+      testWidgets('a missing driver opens the settings too, with nothing to scroll to', (
+        tester,
+      ) async {
+        await openNearby(tester, reason: 'noDriver');
+        await pressOpenSettings(tester);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SettingsPage), findsOneWidget);
+        expect(tester.state<ScrollableState>(settingsScroll()).position.pixels, 0);
+        expect(HomeNavigation.settingsTarget.value, isNull);
+
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(HomeNavigation.route.value, HomeRoute.nearby);
+      }, variant: windows);
     });
 
     testWidgets('follows the support when it changes', (tester) async {

@@ -308,6 +308,25 @@ void main() {
       expect(tester.widget<TextField>(idField()).controller!.text, 'typed-id');
     });
 
+    testWidgets('the gear opens the settings, and Back from there is the home page', (
+      tester,
+    ) async {
+      await createEnv(tester);
+      await pumpApp(tester, const HomePage());
+
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+      // Opened without a setting in mind: the page stays at its top.
+      expect(HomeNavigation.settingsTarget.value, isNull);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(HomeNavigation.route.value, HomeRoute.home);
+      expect(find.byType(SettingsPage), findsNothing);
+      expect(find.text('Connect to a remote device'), findsOneWidget);
+    });
+
     testWidgets('without a server the first-run page shows until it is skipped', (tester) async {
       await createEnv(tester, settings: const AppSettings());
       await pumpApp(tester, const HomePage());

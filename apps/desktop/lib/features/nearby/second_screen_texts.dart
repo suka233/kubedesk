@@ -4,6 +4,7 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../connect/connect_errors.dart';
+import '../home/home_navigation.dart' show SettingsItem;
 
 /// The picture of a side of the main screen, for the side the second screen has.
 KdSide kdSideOf(SecondScreenSide side) => switch (side) {
@@ -180,6 +181,7 @@ class HostSupportInfo {
     required this.title,
     required this.body,
     this.opensSettings = false,
+    this.settingsItem,
   });
 
   final IconData icon;
@@ -189,6 +191,9 @@ class HostSupportInfo {
 
   /// What to do is in Settings, so the card offers to go there.
   final bool opensSettings;
+
+  /// The setting that is the step, when it is one: Settings open at it.
+  final SettingsItem? settingsItem;
 }
 
 /// The explanation for [reason] and the step after it.
@@ -218,6 +223,7 @@ HostSupportInfo describeHostSupport(AppLocalizations l, String? reason) => switc
     title: l.secondSupportDisabledTitle,
     body: l.secondSupportDisabledBody,
     opensSettings: true,
+    settingsItem: SettingsItem.remoteVirtualDisplays,
   ),
   'policyDenied' => HostSupportInfo(
     icon: Icons.policy_outlined,
