@@ -136,6 +136,7 @@ fn with_hooks<T>(call: impl FnOnce(&Hooks<'_>) -> T) -> Option<T> {
 impl Hooks<'_> {
     fn send(&self, event: Event) {
         if let Err(reason) = self.events.push(event) {
+            tracing::warn!("KVM capture lost: input queue full");
             self.released.set(Some(reason));
         }
     }
@@ -640,6 +641,7 @@ pub(super) fn run(
             break;
         }
         if events.expired() {
+            tracing::warn!("KVM capture lost: lease was not renewed");
             hooks.released.set(Some(Release::CaptureLost));
             break;
         }
@@ -649,10 +651,14 @@ pub(super) fn run(
         }
         if last_probe.elapsed() >= PROBE_INTERVAL {
             last_probe = Instant::now();
-            if hooks.probes.replace(0) != 3
-                || raw_target().ok().flatten() != Some(grab.window)
-                || !probes()
-            {
+            let seen = hooks.probes.replace(0);
+            let raw_owned = raw_target().ok().flatten() == Some(grab.window);
+            if seen != 3 || !raw_owned || !probes() {
+                tracing::warn!(
+                    seen,
+                    raw_owned,
+                    "KVM capture lost: hook or raw input check failed"
+                );
                 hooks.released.set(Some(Release::CaptureLost));
                 break;
             }
