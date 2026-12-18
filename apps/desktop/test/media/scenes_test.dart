@@ -1,4 +1,5 @@
 import 'agent_scenes.dart';
+import 'cast_scenes.dart';
 import 'collaboration_scenes.dart';
 import 'hero_scenes.dart';
 import 'match_window_scenes.dart';
@@ -18,4 +19,5 @@ void main() {
   registerMatchWindowScenes();
   registerRemoteAppScenes();
   registerAgentScenes();
+  registerCastScenes();
 }
