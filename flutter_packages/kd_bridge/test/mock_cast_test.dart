@@ -103,6 +103,7 @@ void main() {
       KdErrorCode.castCodeExpired: CastEndReason.codeExpired,
       KdErrorCode.castRejected: CastEndReason.rejected,
       KdErrorCode.castBusy: CastEndReason.busy,
+      KdErrorCode.castReceiveDisabled: CastEndReason.receiveDisabled,
       KdErrorCode.castUnsupported: CastEndReason.unsupported,
       KdErrorCode.castPolicyDenied: CastEndReason.policyDenied,
       KdErrorCode.castUnreachable: CastEndReason.unreachable,

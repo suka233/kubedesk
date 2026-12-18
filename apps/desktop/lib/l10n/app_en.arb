@@ -3684,6 +3684,8 @@
   "castErrorRejectedBody": "They tapped Decline, or didn't answer in time. Talk to them first, then try again.",
   "castErrorBusyTitle": "The other device is busy",
   "castErrorBusyBody": "It is answering another request or receiving another cast. Try again in a moment.",
+  "castErrorReceiveDisabledTitle": "The other device hasn't enabled receiving casts",
+  "castErrorReceiveDisabledBody": "Turn on Receive casts on the other device, then try again.",
   "castErrorUnsupportedTitle": "Casting isn't supported here",
   "castErrorUnsupportedBody": "The other device is on a version that can't receive casts, or this device has no screen encoder it can use. Update both devices to the latest version.",
   "castErrorPolicyTitle": "Casting is turned off by policy",

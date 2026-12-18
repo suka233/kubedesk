@@ -125,6 +125,13 @@ SecondErrorInfo describeSecondError(AppLocalizations l, Object error, {required 
         title: l.secondErrorBusyTitle,
         body: l.secondErrorBusyBody,
       );
+    case KdErrorCode.castReceiveDisabled:
+      return SecondErrorInfo(
+        icon: Icons.toggle_off_outlined,
+        tone: KdTone.warning,
+        title: l.castErrorReceiveDisabledTitle,
+        body: l.castErrorReceiveDisabledBody,
+      );
     case KdErrorCode.secondScreenRejected:
       return SecondErrorInfo(
         icon: Icons.front_hand_outlined,

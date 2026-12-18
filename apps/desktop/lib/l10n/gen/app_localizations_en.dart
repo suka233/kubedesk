@@ -5308,6 +5308,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'It is answering another request or receiving another cast. Try again in a moment.';
 
   @override
+  String get castErrorReceiveDisabledTitle => 'The other device hasn\'t enabled receiving casts';
+
+  @override
+  String get castErrorReceiveDisabledBody =>
+      'Turn on Receive casts on the other device, then try again.';
+
+  @override
   String get castErrorUnsupportedTitle => 'Casting isn\'t supported here';
 
   @override

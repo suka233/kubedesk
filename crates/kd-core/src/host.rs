@@ -2561,11 +2561,14 @@ impl kd_session::runtime::CastReceiver for IncomingCastDelegate<'_> {
         if self.scoped || !node.cast_policy().cast_receive {
             return Err(kd_session::Error::Cast(CastStatus::PolicyDenied));
         }
-        if !node.cast_receiving() || self.epoch != node.cast_epoch() {
+        let receiving = node.cast_receiving();
+        if !receiving || self.epoch != node.cast_epoch() {
             return Err(kd_session::Error::Cast(if request.with_code {
                 CastStatus::CodeExpired
-            } else {
+            } else if receiving {
                 CastStatus::Busy
+            } else {
+                CastStatus::ReceiveDisabled
             }));
         }
         Ok(if node.cast_current_id().is_some() {

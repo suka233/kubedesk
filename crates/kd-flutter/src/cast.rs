@@ -733,6 +733,10 @@ pub(super) fn error(status: Status) -> BridgeError {
         Status::Rejected => ("castRejected", "The cast request was declined"),
         Status::Replaced => ("replaced", "Another cast replaced this one"),
         Status::Busy => ("castBusy", "The device is unavailable to receive a cast"),
+        Status::ReceiveDisabled => (
+            "castReceiveDisabled",
+            "The other device has not enabled receiving casts",
+        ),
         Status::Unsupported => ("castUnsupported", "Casting this source is unsupported"),
         Status::PolicyDenied => ("castPolicyDenied", "The current policy blocks casting"),
         Status::AppClosed => ("nearAppClosed", "KubeDesk is not open on the other device"),

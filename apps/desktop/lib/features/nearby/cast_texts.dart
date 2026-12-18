@@ -64,6 +64,12 @@ CastErrorInfo describeCastReason(AppLocalizations l, CastEndReason reason) => sw
     title: l.castErrorBusyTitle,
     body: l.castErrorBusyBody,
   ),
+  CastEndReason.receiveDisabled => CastErrorInfo(
+    icon: Icons.toggle_off_outlined,
+    tone: KdTone.warning,
+    title: l.castErrorReceiveDisabledTitle,
+    body: l.castErrorReceiveDisabledBody,
+  ),
   CastEndReason.unsupported => CastErrorInfo(
     icon: Icons.do_not_disturb_on_outlined,
     tone: KdTone.neutral,
@@ -115,6 +121,7 @@ String castEndedText(AppLocalizations l, CastEndReason? reason) => switch (reaso
   CastEndReason.replaced => l.castEndedReplaced,
   CastEndReason.rejected => l.castErrorRejectedTitle,
   CastEndReason.busy => l.castErrorBusyTitle,
+  CastEndReason.receiveDisabled => l.castErrorReceiveDisabledTitle,
   CastEndReason.policyDenied => l.castErrorPolicyTitle,
   CastEndReason.unreachable => l.castErrorUnreachableTitle,
   CastEndReason.network => l.sessionEndedNetwork,

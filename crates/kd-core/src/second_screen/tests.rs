@@ -223,6 +223,34 @@ async fn run(test: impl Future<Output = ()>) {
 }
 
 #[tokio::test]
+async fn standalone_second_screen_reports_disabled_cast_receiving() {
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let host = node(&dir, "Host", true);
+        let device = node(&dir, "Display", false);
+        let _listener = device.cast_desktop_listener().await.unwrap();
+        let desktop = Fake::new();
+        let sender = sender(&host, &desktop);
+
+        for (code, expected) in [
+            (None, cast::Status::ReceiveDisabled),
+            (Some("123456"), cast::Status::CodeExpired),
+        ] {
+            let error = sender
+                .start_second_screen(route(&device), None, code, |_| {
+                    panic!("the receiver is disabled")
+                })
+                .await
+                .err()
+                .expect("the receiver should refuse the request");
+            assert_eq!(cast::status(&error), expected);
+        }
+        assert_eq!(desktop.0.borrow().creates, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn standalone_second_screen_reaches_the_service_backend_with_local_setting_off() {
     struct ServiceDisplay;
 

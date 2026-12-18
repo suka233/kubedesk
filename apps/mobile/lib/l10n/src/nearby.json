@@ -326,6 +326,14 @@
     "en": "It is answering another request or receiving another cast. Try again in a moment.",
     "zh": "它正在处理别的请求，或正在接收另一路投屏。稍后再试。"
   },
+  "castErrorReceiveDisabledTitle": {
+    "en": "The other device hasn't enabled receiving casts",
+    "zh": "对方没有打开接收投屏"
+  },
+  "castErrorReceiveDisabledBody": {
+    "en": "Turn on Receive casts on the other device, then try again.",
+    "zh": "请在对方设备上打开「接收投屏」，然后重试。"
+  },
   "castErrorUnsupportedTitle": {
     "en": "Casting isn't supported here",
     "zh": "暂不支持"

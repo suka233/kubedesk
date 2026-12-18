@@ -306,6 +306,7 @@ void main() {
         KdErrorCode.secondScreenDisabled: 'Virtual displays are turned off',
         KdErrorCode.secondScreenPolicyDenied: 'Second screens are turned off by policy',
         KdErrorCode.secondScreenBusy: 'Already in use',
+        KdErrorCode.castReceiveDisabled: "The other device hasn't enabled receiving casts",
         KdErrorCode.secondScreenRejected: 'The other side declined',
         KdErrorCode.nearAppClosed: "KubeDesk isn't open on the other computer",
         KdErrorCode.secondScreenUnsupported: 'Second screens are not supported here',
