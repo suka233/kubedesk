@@ -23,7 +23,12 @@ $certificateValue = 'SigningThumbprints'
 $certificateSubject = 'CN=KubeDesk Virtual Display Driver (this computer only)'
 
 function Get-VirtualDisplayDevice([switch]$PresentOnly) {
-    Get-PnpDevice -PresentOnly:$PresentOnly -InstanceId $instance -ErrorAction SilentlyContinue
+    # -PresentOnly:$false would select only devices that are not present.
+    if ($PresentOnly) {
+        Get-PnpDevice -PresentOnly -InstanceId $instance -ErrorAction SilentlyContinue
+    } else {
+        Get-PnpDevice -InstanceId $instance -ErrorAction SilentlyContinue
+    }
 }
 
 function Get-VirtualDisplayPackages {
