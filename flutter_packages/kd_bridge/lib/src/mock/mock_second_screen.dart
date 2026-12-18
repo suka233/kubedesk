@@ -32,6 +32,15 @@ class MockSecondScreen extends SecondScreenApi {
   String? _nextError;
   int _sequence = 0;
 
+  /// The screen the pretend device reports when this computer makes it a second screen, in
+  /// physical pixels. A demonstration sets it to the size of the device it draws.
+  ({int width, int height, double scale, int refreshHz}) hostScreen = (
+    width: 1920,
+    height: 1080,
+    scale: 2,
+    refreshHz: 60,
+  );
+
   @override
   SecondScreenHostSupport get hostSupport => _support;
   @override
@@ -55,6 +64,10 @@ class MockSecondScreen extends SecondScreenApi {
   }
 
   void rejectNext(String code) => _nextError = code;
+
+  /// Remembers that the device with [fingerprint] was last placed on [side].
+  void simulatePreferredSide(String fingerprint, SecondScreenSide side) =>
+      _preferences[fingerprint] = side;
 
   @override
   Future<SecondScreenSide> preferredSide(String fingerprint) async =>
@@ -190,10 +203,10 @@ class MockSecondScreen extends SecondScreenApi {
           unawaited(viewer.state.firstWhere((state) => state.isClosed).then((_) => stop()));
         }
         state
-          ..width = 1920
-          ..height = 1080
-          ..scale = 2
-          ..refreshHz = 60
+          ..width = hostScreen.width
+          ..height = hostScreen.height
+          ..scale = hostScreen.scale
+          ..refreshHz = hostScreen.refreshHz
           ..transition(SecondScreenPhase.live);
         _preferences[peer] = side;
         request?.onStage?.call(SessionStateKind.connected);

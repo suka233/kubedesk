@@ -6,6 +6,7 @@ import 'platform_scenes.dart';
 import 'remote_app_scenes.dart';
 import 'remote_desktop_scenes.dart';
 import 'scam_scenes.dart';
+import 'second_screen_scenes.dart';
 import 'virtual_display_scenes.dart';
 
 void main() {
@@ -18,4 +19,5 @@ void main() {
   registerMatchWindowScenes();
   registerRemoteAppScenes();
   registerAgentScenes();
+  registerSecondScreenScenes();
 }
