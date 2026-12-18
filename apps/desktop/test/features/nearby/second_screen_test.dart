@@ -40,6 +40,20 @@ Future<void> _openUse(WidgetTester tester, String id) async {
   await tester.pump(const Duration(milliseconds: 300));
 }
 
+/// Opens the dialog for the tablet, starts it and answers: the dialog is on its live view.
+Future<(FakeSecondScreen, SecondScreenSession)> _openLive(WidgetTester tester) async {
+  final fake = FakeSecondScreen();
+  await _page(tester, second: fake);
+  await _openUse(tester, _tablet);
+  await tester.tap(find.byKey(const ValueKey('second-use-start')));
+  await flush(tester);
+  final session = fake.connect();
+  await flush(tester);
+  await tester.pump(const Duration(milliseconds: 300));
+  expect(_inDialog(find.text('Kitchen Tablet is now a second screen')), findsOneWidget);
+  return (fake, session);
+}
+
 void main() {
   group('what this computer can host', () {
     testWidgets('lists the devices that could be a second screen when it can host', (tester) async {
@@ -393,6 +407,105 @@ void main() {
       await flush(tester);
       expect(fake.cancelled, 1);
       expect(find.byKey(const ValueKey('second-use-start')), findsOneWidget);
+    });
+
+    group('and the second screen ends while the dialog is open', () {
+      // How each way of ending is told, in the dialog and on the card behind it.
+      const endings = <(String, String?, String)>[
+        (
+          'the other device ends it',
+          KdErrorCode.disconnectedByHost,
+          'The other device ended the second screen.',
+        ),
+        ('the network drops', KdErrorCode.network, 'The network connection was lost.'),
+        ('it is stopped from elsewhere', 'local', 'You stopped the second screen.'),
+        ('it goes away without a word', null, 'The connection to the other device ended.'),
+      ];
+      for (final (name, reason, message) in endings) {
+        testWidgets('$name: the dialog says it ended and no longer says it is live', (
+          tester,
+        ) async {
+          final (fake, session) = await _openLive(tester);
+          final dialog = find.byType(UseAsSecondScreenDialog);
+
+          if (reason != null) fake.setPhase(session.id, SecondScreenPhase.ended, reason: reason);
+          fake.remove(session.id);
+          await flush(tester);
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(dialog, findsOneWidget);
+          expect(find.text('Kitchen Tablet is now a second screen'), findsNothing);
+          expect(find.byKey(const ValueKey('second-live-stop')), findsNothing);
+          expect(find.byKey(const ValueKey('second-live-done')), findsNothing);
+          expect(
+            find.descendant(of: dialog, matching: find.text('The second screen has ended')),
+            findsOneWidget,
+          );
+          expect(find.descendant(of: dialog, matching: find.text(message)), findsOneWidget);
+          // The card behind the dialog says the same.
+          expect(find.text(message), findsNWidgets(2));
+
+          await tester.tap(find.descendant(of: dialog, matching: find.text('Close')));
+          await tester.pumpAndSettle();
+          expect(dialog, findsNothing);
+          expect(find.byKey(const ValueKey('second-end-note')), findsOneWidget);
+        });
+      }
+
+      testWidgets('a second screen that ended before its start was handled is seen too', (
+        tester,
+      ) async {
+        final fake = FakeSecondScreen();
+        await _page(tester, second: fake);
+        await _openUse(tester, _tablet);
+        await tester.tap(find.byKey(const ValueKey('second-use-start')));
+        await flush(tester);
+        final session = fake.connect();
+        fake.setPhase(session.id, SecondScreenPhase.ended, reason: 'remote');
+        fake.remove(session.id);
+        await flush(tester);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const ValueKey('second-live-stop')), findsNothing);
+        expect(
+          _inDialog(find.text('The other device ended the second screen.')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('another second screen ending leaves the live view alone', (tester) async {
+        final (fake, session) = await _openLive(tester);
+        fake.useAsSecondScreen(castTestTargets[0]);
+        final other = fake.connect(name: 'Living Room PC');
+        fake.setPhase(other.id, SecondScreenPhase.ended, reason: 'remote');
+        fake.remove(other.id);
+        await flush(tester);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(fake.current.single.id, session.id);
+        expect(_inDialog(find.text('Kitchen Tablet is now a second screen')), findsOneWidget);
+        expect(find.byKey(const ValueKey('second-live-stop')), findsOneWidget);
+      });
+
+      testWidgets('Done only closes, and the second screen goes on', (tester) async {
+        final (fake, _) = await _openLive(tester);
+        await tester.tap(find.byKey(const ValueKey('second-live-done')));
+        await tester.pumpAndSettle();
+        expect(find.byType(UseAsSecondScreenDialog), findsNothing);
+        expect(fake.current, hasLength(1));
+        expect(fake.current.single.currentPhase, SecondScreenPhase.live);
+      });
+
+      testWidgets('Stop stops it and closes, without the dialog turning to an end notice', (
+        tester,
+      ) async {
+        final (fake, _) = await _openLive(tester);
+        await tester.tap(find.byKey(const ValueKey('second-live-stop')));
+        await flush(tester);
+        expect(fake.current, isEmpty);
+        // The dialog is on its way out; it does not report the end it was asked for.
+        expect(_inDialog(find.text('The second screen has ended')), findsNothing);
+        await tester.pumpAndSettle();
+        expect(find.byType(UseAsSecondScreenDialog), findsNothing);
+      });
     });
 
     group('and what goes wrong', () {

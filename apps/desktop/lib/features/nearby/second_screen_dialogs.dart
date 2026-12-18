@@ -34,7 +34,9 @@ Future<void> showBecomeSecondScreenDialog(BuildContext context, {SecondScreenHub
   );
 }
 
-enum _Step { form, working, live, failed }
+/// [ended] is where the dialog that made a second screen goes when that screen ends while the
+/// dialog is still open.
+enum _Step { form, working, live, ended, failed }
 
 /// A round icon with a title and a sentence, centred: what the dialogs say while they work, when
 /// it worked and when it did not.
@@ -188,6 +190,7 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
   Object? _error;
   ClientAttempt<SecondScreenSession>? _attempt;
   SecondScreenSession? _session;
+  StreamSubscription<SecondScreenPhase>? _sessionPhase;
   Set<String> _before = const {};
 
   SecondScreenApi get _api => widget.hub.api;
@@ -219,6 +222,7 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
       unawaited(attempt.cancel().catchError((Object _) {}));
     }
     widget.hub.removeListener(_onHub);
+    unawaited(_sessionPhase?.cancel());
     _code.dispose();
     _codeFocus.dispose();
     super.dispose();
@@ -251,6 +255,9 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
       if (!mounted || !identical(_attempt, attempt)) return;
       _session = session;
       setState(() => _step = _Step.live);
+      // The phase stream starts with where the session is now, so a session that already ended
+      // by the time its start was answered is seen as well.
+      _sessionPhase = session.phase.listen(_onSessionPhase);
     } on Object catch (error) {
       if (!mounted || !identical(_attempt, attempt)) return;
       if (error is KdError && error.code == KdErrorCode.cancelled) {
@@ -279,6 +286,13 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
       _phase = phase;
       _sas = sas;
     });
+  }
+
+  /// The second screen this dialog made is over, for whatever reason: the dialog says so rather
+  /// than go on telling it is live.
+  void _onSessionPhase(SecondScreenPhase phase) {
+    if (!mounted || phase != SecondScreenPhase.ended || _step != _Step.live) return;
+    setState(() => _step = _Step.ended);
   }
 
   Future<void> _giveUp() async {
@@ -339,6 +353,9 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
             key: const ValueKey('second-live-stop'),
             style: TextButton.styleFrom(foregroundColor: context.kd.danger),
             onPressed: () {
+              // Stopping it is the person's own doing: the dialog is leaving, not reporting an end.
+              unawaited(_sessionPhase?.cancel());
+              _sessionPhase = null;
               final session = _session;
               if (session != null) unawaited(session.stop().catchError((Object _) {}));
               _close();
@@ -357,6 +374,20 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
           tone: KdTone.success,
           title: l.secondUseLive(name),
           body: l.secondUseLiveBody,
+        ),
+      ),
+      // The card behind the dialog tells how it ended too, and the hub has the reason once it
+      // has the final snapshot, which can be a moment after the phase.
+      _Step.ended => (
+        <Widget>[TextButton(autofocus: true, onPressed: _close, child: Text(l.actionClose))],
+        ListenableBuilder(
+          listenable: widget.hub,
+          builder: (context, _) => _Status(
+            icon: Icons.add_to_queue_rounded,
+            tone: KdTone.neutral,
+            title: l.secondViewerEnded,
+            body: secondEndedText(l, widget.hub.lastEnd?.reason),
+          ),
         ),
       ),
       _Step.failed => (_failureActions(context), _failure(context)),
@@ -716,7 +747,7 @@ class _BecomeSecondScreenDialogState extends State<BecomeSecondScreenDialog> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final (actions, body) = switch (_step) {
-      _Step.form || _Step.live => (
+      _Step.form || _Step.live || _Step.ended => (
         <Widget>[
           TextButton(onPressed: _close, child: Text(l.actionCancel)),
           FilledButton(

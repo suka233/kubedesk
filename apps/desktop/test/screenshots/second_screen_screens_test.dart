@@ -161,6 +161,23 @@ void main() {
       await _shot(tester, 'use-live-$look');
     }, skip: !canShoot);
 
+    testWidgets('the dialog when the second screen ends under it ($look)', (tester) async {
+      final fake = await pumpCard(tester, size: _cardTall);
+      await openUse(tester, _tablet);
+      await tester.tap(find.byKey(const ValueKey('second-use-start')));
+      await flush(tester);
+      final session = fake.connect();
+      await flush(tester);
+      await tester.pumpAndSettle();
+      await _shot(tester, 'use-live-before-end-$look');
+
+      fake.setPhase(session.id, SecondScreenPhase.ended, reason: KdErrorCode.disconnectedByHost);
+      fake.remove(session.id);
+      await flush(tester);
+      await tester.pumpAndSettle();
+      await _shot(tester, 'use-live-ended-$look');
+    }, skip: !canShoot);
+
     testWidgets('a trusted device, and the waiting for it ($look)', (tester) async {
       await pumpCard(tester, size: _cardTall);
       await openUse(tester, 'living-room');
