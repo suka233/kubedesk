@@ -1002,6 +1002,7 @@ class NativeKubeDeskClient
         );
       case 'health' ||
           'game_mode' ||
+          'second_screen_companion' ||
           'stats' ||
           'first_frame' ||
           'app_stage_frame' ||

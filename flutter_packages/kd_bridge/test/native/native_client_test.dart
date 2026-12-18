@@ -679,6 +679,43 @@ void main() {
     await recoveries;
   });
 
+  test('second-screen companion state reaches the viewer, even before it registers', () async {
+    api.connectReply = const rust.SessionInfo(
+      sessionId: 'viewer',
+      peerId: 'example-device',
+      peerName: 'Example',
+      sas: '123456',
+      textureId: 41,
+      displays: [
+        rust.DisplayInfo(id: 9, name: 'Primary', width: 320, height: 180, scale: 1, primary: true),
+      ],
+      inputAllowed: true,
+      passwordSaved: false,
+      cursorFollow: false,
+      macShortcutMapping: true,
+      remoteInputMethod: false,
+      permissions: ['view', 'input'],
+      path: 'direct',
+      workspaceCapabilities: [],
+      supportsMultipleDisplays: true,
+      videoCodecs: rust.VideoCodecInfo(available: ['vp9'], preferred: 'vp9', supportsSwitch: false),
+    );
+    await client.start(dataDir: directory.path);
+    final gate = Completer<void>();
+    api.connectGate = gate.future;
+    final connecting = client.connect(const ConnectRequest(peerId: 'example-device'));
+    api.emit('second_screen_companion', '{"available":true,"enabled":false}', sessionId: 'viewer');
+    await Future<void>.delayed(Duration.zero);
+    gate.complete();
+    final session = await connecting;
+    expect(session.peerCanBeSecondScreen, isTrue);
+
+    api.emit('second_screen_companion', '{"available":false,"enabled":false}', sessionId: 'viewer');
+    await Future<void>.delayed(Duration.zero);
+    expect(session.peerCanBeSecondScreen, isFalse);
+    api.emit('closed', 'normal', sessionId: 'viewer');
+  });
+
   test('collaboration notices retain the remaining wire action numbers', () async {
     await client.start(dataDir: directory.path);
     const expected = {
