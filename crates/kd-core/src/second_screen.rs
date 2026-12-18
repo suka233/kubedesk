@@ -532,6 +532,14 @@ impl Drop for RunState {
     }
 }
 
+fn peer_end_code(end: &SessionEnd) -> &'static str {
+    if matches!(end, SessionEnd::Closed(CloseReason::Normal)) {
+        "remote"
+    } else {
+        end.code()
+    }
+}
+
 impl Registry {
     #[allow(clippy::too_many_arguments)]
     fn start(
@@ -678,6 +686,7 @@ impl StartHost {
             .session
             .second_screen_channel()
             .ok_or(Error::Closed)?;
+        let ended = channel.ended();
         let paths = crate::paths::start(
             node,
             &candidate.session,
@@ -734,7 +743,10 @@ impl StartHost {
                 tokio::select! {
                     biased;
                     result = &mut host => {
-                        run.finish(result.map_or_else(|error| error.to_string(), |end| end.code().into()));
+                        if let Err(error) = result {
+                            tracing::debug!(%error, "second screen host ended");
+                        }
+                        run.finish(peer_end_code(&ended.borrow()).into());
                         return;
                     }
                     _ = policy.wait_for(|policy| !allowed(policy)) => break CloseReason::EndedByPolicy,
@@ -757,11 +769,11 @@ impl StartHost {
             };
             let _ = handle.close(close_reason).await;
             let _ = host.await;
-            run.finish(
-                kd_session::runtime::SessionEnd::Closed(close_reason)
-                    .code()
-                    .into(),
-            );
+            run.finish(if close_reason == CloseReason::Normal {
+                "local".into()
+            } else {
+                SessionEnd::Closed(close_reason).code().into()
+            });
         });
         Ok(session)
     }
@@ -823,7 +835,7 @@ pub(crate) fn watch_display(
         }
         let ending = loop {
             tokio::select! {
-                end = viewer.ended() => break end.code().into(),
+                end = viewer.ended() => break peer_end_code(&end).into(),
                 _ = policy.wait_for(|policy| !policy.second_screen) => {
                     let _ = viewer.close(CloseReason::EndedByPolicy).await;
                     let _ = viewer.ended().await;
@@ -831,7 +843,8 @@ pub(crate) fn watch_display(
                 }
                 _ = wait_stop(&mut run.stopped) => {
                     let _ = viewer.close(CloseReason::Normal).await;
-                    break viewer.ended().await.code().into();
+                    let _ = viewer.ended().await;
+                    break "local".into();
                 }
                 connected = changed_path(&mut path) =>
                     run.phase(if connected { Phase::Live } else { Phase::Reconnecting }),
@@ -854,7 +867,7 @@ pub(crate) fn watch_display(
                         }
                     }
                     Ok(_) => break "protocolError".into(),
-                    Err(_) => break viewer.ended().await.code().into(),
+                    Err(_) => break peer_end_code(&viewer.ended().await).into(),
                 },
                 changed = screen.changed() => {
                     if changed.is_err() { break "closed".into(); }
@@ -862,7 +875,7 @@ pub(crate) fn watch_display(
                     if let Some(screen) = updated
                         && channel.send(SecondScreenMessage { payload: Some(Payload::Screen(screen)) }).await.is_err()
                     {
-                        break viewer.ended().await.code().into();
+                        break peer_end_code(&viewer.ended().await).into();
                     }
                 }
             }

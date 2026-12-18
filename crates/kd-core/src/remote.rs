@@ -228,6 +228,8 @@ impl WindowsSessionControl {
 struct ViewerAttempt<'a> {
     password: Option<&'a str>,
     fixed_only: bool,
+    unattended_only: bool,
+    expected_key: Option<PublicIdentity>,
     prefer_one_time: bool,
     password_choice: Rc<Cell<PasswordChoice>>,
     switch: Option<Rc<SwitchTarget>>,
@@ -365,8 +367,34 @@ impl Node {
         config: ConnectConfig,
         remember: bool,
     ) -> Result<RemoteSession> {
-        self.connect_using_saved_password(target_id, config, remember, None)
+        self.connect_using_saved_password(target_id, config, remember, ViewerAttempt::default())
             .await
+    }
+
+    /// Opens a fresh session to a pinned device using only noninteractive authorization.
+    /// A server device ID may use its saved fixed password. Direct addresses use host policy alone.
+    pub async fn connect_unattended(
+        self: &Arc<Self>,
+        target: &str,
+        expected_key: [u8; 32],
+        mut config: ConnectConfig,
+    ) -> Result<RemoteSession> {
+        config.accept_new_key = false;
+        config.delegate = None;
+        config.connect_code.clear();
+        config.password = None;
+        let attempt = ViewerAttempt {
+            expected_key: Some(PublicIdentity::from_bytes(expected_key)?),
+            unattended_only: true,
+            ..Default::default()
+        };
+        if let Ok(address) = target.parse() {
+            self.connect_direct_once(address, Some(expected_key), config, attempt)
+                .await
+        } else {
+            self.connect_using_saved_password(target, config, false, attempt)
+                .await
+        }
     }
 
     async fn connect_using_saved_password(
@@ -374,10 +402,7 @@ impl Node {
         target_id: &str,
         mut config: ConnectConfig,
         remember: bool,
-        second_screen: Option<(
-            crate::second_screen::Screen,
-            Option<crate::second_screen::Side>,
-        )>,
+        attempt: ViewerAttempt<'_>,
     ) -> Result<RemoteSession> {
         let supplied = config.password.take().map(Zeroizing::new);
         let (entry, stored) = if remember || supplied.is_none() {
@@ -405,8 +430,7 @@ impl Node {
                 .or(stored.as_ref())
                 .map(|value| value.as_str()),
             fixed_only: stored.is_some(),
-            second_screen,
-            ..Default::default()
+            ..attempt
         };
         let result = self
             .connect_password(target_id, config, attempt.clone())
@@ -499,7 +523,9 @@ impl Node {
         config: ConnectConfig,
         attempt: ViewerAttempt<'_>,
     ) -> Result<RemoteSession> {
-        let expected = attempt.switch.as_ref().map(|target| target.host_key);
+        let expected = attempt
+            .expected_key
+            .or_else(|| attempt.switch.as_ref().map(|target| target.host_key));
         let (candidate, session_id) = self
             .server_candidate(target_id, config.path, &config.connect_code, expected)
             .await?;
@@ -593,7 +619,10 @@ impl Node {
                 target,
                 config,
                 remember_password,
-                Some((screen, side)),
+                ViewerAttempt {
+                    second_screen: Some((screen, side)),
+                    ..Default::default()
+                },
             )
             .await
         }
@@ -767,6 +796,7 @@ impl Node {
             kd_session::runtime::advertise_group_voice(&mut hello);
         }
         hello.platform = crate::node::platform() as i32;
+        hello.unattended_only = attempt.unattended_only;
         hello.participant_is_cli = config.command_line;
         hello.participant_name = config
             .account_display_name
@@ -1787,6 +1817,14 @@ impl RemoteSession {
                 .is_some_and(|paths| paths.ended_by_policy()) =>
             {
                 Some("ended_by_policy")
+            }
+            SessionEnd::Disconnected(_)
+                if self
+                    ._paths
+                    .as_ref()
+                    .is_some_and(|paths| paths.peer_session_lost()) =>
+            {
+                Some("peer_session_lost")
             }
             SessionEnd::Closed(CloseReason::DisconnectedByHost) => Some("disconnected_by_host"),
             SessionEnd::Closed(CloseReason::HostShutdown) => Some("host_shutdown"),

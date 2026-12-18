@@ -1026,7 +1026,10 @@ impl KubeDesk {
             let _ = session.wait_closed().await;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                match self.reconnect_once(target, identity, options.clone()).await {
+                match self
+                    .reconnect_once(target, identity, options.clone(), false)
+                    .await
+                {
                     Ok(mut next) => {
                         if next.peer().public_key != identity {
                             let _ = next.close().await;
@@ -1044,28 +1047,78 @@ impl KubeDesk {
         .await
         .map_err(|_| Error::Connection("timed out waiting for the device to reconnect".into()))?
     }
+
+    /// Tries one fresh, noninteractive connection after the authenticated peer lost the session.
+    #[cfg(feature = "assist")]
+    pub async fn reconnect_lost_session(
+        &self,
+        session: &RemoteSession,
+        target: &ReconnectTarget,
+        mut options: ConnectOptions,
+    ) -> Result<RemoteSession> {
+        if session.close_reason() != Some("peer_session_lost") {
+            return Err(Error::Closed);
+        }
+        options.permissions = session.permissions();
+        if let Some(path) = options.recording.take() {
+            options.recording =
+                Some(path.with_extension(format!("reconnected-{}.webm", session.session_id())));
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let _ = session.wait_closed().await;
+            Box::pin(self.reconnect_once(target, session.peer().public_key, options, true)).await
+        })
+        .await
+        .map_err(|_| Error::Connection("timed out reopening the session".into()))?
+    }
+
+    #[cfg(feature = "assist")]
+    async fn connect_unattended(
+        &self,
+        target: &str,
+        key: [u8; 32],
+        options: ConnectOptions,
+    ) -> Result<RemoteSession> {
+        let activity = updates::session_gate().enter()?;
+        Ok(RemoteSession {
+            inner: self
+                .node
+                .connect_unattended(target, key, options.into())
+                .await?,
+            activity: std::sync::Mutex::new(Some(activity)),
+        })
+    }
+
     #[cfg(feature = "assist")]
     async fn reconnect_once(
         &self,
         target: &ReconnectTarget,
         key: [u8; 32],
         options: ConnectOptions,
+        unattended: bool,
     ) -> Result<RemoteSession> {
-        match target {
-            ReconnectTarget::DeviceId(id) => self.connect(id, options).await,
-            ReconnectTarget::Direct(address) => {
-                self.connect_direct(*address, Some(key), options).await
+        let connect_direct = async |address: SocketAddr| {
+            if unattended {
+                self.connect_unattended(&address.to_string(), key, options.clone())
+                    .await
+            } else {
+                self.connect_direct(address, Some(key), options.clone())
+                    .await
             }
+        };
+        match target {
+            ReconnectTarget::DeviceId(id) if unattended => {
+                self.connect_unattended(id, key, options).await
+            }
+            ReconnectTarget::DeviceId(id) => self.connect(id, options).await,
+            ReconnectTarget::Direct(address) => connect_direct(*address).await,
             ReconnectTarget::Lan(id) => {
                 let devices = self.discover_lan(std::time::Duration::from_secs(1)).await?;
                 let mut last: Error =
                     kd_core::Error::Connection("LAN device is offline".into()).into();
                 for device in devices.into_iter().filter(|device| device.id == *id) {
                     for address in device.addresses {
-                        match self
-                            .connect_direct(address, Some(key), options.clone())
-                            .await
-                        {
+                        match connect_direct(address).await {
                             Ok(session) => return Ok(session),
                             Err(error) => last = error,
                         }

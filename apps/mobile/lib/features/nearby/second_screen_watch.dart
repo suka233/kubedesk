@@ -33,7 +33,6 @@ class SecondScreenWatch extends ChangeNotifier {
   List<SecondScreenSession> _sessions = const [];
   final Map<String, StreamSubscription<SecondScreenPhase>> _phaseSubs = {};
   final Map<String, SecondScreenPhase> _phases = {};
-  final Set<String> _stoppedHere = {};
   final Set<String> _wasLive = {};
   final Map<String, SecondScreenSession> _known = {};
   SecondScreenEnd? _lastEnd;
@@ -48,8 +47,7 @@ class SecondScreenWatch extends ChangeNotifier {
   SecondScreenPhase phaseOf(SecondScreenSession session) =>
       _phases[session.id] ?? session.currentPhase;
 
-  /// The last second screen that was in use and then ended without being stopped here; null when
-  /// there is none or its note was dismissed.
+  /// The last second screen that was in use and then ended, until its note is dismissed.
   SecondScreenEnd? get lastEnd => _lastEnd;
 
   void dismissEnd() {
@@ -58,16 +56,14 @@ class SecondScreenWatch extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Stops [session], and remembers that it was stopped here, so that no note is made of it.
-  Future<void> stop(SecondScreenSession session) {
-    _stoppedHere.add(session.id);
-    return session.stop();
-  }
-
   void _onSessions(List<SecondScreenSession> sessions) {
-    _sessions = sessions;
-    final ids = {for (final s in sessions) s.id};
+    _sessions = sessions.where((s) => s.currentPhase != SecondScreenPhase.ended).toList();
+    final ids = {for (final s in _sessions) s.id};
     for (final s in sessions) {
+      if (s.currentPhase == SecondScreenPhase.ended) {
+        _noteEnd(s);
+        continue;
+      }
       _known[s.id] = s;
       _phases[s.id] = s.currentPhase;
       if (s.currentPhase == SecondScreenPhase.live) _wasLive.add(s.id);
@@ -76,26 +72,21 @@ class SecondScreenWatch extends ChangeNotifier {
         () => s.phase.listen((phase) {
           _phases[s.id] = phase;
           if (phase == SecondScreenPhase.live) _wasLive.add(s.id);
-          if (phase == SecondScreenPhase.ended) _noteEnd(s.id);
           notifyListeners();
         }),
       );
     }
     for (final id in _phaseSubs.keys.where((id) => !ids.contains(id)).toList()) {
-      _noteEnd(id);
+      if (_known.remove(id) case final previous?) _noteEnd(previous);
       unawaited(_phaseSubs.remove(id)!.cancel());
       _phases.remove(id);
-      _known.remove(id);
       _wasLive.remove(id);
-      _stoppedHere.remove(id);
     }
     notifyListeners();
   }
 
-  /// A second screen that was in use ends: a note, unless it was this device that stopped it.
-  void _noteEnd(String id) {
-    final screen = _known[id];
-    if (screen == null || !_wasLive.remove(id) || _stoppedHere.contains(id)) return;
+  void _noteEnd(SecondScreenSession screen) {
+    if (!_wasLive.remove(screen.id)) return;
     _lastEnd = SecondScreenEnd(peerName: screen.peerName, reason: screen.endReason);
   }
 

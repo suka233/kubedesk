@@ -118,6 +118,10 @@
     "en": "You can connect again once it is switched back on and the app is running.",
     "zh": "等对方重新开机、应用重新运行后，可以再连接。"
   },
+  "sessionEndedPeerSessionLost": {
+    "en": "The other device lost this session, possibly after the app restarted. Connect again to continue.",
+    "zh": "对方设备上的原会话已失效，可能是应用重启所致。请重新连接。"
+  },
   "sessionEndedByPolicy": {
     "en": "A server or administrator rule ended this session.",
     "zh": "服务器或管理员的规则结束了这次会话。"

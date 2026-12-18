@@ -77,7 +77,10 @@ pub use media::advertise_camera;
 pub use media::{advertise_group_voice, advertise_voice};
 mod migration;
 mod near;
-pub use migration::{MigrationStatus, PathPreference, RecoveryHandle, overlay_is_faster};
+pub use migration::{
+    MigrationStatus, PathPreference, RECOVERY_MAGIC, RECOVERY_REQUEST_LEN, RecoveryHandle,
+    overlay_is_faster,
+};
 pub use near::{NearChannels, forward_near_session};
 #[cfg(feature = "recording")]
 mod recording;

@@ -35,7 +35,7 @@ class EndedOverlay extends StatelessWidget {
     KdErrorCode.permissionDenied => l.sessionEndedPermissionDenied,
     'video_decode' => l.sessionEndedVideoDecode,
     KdErrorCode.disconnectedByHost => l.sessionEndedDisconnectedByHost,
-    KdErrorCode.hostShutdown => l.sessionEndedHostShutdown,
+    KdErrorCode.hostShutdown || KdErrorCode.peerSessionLost => l.sessionEndedHostShutdown,
     KdErrorCode.endedByPolicy => l.sessionEndedByPolicy,
     KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSession,
     _ => l.sessionEndedUnknown,
@@ -44,7 +44,7 @@ class EndedOverlay extends StatelessWidget {
   /// What to do next, for the endings the other side chose.
   String? _hint(AppLocalizations l) => switch (reason) {
     KdErrorCode.disconnectedByHost => l.sessionEndedDisconnectedByHostHint,
-    KdErrorCode.hostShutdown => l.sessionEndedHostShutdownHint,
+    KdErrorCode.hostShutdown || KdErrorCode.peerSessionLost => l.sessionEndedHostShutdownHint,
     KdErrorCode.endedByPolicy => l.sessionEndedByPolicyHint,
     KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSessionHint,
     _ => null,

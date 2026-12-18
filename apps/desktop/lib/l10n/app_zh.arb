@@ -2127,6 +2127,7 @@
   "sessionEndedDisconnectedByHostHint": "这是对方主动断开的。如果还需要访问，请先和对方沟通。",
   "sessionEndedHostShutdown": "对方的应用或服务退出了，或者电脑正在关机。",
   "sessionEndedHostShutdownHint": "等对方重新开机、应用重新运行后，可以再连接。",
+  "sessionEndedPeerSessionLost": "对方设备上的原会话已失效，可能是应用重启所致。请重新连接。",
   "sessionEndedByPolicy": "服务器或管理员的规则结束了这次会话。",
   "sessionEndedByPolicyHint": "这是规则限制，不是网络故障。需要继续的话请联系管理员。",
   "sessionDisplaySwitched": "当前：显示器 {number}（{width} × {height}）",

@@ -7657,6 +7657,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'You can connect again once it is switched back on and the app is running.';
 
   @override
+  String get sessionEndedPeerSessionLost =>
+      'The other device lost this session, possibly after the app restarted. Connect again to continue.';
+
+  @override
   String get sessionEndedByPolicy => 'A server or administrator rule ended this session.';
 
   @override

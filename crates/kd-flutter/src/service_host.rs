@@ -136,7 +136,15 @@ impl ServiceHost {
                 .iter()
                 .any(|session| session.id == old.id)
             {
-                end_second_screen(old.clone(), "normal");
+                if let Some(ended) = snapshot
+                    .ended_second_screens
+                    .iter()
+                    .find(|session| session.id == old.id)
+                {
+                    publish_second_screen(ended);
+                } else {
+                    end_second_screen(old.clone(), "network");
+                }
             }
         }
         for session in &snapshot.second_screens {

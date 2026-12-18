@@ -5300,6 +5300,7 @@
   "sessionEndedDisconnectedByHostHint": "They did it on purpose. If you still need access, talk to them first.",
   "sessionEndedHostShutdown": "The other computer’s app or service quit, or the computer is shutting down.",
   "sessionEndedHostShutdownHint": "You can connect again once it is switched back on and the app is running.",
+  "sessionEndedPeerSessionLost": "The other device lost this session, possibly after the app restarted. Connect again to continue.",
   "sessionEndedByPolicy": "A server or administrator rule ended this session.",
   "sessionEndedByPolicyHint": "It is a rule, not a network fault. Ask your administrator if you need to continue.",
   "sessionDisplaySwitched": "Now showing: display {number} ({width} × {height})",

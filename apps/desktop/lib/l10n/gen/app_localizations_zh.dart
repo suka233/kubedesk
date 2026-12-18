@@ -7125,6 +7125,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionEndedHostShutdownHint => '等对方重新开机、应用重新运行后，可以再连接。';
 
   @override
+  String get sessionEndedPeerSessionLost => '对方设备上的原会话已失效，可能是应用重启所致。请重新连接。';
+
+  @override
   String get sessionEndedByPolicy => '服务器或管理员的规则结束了这次会话。';
 
   @override

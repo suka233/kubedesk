@@ -11,17 +11,23 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use kd_crypto::PublicIdentity;
 use kd_proto::v1::PeerRole;
 use kd_session::{
     Role, SecureSession,
-    runtime::{PathPreference, RecoveryHandle},
+    runtime::{PathPreference, RECOVERY_MAGIC, RECOVERY_REQUEST_LEN, RecoveryHandle},
 };
 use kd_transport::{BoxRecvStream, BoxSendStream, Link, LinkMetrics, quic::QuicEndpoint};
-use tokio::{io::AsyncReadExt, sync::mpsc, task::JoinHandle, time::Instant};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::mpsc,
+    task::JoinHandle,
+    time::Instant,
+};
 
 use crate::{
     ConnectionPath, Error, Node, Result,
-    node::{RouteGuard, direct_prelude},
+    node::{OFFLINE_TOKEN, RouteGuard, direct_prelude},
     race::ranked_addresses,
 };
 
@@ -43,11 +49,15 @@ pub(crate) struct PathMonitor {
     _route: RouteGuard,
     server_id: ServerSessionId,
     policy_ended: Arc<AtomicBool>,
+    peer_session_lost: Arc<AtomicBool>,
 }
 
 impl PathMonitor {
     pub(crate) fn ended_by_policy(&self) -> bool {
         self.policy_ended.load(Ordering::Acquire)
+    }
+    pub(crate) fn peer_session_lost(&self) -> bool {
+        self.peer_session_lost.load(Ordering::Acquire)
     }
     pub(crate) fn server_session_id(&self) -> Option<String> {
         self.server_id
@@ -89,6 +99,7 @@ pub(crate) async fn start(
     let peer_key = session.info().peer_identity;
     let (route, incoming) = node.route(token, peer_key)?;
     let policy_ended = Arc::new(AtomicBool::new(false));
+    let peer_session_lost = Arc::new(AtomicBool::new(false));
     node.recoveries
         .lock()
         .expect("recovery registry poisoned")
@@ -106,6 +117,7 @@ pub(crate) async fn start(
     let session_id = session_id.to_owned();
     let monitored_id = server_id.clone();
     let monitored_policy = policy_ended.clone();
+    let monitored_loss = peer_session_lost.clone();
     let task = tokio::spawn(async move {
         monitor(
             node_task,
@@ -117,11 +129,12 @@ pub(crate) async fn start(
                 candidates,
                 mode,
                 peer_id,
-                peer_key: peer_key.to_bytes(),
+                peer_key,
                 token,
                 session_id,
                 server_id: monitored_id,
                 policy_ended: monitored_policy,
+                peer_session_lost: monitored_loss,
             },
         )
         .await;
@@ -133,6 +146,7 @@ pub(crate) async fn start(
         _route: route,
         server_id,
         policy_ended,
+        peer_session_lost,
     }))
 }
 
@@ -141,11 +155,12 @@ struct MonitorOptions {
     candidates: Vec<SocketAddr>,
     mode: ConnectionPath,
     peer_id: String,
-    peer_key: [u8; 32],
+    peer_key: PublicIdentity,
     token: [u8; 16],
     session_id: String,
     server_id: ServerSessionId,
     policy_ended: Arc<AtomicBool>,
+    peer_session_lost: Arc<AtomicBool>,
 }
 
 struct ProposedLink {
@@ -158,7 +173,11 @@ struct ProposedLink {
 const OVERLAY_UPGRADE_COOLDOWN: Duration = Duration::from_secs(30);
 
 impl ProposedLink {
-    async fn try_install(&mut self, recovery: &RecoveryHandle) -> kd_session::Result<bool> {
+    async fn try_install(
+        &mut self,
+        recovery: &RecoveryHandle,
+        peer: PublicIdentity,
+    ) -> kd_session::Result<bool> {
         let Some(status) = recovery
             .status()
             .filter(|status| !status.connected || self.preference < status.preference)
@@ -166,7 +185,12 @@ impl ProposedLink {
             return Ok(false);
         };
         let link = self.link.take().expect("proposed link");
-        if status.connected && self.preference == PathPreference::Overlay {
+        if !status.connected {
+            recovery
+                .resume(link, self.preference, peer)
+                .await
+                .map(|()| true)
+        } else if self.preference == PathPreference::Overlay {
             recovery.try_overlay_upgrade(link).await
         } else {
             recovery
@@ -241,9 +265,14 @@ async fn monitor(
                 match result {
                     Ok(mut proposed) => {
                         if !proposed.candidates.is_empty() { options.candidates = std::mem::take(&mut proposed.candidates); }
-                        match proposed.try_install(&recovery).await {
+                        match proposed.try_install(&recovery, options.peer_key).await {
                             Ok(true) => if let Some(id) = proposed.server_id.take() { *options.server_id.lock().expect("server session ID poisoned") = Some(id); },
                             Ok(false) => {},
+                            Err(kd_session::Error::PeerSessionLost) if recovery.status().is_some_and(|status| !status.connected) => {
+                                options.peer_session_lost.store(true, Ordering::Release);
+                                recovery.abort();
+                                return;
+                            }
                             Err(error) => tracing::debug!(%error, "replacement path failed"),
                         }
                     }
@@ -272,11 +301,23 @@ async fn monitor(
                     for (address, preference) in ranked_addresses(&options.candidates, &interfaces).into_iter().take(64) {
                         if current.connected && (preference >= current.preference
                             || (preference == PathPreference::Overlay && overlay_upgrade_after.is_some_and(|after| after > Instant::now()))) { continue; }
-                        attempts.push(probe_direct(endpoint.clone(), address, preference, options.peer_key, options.token).boxed());
+                        let endpoint = endpoint.clone();
+                        let key = options.peer_key.to_bytes();
+                        let token = options.token;
+                        attempts.push(async move {
+                            match probe_direct(endpoint.clone(), address, preference, key, token).await {
+                                Err(_) if !current.connected => {
+                                    // A restarted host has no route for the old token. Its regular
+                                    // listener can still prove whether the logical session exists.
+                                    probe_direct(endpoint, address, preference, key, OFFLINE_TOKEN).await
+                                }
+                                result => result,
+                            }
+                        }.boxed());
                     }
                 }
                 if reconnect_relay {
-                    let node = node.clone(); let peer_id = options.peer_id.clone(); let expected = options.peer_key;
+                    let node = node.clone(); let peer_id = options.peer_id.clone(); let expected = options.peer_key.to_bytes();
                     attempts.push(async move {
                         tokio::time::timeout(Duration::from_secs(10), async {
                             let control = node.server_control().await?;
@@ -325,27 +366,42 @@ async fn probe_direct(
 pub(crate) async fn inspect_incoming(node: &Node, link: Box<dyn Link>) -> Result<Box<dyn Link>> {
     let link: Arc<dyn Link> = Arc::from(link);
     let mut guard = RawGuard(Some(link.clone()));
-    let (send, mut recv) = tokio::time::timeout(Duration::from_secs(10), link.accept_stream())
+    let (mut send, mut recv) = tokio::time::timeout(Duration::from_secs(10), link.accept_stream())
         .await
         .map_err(|_| Error::Connection("session stream timed out".into()))??;
     let mut prefix = vec![0; 4];
     tokio::time::timeout(Duration::from_secs(5), recv.read_exact(&mut prefix))
         .await
         .map_err(|_| Error::Connection("session preamble timed out".into()))??;
-    let recovery = if prefix == b"KDR1" {
+    let recovery = if prefix == RECOVERY_MAGIC {
         let mut id = [0; 32];
         tokio::time::timeout(Duration::from_secs(5), recv.read_exact(&mut id))
             .await
             .map_err(|_| Error::Connection("recovery identifier timed out".into()))??;
         prefix.extend_from_slice(&id);
-        Some(
-            node.recoveries
-                .lock()
-                .expect("recovery registry poisoned")
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| Error::Connection("unknown recovery session".into()))?,
-        )
+        let registration = node
+            .recoveries
+            .lock()
+            .expect("recovery registry poisoned")
+            .get(&id)
+            .cloned();
+        let Some(registration) = registration else {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                prefix.resize(RECOVERY_REQUEST_LEN, 0);
+                recv.read_exact(&mut prefix[RECOVERY_MAGIC.len() + id.len()..])
+                    .await?;
+                send.write_all(&node.identity.sign_recovery_rejection(&prefix))
+                    .await?;
+                send.shutdown().await?;
+                // Keep the transport open until the controller has read the proof.
+                link.closed().await;
+                Ok::<_, std::io::Error>(())
+            })
+            .await
+            .map_err(|_| Error::Connection("recovery rejection timed out".into()))??;
+            return Err(Error::Connection("unknown recovery session".into()));
+        };
+        Some(registration)
     } else {
         None
     };
@@ -595,7 +651,12 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                assert!(proposed.try_install(&recovery).await.unwrap());
+                assert!(
+                    proposed
+                        .try_install(&recovery, device.identity.public_identity())
+                        .await
+                        .unwrap()
+                );
             };
             tokio::join!(send, receive, upgrade);
         })
@@ -826,7 +887,7 @@ mod tests {
                     server_id: None,
                 };
                 let (installed, accepted) = tokio::join!(
-                    proposed.try_install(&controller_recovery),
+                    proposed.try_install(&controller_recovery, device.identity.public_identity()),
                     device_recovery.accept(incoming),
                 );
                 assert_eq!(installed.unwrap(), upgraded);

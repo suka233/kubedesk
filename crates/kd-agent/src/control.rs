@@ -4,6 +4,7 @@ use crate::control_protocol::{self as wire, *};
 use kd_core::{
     AgentEvent, ApprovalRequest, HostEvent, HostHandle, HostServerStatus, Node, Permission,
     SwitchEndpoint, SwitchError, SwitchIssuer,
+    second_screen::{Phase as ScreenPhase, Session as SecondScreen},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -100,6 +101,7 @@ pub struct Panel {
     epoch: u64,
     observer: RefCell<Option<AbortHandle>>,
     near_checked_at: Cell<tokio::time::Instant>,
+    second_screens: RefCell<Vec<SecondScreen>>,
     fallback: Rc<dyn Fallback>,
     require_fixed: bool,
     switch_ready: Cell<bool>,
@@ -193,6 +195,7 @@ impl Panel {
             epoch: NEXT_HOST.fetch_add(1, Ordering::Relaxed),
             observer: RefCell::new(None),
             near_checked_at: Cell::new(tokio::time::Instant::now()),
+            second_screens: RefCell::default(),
             fallback,
             require_fixed,
             switch_ready: Cell::new(false),
@@ -682,13 +685,13 @@ impl Panel {
     fn refresh(&self) {
         while self.switch_links.borrow_mut().try_join_next().is_some() {}
         let now = wire::milliseconds(SystemTime::now());
-        let screens = self
-            .node
-            .second_screen_sessions()
-            .borrow()
+        let sessions = self.node.second_screen_sessions().borrow().clone();
+        let screens: Vec<_> = sessions
             .iter()
-            .map(kd_core::second_screen::Session::summary)
+            .map(SecondScreen::summary)
+            .filter(|screen| screen.phase != ScreenPhase::Ended)
             .collect();
+        let previous = self.second_screens.replace(sessions);
         let near_identity =
             (self.near_checked_at.get().elapsed() >= Duration::from_secs(2)).then(|| {
                 self.near_checked_at.set(tokio::time::Instant::now());
@@ -700,6 +703,15 @@ impl Panel {
             if let Some(identity) = near_identity {
                 state.near_identity = Some(identity);
             }
+            state.ended_second_screens.extend(
+                previous
+                    .iter()
+                    .filter(|previous| !screens.iter().any(|screen| screen.id == previous.id))
+                    .map(SecondScreen::summary)
+                    .filter(|screen| screen.phase == ScreenPhase::Ended),
+            );
+            let excess = state.ended_second_screens.len().saturating_sub(32);
+            state.ended_second_screens.drain(..excess);
             state.second_screens = screens;
             state.update_settings_lock(self.host.settings_lock_state());
             state.has_fixed_password = self.host.has_fixed_password();
@@ -1255,6 +1267,7 @@ impl Panel {
             if !peer.near_console || !live_events {
                 state.near_identity = None;
                 state.second_screens.clear();
+                state.ended_second_screens.clear();
             }
             #[cfg(any(windows, test))]
             {

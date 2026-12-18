@@ -436,7 +436,7 @@ class _SessionRow extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14),
               foregroundColor: t.danger,
             ),
-            onPressed: () => unawaited(hub.stop(screen).catchError((Object _) {})),
+            onPressed: () => unawaited(screen.stop().catchError((Object _) {})),
             child: Text(l.secondStop),
           ),
         ],

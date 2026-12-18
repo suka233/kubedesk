@@ -309,12 +309,15 @@ class NativeSecondScreen extends SecondScreenApi {
       _ended[id] = state;
       if (_ended.length > 32) _ended.remove(_ended.keys.first);
     }
-    _publish();
+    _publish(phase == SecondScreenPhase.ended ? state.snapshot() : null);
     return state;
   }
 
-  void _publish() {
-    if (!_disposed) _sessionChanges.add(_snapshots());
+  void _publish([SecondScreenSession? ended]) {
+    if (_disposed) return;
+    final current = _snapshots();
+    if (ended != null) _sessionChanges.add(List.unmodifiable([...current, ended]));
+    _sessionChanges.add(current);
   }
 
   Future<void> dispose() async {

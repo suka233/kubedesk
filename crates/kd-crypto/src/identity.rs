@@ -1,5 +1,5 @@
 use curve25519_dalek::edwards::CompressedEdwardsY;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -58,6 +58,17 @@ impl PublicIdentity {
         })
     }
 
+    /// Checks that the authenticated device rejected this exact recovery request.
+    pub fn verify_recovery_rejection(&self, request: &[u8], signature: &[u8; 64]) -> bool {
+        VerifyingKey::from_bytes(self.as_bytes()).is_ok_and(|key| {
+            key.verify_strict(
+                &recovery_rejection(request),
+                &Signature::from_bytes(signature),
+            )
+            .is_ok()
+        })
+    }
+
     /// Converts the validated Ed25519 point to its X25519 Montgomery coordinate.
     pub fn to_montgomery(self) -> [u8; 32] {
         // Construction already checked that decompression succeeds.
@@ -99,6 +110,12 @@ fn tls_binding_message(spki_sha256: &[u8; 32]) -> [u8; TLS_BINDING_PREFIX.len() 
     message
 }
 
+fn recovery_rejection(request: &[u8]) -> Vec<u8> {
+    let mut message = Vec::from(b"kd-session-recovery-rejected-v1\0".as_slice());
+    message.extend_from_slice(request);
+    message
+}
+
 /// A device's Ed25519 signing key and deterministically derived Noise identity.
 ///
 /// Secret bytes are erased when the identity is dropped.
@@ -126,6 +143,11 @@ impl DeviceIdentity {
     /// Returns the device's Ed25519 public identity.
     pub fn public_identity(&self) -> PublicIdentity {
         PublicIdentity(self.0.verifying_key().to_bytes())
+    }
+
+    /// Signs a rejection when the device no longer has the requested logical session.
+    pub fn sign_recovery_rejection(&self, request: &[u8]) -> [u8; 64] {
+        self.0.sign(&recovery_rejection(request)).to_bytes()
     }
 
     pub(crate) fn noise_secret(&self) -> Zeroizing<[u8; 32]> {
