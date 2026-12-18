@@ -942,6 +942,11 @@ impl Node {
         let ready = candidate.session.ready().ok_or(Error::Closed)?;
         let second_screen = ready.is_second_screen();
         let channel = candidate.session.second_screen_channel();
+        tracing::info!(
+            offered = ready.peer_second_screen_companion,
+            channel = channel.is_some(),
+            "peer second-screen companion"
+        );
         let companion = channel
             .clone()
             .filter(|_| ready.peer_second_screen_companion)

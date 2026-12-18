@@ -181,6 +181,13 @@ pub(super) fn publish_companion(desk: KubeDesk, id: String) {
             let enabled = *changes.borrow_and_update();
             let available = companion.available();
             if previous.replace((available, enabled)) != Some((available, enabled)) {
+                let support = desk.core_node().second_screen_host_support();
+                tracing::info!(
+                    available,
+                    enabled,
+                    ?support,
+                    "second-screen companion state"
+                );
                 emit(NativeEvent {
                     kind: "second_screen_companion".into(),
                     session_id: id.clone(),

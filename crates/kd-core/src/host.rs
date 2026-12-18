@@ -3118,8 +3118,17 @@ async fn run_host(
         cfg!(target_os = "macos").then(|| Rc::new(crate::second_screen::physical_screen) as crate::second_screen::PhysicalScreenProvider)
     });
     hello.second_screen = cfg!(all(feature = "screen", feature = "input"));
+    let companion_receiver = node.can_receive_companion();
     hello.second_screen_companion = hello.second_screen && !agent_verified && scope_permissions.is_none()
-        && physical_display.is_some() && node.can_receive_companion();
+        && physical_display.is_some() && companion_receiver;
+    tracing::info!(
+        offered = hello.second_screen_companion,
+        receiver = companion_receiver,
+        physical = physical_display.is_some(),
+        scoped = scope_permissions.is_some(),
+        agent = agent_verified,
+        "second-screen companion offer"
+    );
     let cast = IncomingCastDelegate {
         callbacks: &callbacks,
         peer: &delegate.peer,
