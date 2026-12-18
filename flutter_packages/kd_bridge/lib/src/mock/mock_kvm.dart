@@ -351,6 +351,35 @@ class MockKvm implements KvmApi {
     _publish();
   }
 
+  /// Replaces the group and the devices that could be invited with a scripted arrangement,
+  /// such as the public demonstration's two computers on one desk. Sharing goes idle.
+  void simulateGroup(List<KvmMember> members, {List<KvmCandidate>? candidates}) {
+    _members
+      ..clear()
+      ..addAll(members);
+    if (candidates != null) {
+      _devices
+        ..clear()
+        ..addAll(candidates);
+    }
+    _idle();
+    _publish();
+  }
+
+  /// Models another device using this computer's keyboard and mouse.
+  void simulateReceiving(String fromId) {
+    _index(fromId);
+    _role = KvmRole.receiving;
+    _peer = fromId;
+    _publish();
+  }
+
+  /// Ends [simulateReceiving], or any other hand-over.
+  void simulateIdle() {
+    _idle();
+    _publish();
+  }
+
   Future<void> dispose() async {
     for (final closed in _pending.values) {
       closed.complete();
