@@ -34,8 +34,17 @@ class _CastReceivePanelState extends State<CastReceivePanel> {
     setState(() => _switching = true);
     try {
       await _cast.setReceiving(on);
-    } on Object {
-      // The state stream shows what it came to.
+    } on Object catch (error, stack) {
+      // The state stream shows what it came to; the log keeps why.
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'nearby',
+          context: ErrorDescription('while switching cast receiving'),
+          silent: true,
+        ),
+      );
     } finally {
       if (mounted) setState(() => _switching = false);
     }

@@ -246,6 +246,7 @@ impl Root {
                     match super::second_screen::resolve_screen(screen, None).await {
                         Ok(screen) => Some(screen),
                         Err(error) => {
+                            tracing::warn!(code = %error.code, "cast receiving has no usable screen");
                             let _ = reply.send(Err(error));
                             return;
                         }
@@ -257,14 +258,16 @@ impl Root {
                     match node.cast_listener().await {
                         Ok(listener) => self.casting.listener = Some(listener),
                         Err(cause) => {
+                            tracing::warn!(%cause, "cast receiver could not listen");
                             let _ = reply.send(Err(error(core::status(&cause))));
                             return;
                         }
                     }
                 }
-                let result = node
-                    .set_cast_screen(screen)
-                    .map_err(|cause| error(core::status(&cause)));
+                let result = node.set_cast_screen(screen).map_err(|cause| {
+                    tracing::warn!(%cause, enabled, "cast receiving was not switched");
+                    error(core::status(&cause))
+                });
                 if !enabled
                     && node.near_desktop_identity().is_none()
                     && let Some(mut listener) = self.casting.listener.take()
@@ -299,7 +302,10 @@ impl Root {
                 Sender::new(node)
                     .and_then(|sender| sender.sources())
                     .map(|sources| json!(sources).to_string())
-                    .map_err(|cause| error(core::status(&cause)))
+                    .map_err(|cause| {
+                        tracing::warn!(%cause, "cast sources unavailable");
+                        error(core::status(&cause))
+                    })
             }
             Request::Targets => {
                 tokio::task::spawn_local(async move {

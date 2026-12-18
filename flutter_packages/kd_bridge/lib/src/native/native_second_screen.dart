@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show FlutterView, PlatformDispatcher, Size;
+import 'dart:ui' show Display, FlutterView, PlatformDispatcher, Size;
 
 import '../api/cast.dart';
 import '../api/client.dart';
@@ -27,23 +27,37 @@ Future<dynamic> callSecondScreen(String action, [Map<String, Object?> args = con
     );
 
 CastScreen? secondScreenMetrics([FlutterView? view]) {
-  final window = view ?? PlatformDispatcher.instance.views.firstOrNull;
-  if (window == null) return null;
-  final display = window.display;
   final mobile = Platform.isAndroid || Platform.isIOS;
+  FlutterView? window;
+  Display? display;
+  for (final candidate in view == null ? PlatformDispatcher.instance.views : [view]) {
+    window ??= candidate;
+    // A macOS window that is not on screen has no display, and asking for it throws.
+    try {
+      display = candidate.display;
+      window = candidate;
+      break;
+    } on Object {
+      continue;
+    }
+  }
+  if (window == null) return null;
+  // Without a display a desktop lets the native side measure its screen.
+  if (display == null && !mobile) return null;
   final size = mobile
       ? Size(
           window.physicalSize.width - window.padding.left - window.padding.right,
           window.physicalSize.height - window.padding.top - window.padding.bottom,
         )
-      : display.size;
-  final scale = mobile ? window.devicePixelRatio : display.devicePixelRatio;
+      : display!.size;
+  final scale = mobile ? window.devicePixelRatio : display!.devicePixelRatio;
   if (size.isEmpty || !size.isFinite || !scale.isFinite) return null;
+  final refresh = display?.refreshRate ?? 0;
   return CastScreen(
     pixelWidth: size.width.round(),
     pixelHeight: size.height.round(),
     scale: scale,
-    refreshHz: display.refreshRate.isFinite ? display.refreshRate : 0,
+    refreshHz: refresh.isFinite ? refresh : 0,
     platform: Platform.operatingSystem,
     touch: mobile,
   );

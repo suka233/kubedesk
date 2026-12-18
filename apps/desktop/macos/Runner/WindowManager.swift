@@ -163,6 +163,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if showMainOnAttach { showMainWindow() }
   }
 
+  var mainWindowVisible: Bool { entries[mainViewId]?.window.isVisible ?? false }
+
   func showMainWindow(activate: Bool = false) {
     guard let window = entries[mainViewId]?.window else { showMainOnAttach = true; return }
     showMainOnAttach = false

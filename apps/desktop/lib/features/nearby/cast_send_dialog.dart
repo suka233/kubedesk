@@ -89,7 +89,16 @@ class _CastDialogState extends State<CastDialog> {
             sources.where((s) => s.kind == CastSourceKind.display).firstOrNull ??
             sources.firstOrNull;
       });
-    } on Object {
+    } on Object catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'nearby',
+          context: ErrorDescription('while listing cast sources'),
+          silent: true,
+        ),
+      );
       if (mounted) setState(() => _sourcesFailed = true);
     }
   }

@@ -89,7 +89,10 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    if flag { return super.applicationShouldHandleReopen(sender, hasVisibleWindows: flag) }
+    // A session banner can be the only visible window, so ask about the main window itself.
+    if WindowManager.shared.mainWindowVisible {
+      return super.applicationShouldHandleReopen(sender, hasVisibleWindows: flag)
+    }
     WindowManager.shared.showMainWindow()
     return false
   }
