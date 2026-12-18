@@ -24,6 +24,7 @@ import '../api/proxy.dart';
 import '../api/qr.dart';
 import '../api/second_screen.dart';
 import '../api/session.dart';
+import '../api/virtual_display_driver.dart';
 import '../api/voice.dart';
 import '../api/windows_install.dart';
 import '../api/windows_sessions.dart';
@@ -47,6 +48,7 @@ import 'mock_qr.dart';
 import 'mock_second_screen.dart';
 import 'mock_session.dart';
 import 'mock_social.dart';
+import 'mock_virtual_display_driver.dart';
 import 'mock_voice.dart';
 
 /// Connection request waiting for a local decision (mock).
@@ -151,6 +153,7 @@ class MockKubeDeskClient extends KubeDeskClient
         DesktopMaintenanceClient,
         DefaultServerClient,
         WindowsInstallAccess,
+        VirtualDisplayDriverAccess,
         VoiceClient,
         CameraClient,
         ControlSwitchAccess {
@@ -159,6 +162,13 @@ class MockKubeDeskClient extends KubeDeskClient
   CastApi get cast => mockCast;
 
   late final MockSecondScreen mockSecondScreen = MockSecondScreen(options);
+  late final mockVirtualDisplayDriver = MockVirtualDisplayDriver(
+    options.stepDelay,
+    mockSecondScreen.simulateHostSupport,
+  );
+
+  @override
+  VirtualDisplayDriverApi get virtualDisplayDriver => mockVirtualDisplayDriver;
   @override
   SecondScreenApi get secondScreen => mockSecondScreen;
 
@@ -2029,6 +2039,7 @@ class MockKubeDeskClient extends KubeDeskClient
   }
 
   Future<void> dispose() async {
+    await mockVirtualDisplayDriver.dispose();
     await mockSecondScreen.dispose();
     await mockCast.dispose();
     _disposed = true;

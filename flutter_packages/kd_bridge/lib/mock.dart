@@ -19,4 +19,5 @@ export 'src/mock/mock_qr.dart' show MockQr;
 export 'src/mock/mock_second_screen.dart' show MockSecondScreen;
 export 'src/mock/mock_session.dart' show MockRemoteSession;
 export 'src/mock/mock_social.dart' show MockChat, MockClipboardSync;
+export 'src/mock/mock_virtual_display_driver.dart' show MockVirtualDisplayDriver;
 export 'src/mock/mock_voice.dart' show MockVoice, MockVoiceSession;

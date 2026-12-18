@@ -14,9 +14,15 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 $PackageDir = (Resolve-Path -LiteralPath $PackageDir).Path
 $Cli = (Resolve-Path -LiteralPath $Cli).Path
 $manage = Join-Path $PSScriptRoot 'virtual-display-driver.ps1'
-& $manage -Action AssertAbsent
+function Invoke-DriverSetup {
+    & $manage @args
+    if ($LASTEXITCODE -ne 0) { throw "Virtual display setup returned $LASTEXITCODE." }
+}
+Invoke-DriverSetup -Action AssertAbsent
+$catalog = Join-Path $PackageDir 'KubeDeskVirtualDisplay.cat'
+$originalCatalog = [IO.File]::ReadAllBytes($catalog)
 try {
-    & $manage -Action Install -PackageDir $PackageDir -Cli $Cli
+    Invoke-DriverSetup -Action Install -PackageDir $PackageDir -Cli $Cli
     $verifyArgs = @('virtual-display', 'verify')
     if ($TestPrimary) { $verifyArgs += '--primary' }
     # Windows PowerShell 5.1 turns native stderr into terminating errors under 'Stop'.
@@ -26,7 +32,11 @@ try {
     $ErrorActionPreference = 'Stop'
     if ($code -ne 0) { throw "The virtual display capture check returned $code" }
 } finally {
-    & $manage -Action Uninstall
-    & $manage -Action AssertAbsent
+    try {
+        Invoke-DriverSetup -Action Uninstall
+        Invoke-DriverSetup -Action AssertAbsent
+    } finally {
+        [IO.File]::WriteAllBytes($catalog, $originalCatalog)
+    }
 }
 Write-Output 'Installed, captured, resized, removed and uninstalled the virtual display.'

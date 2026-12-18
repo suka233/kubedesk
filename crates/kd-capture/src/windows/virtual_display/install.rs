@@ -2,8 +2,15 @@ use std::{os::windows::ffi::OsStrExt, path::Path};
 
 use windows::{
     Win32::{
-        Devices::DeviceAndDriverInstallation::*,
-        Foundation::{ERROR_NO_MORE_ITEMS, ERROR_NO_SUCH_DEVINST},
+        Devices::{
+            DeviceAndDriverInstallation::*,
+            Properties::{DEVPKEY_Device_DriverInfPath, DEVPROPTYPE},
+        },
+        Foundation::{
+            ERROR_AUTHENTICODE_DISALLOWED, ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED,
+            ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED, ERROR_AUTHENTICODE_TRUSTED_PUBLISHER,
+            ERROR_NO_MORE_ITEMS, ERROR_NO_SUCH_DEVINST, GetLastError,
+        },
     },
     core::{BOOL, GUID, HRESULT, PCWSTR, w},
 };
@@ -22,6 +29,51 @@ impl Drop for Devices {
         unsafe {
             let _ = SetupDiDestroyDeviceInfoList(self.0);
         }
+    }
+}
+
+/// Checks for a driver bound to the root adapter without opening its control interface.
+pub fn adapter_installed() -> bool {
+    let mut node = 0;
+    let mut property_type = DEVPROPTYPE::default();
+    let mut bytes = 0;
+    // SAFETY: The instance ID is NUL-terminated and the outputs are writable.
+    unsafe {
+        CM_Locate_DevNodeW(&mut node, INSTANCE, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS
+            && CM_Get_DevNode_PropertyW(
+                node,
+                &DEVPKEY_Device_DriverInfPath,
+                &mut property_type,
+                None,
+                &mut bytes,
+                0,
+            ) == CR_BUFFER_SMALL
+    }
+}
+
+/// Verifies the catalog association and silent-install publisher trust for a driver INF.
+pub fn verify_package_signature(inf: &Path) -> Result<()> {
+    let inf: Vec<_> = inf.as_os_str().encode_wide().chain([0]).collect();
+    let mut signer = SP_INF_SIGNER_INFO_V2_W {
+        cbSize: size_of::<SP_INF_SIGNER_INFO_V2_W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The path is NUL-terminated and the signer structure has the correct size.
+    let status = unsafe {
+        if SetupVerifyInfFileW(PCWSTR(inf.as_ptr()), None, &mut signer).as_bool() {
+            return Ok(());
+        }
+        GetLastError()
+    };
+    match status {
+        ERROR_AUTHENTICODE_TRUSTED_PUBLISHER => Ok(()),
+        ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED
+        | ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED
+        | ERROR_AUTHENTICODE_DISALLOWED => Err(CaptureError::PermissionDenied),
+        status => Err(CaptureError::Platform(format!(
+            "SetupVerifyInfFileW returned 0x{:08x}",
+            status.0
+        ))),
     }
 }
 

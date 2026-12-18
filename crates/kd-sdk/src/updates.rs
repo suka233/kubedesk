@@ -16,6 +16,8 @@ mod install_outcome;
 mod macos;
 #[cfg(windows)]
 mod windows;
+#[cfg(all(windows, feature = "unstable-internal"))]
+pub(crate) use windows::{registered_directory, registered_executable, registration_complete};
 
 pub(crate) fn session_gate() -> &'static Arc<kd_core::UpdateGate> {
     static GATE: OnceLock<Arc<kd_core::UpdateGate>> = OnceLock::new();

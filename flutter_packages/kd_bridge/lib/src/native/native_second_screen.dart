@@ -13,6 +13,7 @@ import '../second_screen_state.dart';
 import 'generated/api.dart' as rust;
 import 'native_cast.dart';
 import 'native_session.dart';
+import 'native_virtual_display_driver.dart';
 
 Future<dynamic> callSecondScreen(String action, [Map<String, Object?> args = const {}]) async =>
     jsonDecode(
@@ -78,6 +79,7 @@ Map<String, Object>? _screen(CastScreen? screen) => screen == null
       };
 
 class NativeSecondScreen extends SecondScreenApi {
+  late final driver = NativeVirtualDisplayDriver(callSecondScreen, refreshSupport);
   final _supportChanges = StreamController<SecondScreenHostSupport>.broadcast();
   final _sessionChanges = StreamController<List<SecondScreenSession>>.broadcast();
   final _active = <String, SecondScreenState>{};
@@ -91,8 +93,13 @@ class NativeSecondScreen extends SecondScreenApi {
 
   void start() {
     if (_poll != null || _disposed) return;
-    unawaited(refreshSupport());
-    _poll = Timer.periodic(const Duration(seconds: 2), (_) => unawaited(refreshSupport()));
+    void refresh() {
+      unawaited(refreshSupport());
+      if (Platform.isWindows) unawaited(driver.refresh());
+    }
+
+    refresh();
+    _poll = Timer.periodic(const Duration(seconds: 2), (_) => refresh());
   }
 
   Future<void> refreshSupport() async {
@@ -323,6 +330,7 @@ class NativeSecondScreen extends SecondScreenApi {
   Future<void> dispose() async {
     _disposed = true;
     _poll?.cancel();
+    await driver.dispose();
     for (final state in [..._pending.values, ..._active.values]) {
       state.transition(SecondScreenPhase.ended);
     }

@@ -20,7 +20,38 @@ permissions:
   contents: read
 
 jobs:
+  windows-virtual-display:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+    steps:
+      - name: Require a tag for manual releases
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.build_only && inputs.tag == '' }}
+        shell: pwsh
+        run: throw 'Enter an existing release tag or select build-only mode.'
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.build_only && (inputs.ref || github.sha) || format('refs/tags/{0}', inputs.tag)) || '' }}
+          persist-credentials: false
+      - name: Record the driver source revision
+        id: source
+        shell: pwsh
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+      - name: Build and check the unsigned driver package
+        shell: pwsh
+        run: ./native/windows/virtual-display/build.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-virtual-display-unsigned
+          path: target/windows-virtual-display/package/
+          if-no-files-found: error
+
   windows-installer:
+    needs: windows-virtual-display
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:
@@ -32,12 +63,9 @@ jobs:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       KD_BRAND_FILE: ${{ github.workspace }}/config/brand.official.toml
     steps:
-      - name: Require a tag for manual releases
-        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.build_only && inputs.tag == '' }}
-        run: throw 'Enter an existing release tag or select build-only mode.'
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.build_only && (inputs.ref || github.sha) || format('refs/tags/{0}', inputs.tag)) || '' }}
+          ref: ${{ needs.windows-virtual-display.outputs.revision }}
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -119,9 +147,14 @@ jobs:
             "--dart-define=KD_VERSION=$env:KD_VERSION" `
             "--dart-define=KD_PRODUCT_NAME=$env:KD_PRODUCT_NAME" `
             "--dart-define=KD_APPLICATION_ID=$env:KD_APPLICATION_ID"
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-virtual-display-unsigned
+          path: target/windows-virtual-display/package
       - name: Build and verify Windows installer
         run: |
           $env:KD_DESKTOP_APP_DIR = (Resolve-Path 'apps/desktop/build/windows/x64/runner/Release').Path
+          $env:KD_VIRTUAL_DISPLAY_DIR = (Resolve-Path 'target/windows-virtual-display/package').Path
           just windows-installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

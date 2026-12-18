@@ -14,6 +14,10 @@ abstract final class KdErrorCode {
   static const secondScreenBusy = 'secondScreenBusy';
   static const secondScreenDisplayFailed = 'secondScreenDisplayFailed';
   static const secondScreenRejected = 'secondScreenRejected';
+  static const virtualDisplayUnavailable = 'virtualDisplayUnavailable';
+  static const virtualDisplayCertificateDenied = 'virtualDisplayCertificateDenied';
+  static const virtualDisplayInstallFailed = 'virtualDisplayInstallFailed';
+  static const virtualDisplayRemoveFailed = 'virtualDisplayRemoveFailed';
   static const castUnreachable = 'castUnreachable';
   static const nearAppClosed = 'nearAppClosed';
   static const remoteSession = 'remoteSession';

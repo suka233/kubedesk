@@ -506,6 +506,8 @@ pub struct HostOptions {
 #[cfg(feature = "unstable-internal")]
 pub mod unstable_internal {
     pub use crate::handles::FrameReceiver;
+    #[cfg(windows)]
+    pub use crate::windows_virtual_display;
     pub use kd_core::collaboration;
     pub use kd_core::internal::kd_session::runtime::SessionDiagnostics;
     pub use kd_core::{
@@ -515,6 +517,9 @@ pub mod unstable_internal {
         native_resources, pattern_resources, prepare_data_directory, two_display_pattern_resources,
     };
 }
+
+#[cfg(all(windows, feature = "unstable-internal"))]
+pub mod windows_virtual_display;
 
 /// Process-local authorization retained only while reconfiguring this device.
 pub use kd_core::SettingsAuthorization;

@@ -30,16 +30,24 @@ root. It requires Visual Studio 2022 C++ Build Tools and a Windows SDK. The
 script restores the WDK NuGet package and creates the unsigned catalog. Pass
 `-WdkContentRoot` to use a local copy of the package's `c` directory.
 
-Set `KD_VIRTUAL_DISPLAY_DIR` to the signed package directory before building
-the installer. Setup attempts to install the driver only during installation.
-The main installation can still succeed if the driver is unavailable. Look in
-`virtual-display-install.log` under the installation directory for details.
+Set `KD_VIRTUAL_DISPLAY_DIR` to the driver package directory before building
+the installer. A new installation copies the package. In an elevated console
+in the installation directory, use `.kubedesk.exe virtual-display setup`
+to install the driver, `.kubedesk.exe virtual-display status` to inspect it
+and `.kubedesk.exe virtual-display remove` to remove it. Setup uses a trusted
+catalog signature when available. Otherwise it signs the catalog locally,
+adds the public certificate to the machine's trusted roots and publishers,
+and deletes the private key.
 
-Run the end-to-end check on an elevated physical-console PowerShell with a
-trusted driver package and a Windows CLI build:
+Upgrades refresh an installed driver. Driver setup failures on upgrade are
+reported in `virtual-display-install.log` under the installation directory.
+Driver removal and app uninstall remove the local certificate.
+
+Run the end-to-end check from an elevated physical console with a built driver
+package and Windows CLI.
 
 ```powershell
-deploy/windows/verify-virtual-display.ps1 -PackageDir target/windows-virtual-display/package -Cli target/x86_64-pc-windows-msvc/release/kubedesk.exe
+powershell.exe -NoProfile -File deploy/windows/verify-virtual-display.ps1 -PackageDir target/windows-virtual-display/package -Cli target/x86_64-pc-windows-msvc/release/kubedesk.exe
 ```
 
 Add `-TestPrimary` to verify primary-display selection and restoration. This

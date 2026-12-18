@@ -289,12 +289,16 @@ runtime_ready:
     !insertmacro Fail "" "registry" "Unable to complete the installation registration."
   ${EndIf}
   !ifdef KD_VIRTUAL_DISPLAY_DRIVER
-    WriteRegDWORD HKLM "${KD_UNINSTALL_KEY}" "VirtualDisplayPackage" 1
-    nsExec::ExecToLog /TIMEOUT=60000 '${KD_VIRTUAL_DISPLAY} -Action Install -LogPath "$INSTDIR\virtual-display-install.log"'
-    Pop $0
-    ${If} $0 != 0
-      DetailPrint "Virtual display installation failed ($0). See virtual-display-install.log."
+    ReadRegDWORD $0 HKLM "${KD_UNINSTALL_KEY}" "VirtualDisplayPackage"
+    ${If} $0 == 1
+      nsExec::ExecToLog '${KD_VIRTUAL_DISPLAY} -Action Install -IfInstalled -LogPath "$INSTDIR\virtual-display-install.log"'
+      Pop $0
+      ${If} $0 != 0
+        DetailPrint "Virtual display installation failed ($0). See virtual-display-install.log."
+      ${EndIf}
     ${EndIf}
+    ClearErrors
+    WriteRegDWORD HKLM "${KD_UNINSTALL_KEY}" "VirtualDisplayPackage" 1
   !endif
   Push "done"
   Call WriteStatus

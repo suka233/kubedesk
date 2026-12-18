@@ -1,5 +1,10 @@
 use super::*;
 use kd_core::second_screen::{self as core, IncomingCompanion, Phase, Role, Session, Side, Status};
+#[cfg(windows)]
+use kd_sdk::unstable_internal::windows_virtual_display::{
+    Action as DriverAction, BUSY, CERTIFICATE_DENIED, EntryPoint, Installation, NOT_ADMIN,
+    UNAVAILABLE,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -7,6 +12,9 @@ use serde_json::{Value, json};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Support,
+    DriverState,
+    InstallDriver,
+    RemoveDriver,
     Start {
         id: String,
         target: cast::Target,
@@ -62,6 +70,8 @@ pub(super) struct Bridge {
     changes: Option<watch::Receiver<Vec<Session>>>,
     watched: BTreeSet<String>,
     attempts: Rc<RefCell<HashMap<String, watch::Sender<bool>>>>,
+    #[cfg(windows)]
+    driver_busy: Rc<Cell<bool>>,
     #[cfg(target_os = "macos")]
     windows: HashMap<String, kd_core::internal::kd_capture::AnnotationWindow>,
 }
@@ -206,7 +216,97 @@ pub(super) fn publish_companion(desk: KubeDesk, id: String) {
 }
 
 impl Root {
+    #[cfg(windows)]
+    fn virtual_display_driver_state(&self) -> &'static str {
+        if self.second_screen.driver_busy.get() {
+            "busy"
+        } else if Installation::current(EntryPoint::Desktop).is_none() {
+            "unavailable"
+        } else if kd_core::internal::kd_capture::windows::virtual_display::adapter_installed() {
+            "installed"
+        } else {
+            "notInstalled"
+        }
+    }
+
+    #[cfg(windows)]
+    fn manage_virtual_display_driver(&self, install: bool, reply: Reply<String>) {
+        let Some(package) = Installation::current(EntryPoint::Desktop) else {
+            let _ = reply.send(Err(driver_unavailable()));
+            return;
+        };
+        let busy = self.second_screen.driver_busy.clone();
+        if busy.replace(true) {
+            let _ = reply.send(Err(driver_busy()));
+            return;
+        }
+        let action = if install {
+            DriverAction::Install
+        } else {
+            DriverAction::Remove
+        };
+        let log = package.log();
+        tokio::task::spawn_local(async move {
+            let result = tokio::task::spawn_blocking(move || package.run_elevated(action)).await;
+            busy.set(false);
+            let failure = |detail: &str| {
+                BridgeError::new(
+                    if install {
+                        "virtualDisplayInstallFailed"
+                    } else {
+                        "virtualDisplayRemoveFailed"
+                    },
+                    format!("{detail}. Log: {}", log.display()),
+                )
+            };
+            let outcome = match result {
+                Ok(Ok(0)) => Ok("null".into()),
+                Ok(Ok(UNAVAILABLE)) => Err(driver_unavailable()),
+                Ok(Ok(BUSY)) => Err(driver_busy()),
+                Ok(Ok(CERTIFICATE_DENIED)) => Err(BridgeError::new(
+                    "virtualDisplayCertificateDenied",
+                    format!(
+                        "Windows refused to trust the local virtual display certificate. Log: {}",
+                        log.display()
+                    ),
+                )),
+                Ok(Ok(NOT_ADMIN)) => Err(failure(
+                    "Virtual display setup requires administrator privileges",
+                )),
+                Ok(Ok(code)) => Err(failure(&format!("Virtual display setup returned {code}"))),
+                Ok(Err(error)) if error.raw_os_error() == Some(1223) => Err(BridgeError::new(
+                    "cancelled",
+                    "Windows elevation was cancelled",
+                )),
+                Ok(Err(error)) => Err(failure(&error.to_string())),
+                Err(error) => Err(failure(&error.to_string())),
+            };
+            let _ = reply.send(outcome);
+        });
+    }
+
     pub(super) async fn second_screen_call(&mut self, request: Request, reply: Reply<String>) {
+        match request {
+            Request::DriverState => {
+                #[cfg(windows)]
+                let state = self.virtual_display_driver_state();
+                #[cfg(not(windows))]
+                let state = "unavailable";
+                let _ = reply.send(Ok(json!(state).to_string()));
+                return;
+            }
+            Request::InstallDriver | Request::RemoveDriver => {
+                #[cfg(windows)]
+                self.manage_virtual_display_driver(
+                    matches!(request, Request::InstallDriver),
+                    reply,
+                );
+                #[cfg(not(windows))]
+                let _ = reply.send(Err(driver_unavailable()));
+                return;
+            }
+            _ => {}
+        }
         let Some(desk) = self.desk.clone() else {
             let _ = reply.send(Err(error(Status::Unsupported)));
             return;
@@ -216,7 +316,23 @@ impl Root {
             Request::Support if self.remote_service_session() => {
                 Ok(json!({ "supported": false, "reason": "remoteSession" }))
             }
-            Request::Support => Ok(support_value(node.second_screen_host_support())),
+            Request::Support => {
+                #[cfg(windows)]
+                if let Some(service) = self
+                    .service
+                    .as_ref()
+                    .filter(|service| service.states.borrow().display_lease_supported)
+                {
+                    let backend = kd_agent::display_lease::backend(
+                        service.client.clone(),
+                        service.states.clone(),
+                    )
+                    .await;
+                    node.set_second_screen_service_backend(Some(backend));
+                }
+                Ok(support_value(node.second_screen_host_support()))
+            }
+            Request::DriverState | Request::InstallDriver | Request::RemoveDriver => unreachable!(),
             Request::PreferredSide { fingerprint } => Ok(json!(side_name(
                 node.second_screen_preference(&fingerprint).0
             ))),
@@ -443,6 +559,18 @@ impl Root {
         };
         let _ = reply.send(result.map(|value| value.to_string()));
     }
+}
+
+fn driver_unavailable() -> BridgeError {
+    BridgeError::new(
+        "virtualDisplayUnavailable",
+        "The installed virtual display driver package is unavailable",
+    )
+}
+
+#[cfg(windows)]
+fn driver_busy() -> BridgeError {
+    BridgeError::new("busy", "A virtual display driver operation is in progress")
 }
 
 impl Bridge {

@@ -99,6 +99,7 @@ def main() -> None:
         shutil.copy2(ROOT / "deploy/windows" / name, stage / name)
     driver_package = env.get("KD_VIRTUAL_DISPLAY_DIR")
     if driver_package:
+        # The installed driver manager checks catalog trust and can sign the bundled catalog locally.
         driver_source = Path(driver_package).resolve()
         driver_stage = stage / "virtual-display"
         driver_stage.mkdir()
