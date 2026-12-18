@@ -100,6 +100,16 @@ fn cancels_an_independent_sender_during_connection() {
 #[cfg(feature = "screen")]
 #[tokio::test]
 async fn broadcast_entry_authenticates_and_decodes_on_the_receiver() {
+    // The receiver only accepts casts it can decode in hardware, so a machine
+    // without such a decoder refuses even the wrong code as unsupported.
+    let h264 = kd_codec::CodecInfo {
+        kind: kd_codec::CodecKind::H264,
+        hardware: true,
+    };
+    if !kd_codec::available_decoders().contains(&h264) {
+        eprintln!("hardware H.264 decoding unavailable");
+        return;
+    }
     timeout(
         Duration::from_secs(25),
         LocalSet::new().run_until(async {
