@@ -156,7 +156,7 @@ class _SupportBanner extends StatelessWidget {
             style: OutlinedButton.styleFrom(
               minimumSize: const Size(0, KdTokens.compactControlHeight),
             ),
-            onPressed: HomeNavigation.openSettings,
+            onPressed: () => HomeNavigation.openSettings(at: info.settingsItem),
             child: Text(l.secondSupportOpenSettings),
           ),
       ],

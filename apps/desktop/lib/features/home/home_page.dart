@@ -109,7 +109,7 @@ class _HomePageState extends State<HomePage> {
                     HomeRoute.settings => ColoredBox(
                       key: const ValueKey('settings'),
                       color: context.kd.canvas,
-                      child: const SettingsPage(onBack: HomeNavigation.openHome),
+                      child: const SettingsPage(onBack: HomeNavigation.closeSettings),
                     ),
                     HomeRoute.nearby => ColoredBox(
                       key: const ValueKey('nearby'),

@@ -7,8 +7,10 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
+import '../home/home_navigation.dart' show SettingsItem;
 import '../home/home_styles.dart';
 import '../home/host_support.dart' show isLinuxDesktop;
+import 'settings_anchor.dart';
 import 'settings_errors.dart';
 import 'settings_lock.dart';
 import 'settings_widgets.dart';
@@ -164,17 +166,20 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
               // for second screens are one switch, where there is a way to make them.
               if (defaultTargetPlatform == TargetPlatform.macOS ||
                   defaultTargetPlatform == TargetPlatform.windows)
-                _SwitchTile(
-                  switchKey: const ValueKey('settings-remote-virtual-displays'),
-                  title: defaultTargetPlatform == TargetPlatform.windows
-                      ? l.settingsHostSecRemoteVirtualTitleWindows
-                      : l.settingsHostSecRemoteVirtualTitle,
-                  hint: defaultTargetPlatform == TargetPlatform.windows
-                      ? l.settingsHostSecRemoteVirtualHintWindows
-                      : l.settingsHostSecRemoteVirtualHint,
-                  value: s.allowRemoteVirtualDisplays,
-                  managed: s.managed.contains('allowRemoteVirtualDisplays'),
-                  onChanged: (v) => _apply((s) => s.copyWith(allowRemoteVirtualDisplays: v)),
+                SettingsAnchor(
+                  item: SettingsItem.remoteVirtualDisplays,
+                  child: _SwitchTile(
+                    switchKey: const ValueKey('settings-remote-virtual-displays'),
+                    title: defaultTargetPlatform == TargetPlatform.windows
+                        ? l.settingsHostSecRemoteVirtualTitleWindows
+                        : l.settingsHostSecRemoteVirtualTitle,
+                    hint: defaultTargetPlatform == TargetPlatform.windows
+                        ? l.settingsHostSecRemoteVirtualHintWindows
+                        : l.settingsHostSecRemoteVirtualHint,
+                    value: s.allowRemoteVirtualDisplays,
+                    managed: s.managed.contains('allowRemoteVirtualDisplays'),
+                    onChanged: (v) => _apply((s) => s.copyWith(allowRemoteVirtualDisplays: v)),
+                  ),
                 ),
               if (defaultTargetPlatform == TargetPlatform.macOS) const _MatchRestoreTile(),
             ],
