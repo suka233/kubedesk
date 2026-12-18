@@ -902,8 +902,9 @@ pub async fn serve_native(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     pattern: Option<(u32, u32)>,
     input_pipe: Option<(String, u32)>,
+    data_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    let logs = crate::diagnostics::init_helper()?;
+    let logs = crate::diagnostics::init_helper(data_dir)?;
     if pattern.is_none() {
         kd_core::internal::kd_capture::windows::virtual_display::start_console_worker();
     }
@@ -933,7 +934,7 @@ pub async fn serve_native(
                     })
                 };
                 if let Err(error) = run() {
-                    tracing::debug!(%error, "desktop input worker stopped");
+                    tracing::warn!(%error, "desktop input worker stopped");
                 }
             })?;
         Some((stop, worker))

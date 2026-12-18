@@ -401,6 +401,7 @@ void main() {
         KdErrorCode.secondScreenDisabled: 'Virtual displays are turned off',
         KdErrorCode.secondScreenPolicyDenied: 'Second screens are turned off by policy',
         KdErrorCode.secondScreenBusy: 'Already in use',
+        KdErrorCode.secondScreenDisplayFailed: "Couldn't add a virtual display",
         KdErrorCode.castReceiveDisabled: "The other device hasn't enabled receiving casts",
         KdErrorCode.secondScreenRejected: 'The other side declined',
         KdErrorCode.nearAppClosed: "KubeDesk isn't open on the other computer",
@@ -460,7 +461,7 @@ void main() {
     testWidgets('tells whose it is, where it sits and its size, and moves it', (tester) async {
       final (fake, session) = await live(tester);
       expect(find.text('Kitchen Tablet is a second screen of this computer'), findsOneWidget);
-      expect(find.textContaining('Left of the main screen · 2560 × 1440'), findsOneWidget);
+      expect(find.textContaining('Left · 2560 × 1440'), findsOneWidget);
       expect(find.text('In use'), findsOneWidget);
 
       await tester.tap(find.byKey(ValueKey('second-side-${session.id}')));
@@ -479,14 +480,14 @@ void main() {
       fake.connect(width: 2732, height: 2048, refreshHz: 120);
       await flush(tester);
       expect(
-        find.textContaining('Right of the main screen · 2732 × 2048 · 120 Hz'),
+        find.textContaining('Right · 2732 × 2048 · 120 Hz'),
         findsOneWidget,
       );
     });
 
     testWidgets('has no rate where the computer does not say one', (tester) async {
       final (_, _) = await live(tester);
-      expect(find.textContaining('Left of the main screen · 2560 × 1440'), findsOneWidget);
+      expect(find.textContaining('Left · 2560 × 1440'), findsOneWidget);
       expect(find.textContaining(' Hz'), findsNothing);
     });
 
@@ -664,6 +665,7 @@ void main() {
       KdErrorCode.secondScreenDisabled,
       KdErrorCode.secondScreenPolicyDenied,
       KdErrorCode.secondScreenBusy,
+      KdErrorCode.secondScreenDisplayFailed,
       KdErrorCode.secondScreenRejected,
       KdErrorCode.secondScreenUnsupported,
       KdErrorCode.nearAppClosed,

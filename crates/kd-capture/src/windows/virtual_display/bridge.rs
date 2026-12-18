@@ -54,6 +54,18 @@ const PLACE: u32 = 5;
 const SCALE: u32 = 6;
 const MAX_ID_BYTES: usize = 512;
 
+fn operation(command: u32) -> &'static str {
+    match command {
+        CREATE => "create",
+        DISPLAY => "read display",
+        RESIZE => "resize",
+        RELEASE => "release",
+        PLACE => "place",
+        SCALE => "set scale",
+        _ => "unknown",
+    }
+}
+
 fn pipe_name(session: u32) -> Vec<u16> {
     format!(r"\\.\pipe\KubeDesk.VirtualDisplay.1.{session}")
         .encode_utf16()
@@ -264,7 +276,7 @@ fn placement(value: u32) -> Result<Placement> {
 fn serve(mut file: File) -> io::Result<()> {
     let [version, command, slot, width, height, hz, flags] = read_words::<28, 7>(&mut file)?;
     if version != VERSION || command != CREATE || flags > 7 {
-        return send(&mut file, Err(invalid_request()));
+        return send(&mut file, command, Err(invalid_request()));
     }
     let options = Options {
         mode: mode(width, height, hz),
@@ -274,13 +286,13 @@ fn serve(mut file: File) -> io::Result<()> {
     };
     let mut display = match LocalDisplay::create(options) {
         Ok(display) => display,
-        Err(error) => return send(&mut file, Err(error)),
+        Err(error) => return send(&mut file, command, Err(error)),
     };
-    send(&mut file, Ok(None))?;
+    send(&mut file, command, Ok(None))?;
     loop {
         let [version, command, _, width, height, hz, _] = read_words::<28, 7>(&mut file)?;
         if version != VERSION || !in_console() {
-            return send(&mut file, Err(CaptureError::Unsupported));
+            return send(&mut file, command, Err(CaptureError::Unsupported));
         }
         let result = match command {
             DISPLAY => display.display().map(Some),
@@ -292,12 +304,11 @@ fn serve(mut file: File) -> io::Result<()> {
                 .and_then(|side| display.place(side))
                 .map(|()| None),
             SCALE if (25..=1600).contains(&width) => display.set_scale(width).map(|()| None),
-            RELEASE => return send(&mut file, display.release().map(|()| None)),
-            _ => break,
+            RELEASE => return send(&mut file, command, display.release().map(|()| None)),
+            _ => return send(&mut file, command, Err(invalid_request())),
         };
-        send(&mut file, result)?;
+        send(&mut file, command, result)?;
     }
-    send(&mut file, Err(invalid_request()))
 }
 
 fn invalid_request() -> CaptureError {
@@ -310,7 +321,7 @@ fn read_words<const BYTES: usize, const WORDS: usize>(file: &mut File) -> io::Re
     Ok(decode(bytes))
 }
 
-fn send(file: &mut File, result: Result<Option<DisplayInfo>>) -> io::Result<()> {
+fn send(file: &mut File, command: u32, result: Result<Option<DisplayInfo>>) -> io::Result<()> {
     let mut fields = [0; 9];
     let mut names = String::new();
     match result {
@@ -339,7 +350,7 @@ fn send(file: &mut File, result: Result<Option<DisplayInfo>>) -> io::Result<()> 
                 CaptureError::VirtualDisplayLimit => 3,
                 CaptureError::InvalidInput(_) => 4,
                 _ => {
-                    tracing::warn!(%error, "virtual display console operation failed");
+                    tracing::warn!(operation = operation(command), %error, "virtual display console operation failed");
                     5
                 }
             };
@@ -408,8 +419,11 @@ impl Client {
     }
 
     fn request(&mut self, request: [u32; 7]) -> Result<Option<DisplayInfo>> {
+        let operation = operation(request[1]);
         let io_error = |error: io::Error| {
-            CaptureError::Platform(format!("virtual display console pipe: {error}"))
+            CaptureError::Platform(format!(
+                "virtual display console pipe ({operation}): {error}"
+            ))
         };
         self.0
             .write_all(&encode::<7, 28>(request))
@@ -423,9 +437,9 @@ impl Client {
             3 => return Err(CaptureError::VirtualDisplayLimit),
             4 => return Err(invalid_request()),
             _ => {
-                return Err(CaptureError::Platform(
-                    "virtual display console operation failed".into(),
-                ));
+                return Err(CaptureError::Platform(format!(
+                    "virtual display console operation failed ({operation})"
+                )));
             }
         }
         if length == 0 {

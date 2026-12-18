@@ -168,10 +168,7 @@ void main() {
       expect(find.byKey(const ValueKey('second-connect')), findsNothing);
       await _show(tester, find.byKey(const ValueKey('nearby-second-screen')));
       expect(find.text('This device is a second screen of Studio workstation'), findsOneWidget);
-      expect(
-        find.textContaining('In use · Below of the main screen · 2560 × 1440'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('In use · Below · 2560 × 1440'), findsOneWidget);
     });
 
     testWidgets('takes an ID that was typed, and asks for one when there is none', (tester) async {
@@ -290,6 +287,7 @@ void main() {
       KdErrorCode.secondScreenDisabled: ('Virtual displays are turned off', true),
       KdErrorCode.secondScreenPolicyDenied: ('Second screens are turned off by policy', false),
       KdErrorCode.secondScreenBusy: ('Already in use', true),
+      KdErrorCode.secondScreenDisplayFailed: ("Couldn't add a virtual display", true),
       KdErrorCode.secondScreenRejected: ('The other side declined', true),
       KdErrorCode.secondScreenUnsupported: ('Second screens are not supported here', false),
       KdErrorCode.nearAppClosed: ("KubeDesk isn't open on the other computer", true),
@@ -390,7 +388,7 @@ void main() {
       await tester.pumpAndSettle();
       await _show(tester, find.byKey(const ValueKey('nearby-second-screen')));
       expect(
-        find.textContaining('Right of the main screen · 2732 × 2048 · 120 Hz'),
+        find.textContaining('Right · 2732 × 2048 · 120 Hz'),
         findsOneWidget,
       );
     });

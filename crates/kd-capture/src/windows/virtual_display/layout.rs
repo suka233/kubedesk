@@ -20,11 +20,11 @@ pub(super) struct Config {
     modes: Vec<DISPLAYCONFIG_MODE_INFO>,
 }
 
-fn display_error(code: u32) -> CaptureError {
+fn display_error(operation: &str, code: u32) -> CaptureError {
     if code == ERROR_ACCESS_DENIED.0 {
         CaptureError::PermissionDenied
     } else {
-        CaptureError::Platform(format!("Windows display configuration returned {code}"))
+        CaptureError::Platform(format!("{operation} returned {code}"))
     }
 }
 
@@ -72,7 +72,7 @@ fn query_target<T>(data: &mut T) -> Result<()> {
     if code == 0 {
         Ok(())
     } else {
-        Err(display_error(code as u32))
+        Err(display_error("DisplayConfigGetDeviceInfo", code as u32))
     }
 }
 
@@ -104,7 +104,7 @@ impl Config {
             // SAFETY: Both output counts are writable.
             let code = unsafe { GetDisplayConfigBufferSizes(flags, &mut paths, &mut modes) };
             if code != ERROR_SUCCESS {
-                return Err(display_error(code.0));
+                return Err(display_error("GetDisplayConfigBufferSizes", code.0));
             }
             let mut config = Self {
                 paths: vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize],
@@ -125,7 +125,7 @@ impl Config {
                 continue;
             }
             if code != ERROR_SUCCESS {
-                return Err(display_error(code.0));
+                return Err(display_error("QueryDisplayConfig", code.0));
             }
             config.paths.truncate(paths as usize);
             config.modes.truncate(modes as usize);
@@ -234,7 +234,7 @@ impl Config {
         let checked =
             unsafe { SetDisplayConfig(Some(&self.paths), Some(&self.modes), flags | SDC_VALIDATE) };
         if checked != 0 {
-            return Err(display_error(checked as u32));
+            return Err(display_error("SetDisplayConfig validation", checked as u32));
         }
         // SAFETY: Both arrays remain valid throughout the call. The change is session-local.
         let code =
@@ -242,7 +242,7 @@ impl Config {
         if code == 0 {
             Ok(())
         } else {
-            Err(display_error(code as u32))
+            Err(display_error("SetDisplayConfig apply", code as u32))
         }
     }
 
@@ -382,7 +382,11 @@ pub(super) fn place_active(endpoint: Endpoint, placement: Placement) -> Result<(
         .position(|item| item.id == endpoint.target)
         .ok_or_else(|| CaptureError::DisplayNotFound(endpoint.display.slot.to_string()))?;
     let mut display = items.remove(index);
-    display.origin = place(&items, placement, (display.width, display.height));
+    let origin = place(&items, placement, (display.width, display.height));
+    if display.origin == origin {
+        return Ok(());
+    }
+    display.origin = origin;
     items.push(display);
     config.positions(&items);
     config.apply(false).or_else(|_| config.apply(true))
@@ -457,6 +461,6 @@ pub(super) fn set_scale(endpoint: Endpoint, scale: u32) -> Result<()> {
     if status == 0 {
         Ok(())
     } else {
-        Err(display_error(status as u32))
+        Err(display_error("DisplayConfigSetDeviceInfo", status as u32))
     }
 }

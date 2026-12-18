@@ -5624,12 +5624,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String secondSessionSideRate(String side, int width, int height, int rate) {
-    return '主屏$side · $width × $height · $rate Hz';
+    return '$side · $width × $height · $rate Hz';
   }
 
   @override
   String secondSessionSide(String side, int width, int height) {
-    return '主屏$side · $width × $height';
+    return '$side · $width × $height';
   }
 
   @override
@@ -5678,13 +5678,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get secondSideMain => '主屏';
 
   @override
-  String get secondSideHostPrompt => '副屏放在这台电脑主屏的哪一侧';
+  String get secondSideHostPrompt => '在这台电脑的显示布局中选择一个方向';
 
   @override
-  String get secondSideDisplayPrompt => '这台设备放在对方主屏的哪一侧';
+  String get secondSideDisplayPrompt => '在对方电脑的显示布局中选择一个方向';
 
   @override
-  String get secondSideHint => '鼠标从这条边移出去，就会到副屏上。';
+  String get secondSideHint => '这个方向上的其他屏幕可能会排在主屏和副屏之间。';
 
   @override
   String get secondSupportNoDriverTitle => '还没有安装虚拟显示驱动';
@@ -5814,6 +5814,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get secondErrorBusyBody => '那台电脑或设备正在用于另一块副屏。稍后再试。';
+
+  @override
+  String get secondErrorDisplayFailedTitle => '未能添加虚拟屏';
+
+  @override
+  String get secondErrorDisplayFailedBody => '请稍后重试。';
 
   @override
   String get secondErrorRejectedTitle => '对方拒绝了';

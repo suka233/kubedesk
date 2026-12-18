@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+use std::sync::{Arc, Mutex, mpsc::SyncSender};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -7,6 +9,8 @@ use tracing_subscriber::EnvFilter;
 
 #[cfg(windows)]
 pub(crate) const LOG_LIMIT: u64 = 8 * 1024 * 1024;
+#[cfg(any(windows, test))]
+pub(crate) const HELPER_LOG: &str = "desktop-helper.log";
 
 pub(crate) fn filter(directives: &str) -> EnvFilter {
     // A target-specific directive should not suppress the service's lifecycle logs.
@@ -75,7 +79,6 @@ impl Write for LogFile {
 
 #[cfg(windows)]
 pub(crate) fn init_file(directory: &Path) -> anyhow::Result<()> {
-    use std::sync::Mutex;
     let writer = LogFile::open(&directory.join("agent.log"), LOG_LIMIT)?;
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -86,38 +89,73 @@ pub(crate) fn init_file(directory: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-pub(crate) fn init_helper() -> anyhow::Result<std::sync::mpsc::Receiver<String>> {
-    use std::sync::mpsc::{SyncSender, sync_channel};
-    struct PipeLog(SyncSender<String>);
-    impl Write for PipeLog {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            let prefix = &bytes[..bytes.len().min(4096)];
-            let _ = self
-                .0
-                .try_send(String::from_utf8_lossy(prefix).into_owned());
-            Ok(bytes.len())
-        }
+#[cfg(any(windows, test))]
+#[derive(Clone)]
+struct HelperLog {
+    file: Option<Arc<Mutex<LogFile>>>,
+    pipe: SyncSender<String>,
+}
 
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+#[cfg(any(windows, test))]
+impl Write for HelperLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(file) = &self.file
+            && let Err(error) = file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .write_all(bytes)
+        {
+            let _ = self
+                .pipe
+                .try_send(format!("could not write desktop helper log: {error}"));
         }
+        let prefix = &bytes[..bytes.len().min(4096)];
+        let _ = self
+            .pipe
+            .try_send(String::from_utf8_lossy(prefix).into_owned());
+        Ok(bytes.len())
     }
 
-    let (sender, receiver) = sync_channel(crate::protocol::MAX_HELPER_DIAGNOSTICS);
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn init_helper(
+    directory: Option<&Path>,
+) -> anyhow::Result<std::sync::mpsc::Receiver<String>> {
+    let file = directory.map(|dir| LogFile::open(&dir.join(HELPER_LOG), LOG_LIMIT));
+    let (file, error) = match file {
+        Some(Ok(file)) => (Some(Arc::new(Mutex::new(file))), None),
+        Some(Err(error)) => (None, Some(error)),
+        None => (None, None),
+    };
+
+    let (pipe, receiver) = std::sync::mpsc::sync_channel(crate::protocol::MAX_HELPER_DIAGNOSTICS);
+    let writer = HelperLog { file, pipe };
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_env_filter(filter(&std::env::var("RUST_LOG").unwrap_or_default()))
-        .with_writer(move || PipeLog(sender.clone()))
+        .with_writer(move || writer.clone())
         .finish();
     tracing::subscriber::set_global_default(subscriber)?;
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let thread = std::thread::current();
+        tracing::error!(thread = thread.name().unwrap_or("unnamed"), %panic, "desktop helper panicked");
+        previous(panic);
+    }));
+    if let Some(error) = error {
+        tracing::warn!(%error, "could not open desktop helper log");
+    }
+    tracing::info!(pid = std::process::id(), "desktop helper starting");
     Ok(receiver)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     #[test]
     fn service_lifecycle_is_logged_with_empty_or_target_only_directives() {
@@ -157,5 +195,26 @@ mod tests {
         file.write_all(b"third entry\n").unwrap();
         assert_eq!(fs::read(&previous).unwrap(), b"second\n");
         assert_eq!(fs::read(&active).unwrap(), b"third entry\n");
+    }
+
+    #[test]
+    fn helper_log_keeps_writing_when_the_diagnostic_pipe_queue_is_full() {
+        let directory = tempfile::tempdir().unwrap();
+        let active = directory.path().join(HELPER_LOG);
+        let (pipe, receiver) = std::sync::mpsc::sync_channel(1);
+        let mut writer = HelperLog {
+            file: Some(Arc::new(Mutex::new(LogFile::open(&active, 20).unwrap()))),
+            pipe,
+        };
+        writer.write_all(b"helper starting\n").unwrap();
+        writer.write_all(b"helper panicked\n").unwrap();
+
+        assert_eq!(receiver.try_recv().unwrap(), "helper starting\n");
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(fs::read(&active).unwrap(), b"helper panicked\n");
+        assert_eq!(
+            fs::read(active.with_extension("log.1")).unwrap(),
+            b"helper starting\n"
+        );
     }
 }

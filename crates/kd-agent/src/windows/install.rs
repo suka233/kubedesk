@@ -43,6 +43,8 @@ fn require_service_data_directory(directory: &Path) -> Result<()> {
             "state.lock",
             "agent.log",
             "agent.log.1",
+            crate::diagnostics::HELPER_LOG,
+            "desktop-helper.log.1",
             "agent.toml",
             "agent-audit.jsonl",
             "recordings",

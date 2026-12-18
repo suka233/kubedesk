@@ -20,7 +20,7 @@ use crate::{
 const QUEUE_CAPACITY: usize = 64;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const RELEASE_TIMEOUT: Duration = Duration::from_millis(300);
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const KVM_TIMEOUT: Duration = Duration::from_millis(300);
 
 type Reply = io::Result<Packet<Response>>;
@@ -70,7 +70,7 @@ pub(crate) fn call(
     call_with_deadline(sender, packet, None)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn call_kvm(input: &queue::Sender<Call>, packet: Packet<Request>) -> Reply {
     call_with_deadline(input, packet, Some(Instant::now() + KVM_TIMEOUT))
 }
@@ -269,16 +269,16 @@ async fn serve_input(
             call.finish(Err(error));
             break;
         }
-        let wait = call.expires.map_or(REQUEST_TIMEOUT, |at| {
-            at.saturating_duration_since(Instant::now())
-        });
-        if wait.is_zero() {
+        if call.expires.is_some_and(|at| Instant::now() >= at) {
             call.finish(Err(io::ErrorKind::TimedOut.into()));
             continue;
         }
-        let result = exchange(&mut stream, &call.packet, helper, wait).await;
-        if result.is_err() {
+        // A display change can hold up the helper past the KVM caller's deadline.
+        // Once sent, read the complete reply before reusing this ordered pipe.
+        let result = exchange(&mut stream, &call.packet, helper, REQUEST_TIMEOUT).await;
+        if let Err(error) = &result {
             // Close a pipe whose framing or request outcome is uncertain.
+            tracing::warn!(session = helper.0, pid = helper.1, %error, "desktop helper input pipe failed");
             call.finish(result);
             return;
         }

@@ -331,6 +331,31 @@ mod tests {
     }
 
     #[test]
+    fn places_right_beyond_a_portrait_display_offset_from_the_primary() {
+        let items = [
+            LayoutItem {
+                width: 3840,
+                height: 2160,
+                ..item(1, 0, 0)
+            },
+            LayoutItem {
+                width: 2160,
+                height: 3840,
+                ..item(2, 5760, -341)
+            },
+            LayoutItem {
+                width: 3840,
+                height: 1620,
+                ..item(3, 1085, 3240)
+            },
+        ];
+        assert_eq!(
+            place(&items, Placement::Right, (2400, 3840)),
+            Point { x: 7920, y: 0 }
+        );
+    }
+
+    #[test]
     fn restores_positions_with_display_changes() {
         let recorded =
             Arrangement::record(vec![item(1, 0, 0), item(2, -1920, 0), item(3, 0, -1080)]);

@@ -3396,12 +3396,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String secondSessionSideRate(String side, int width, int height, int rate) {
-    return '$side of the main screen · $width × $height · $rate Hz';
+    return '$side · $width × $height · $rate Hz';
   }
 
   @override
   String secondSessionSide(String side, int width, int height) {
-    return '$side of the main screen · $width × $height';
+    return '$side · $width × $height';
   }
 
   @override
@@ -3447,11 +3447,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get secondSideMain => 'Main screen';
 
   @override
-  String get secondSideDisplayPrompt =>
-      'Where this device sits next to the main screen of that computer';
+  String get secondSideDisplayPrompt => 'Choose a direction in the other computer’s display layout';
 
   @override
-  String get secondSideHint => 'Moving the pointer across that edge takes it to the second screen.';
+  String get secondSideHint =>
+      'Other displays in that direction may sit between the main screen and the second screen.';
 
   @override
   String get secondBecomeDialogTitle => 'Be the second screen of a computer';
@@ -3518,6 +3518,12 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get secondErrorBusyBody =>
       'That computer or device is busy with another second screen. Try again in a moment.';
+
+  @override
+  String get secondErrorDisplayFailedTitle => 'Couldn\'t add a virtual display';
+
+  @override
+  String get secondErrorDisplayFailedBody => 'Try again in a moment.';
 
   @override
   String get secondErrorRejectedTitle => 'The other side declined';

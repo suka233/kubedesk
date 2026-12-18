@@ -30,9 +30,7 @@ Map<KdSide, String> sideLabels(AppLocalizations l) => {
 
 String sideLabel(AppLocalizations l, SecondScreenSide side) => sideLabels(l)[kdSideOf(side)]!;
 
-/// What a second screen is doing, in a word or two.
-/// Where a second screen sits and how big it is, with its refresh rate when the computer says
-/// it ("Right of the main screen · 2732 × 2048 · 120 Hz").
+/// The placement direction and the display mode reported by the host.
 String secondSessionDetail(AppLocalizations l, SecondScreenSession screen) {
   final rate = screen.refreshHz;
   final side = sideLabel(l, screen.side);
@@ -114,6 +112,13 @@ SecondErrorInfo describeSecondError(AppLocalizations l, Object error, {required 
         tone: KdTone.warning,
         title: l.secondErrorBusyTitle,
         body: l.secondErrorBusyBody,
+      );
+    case KdErrorCode.secondScreenDisplayFailed:
+      return SecondErrorInfo(
+        icon: Icons.monitor_outlined,
+        tone: KdTone.warning,
+        title: l.secondErrorDisplayFailedTitle,
+        body: l.secondErrorDisplayFailedBody,
       );
     case KdErrorCode.secondScreenRejected:
       return SecondErrorInfo(

@@ -114,8 +114,10 @@ pub fn main() -> Result<()> {
                     &mut stream,
                     args.helper_pattern,
                     args.input_pipe.map(|name| (name, parent)),
+                    args.data_dir.as_deref(),
                 )
                 .await
+                .inspect_err(|error| tracing::error!(%error, "desktop helper failed"))
             });
         }
         let data_directory = || kd_agent::config::data_directory(args.data_dir.clone());

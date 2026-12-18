@@ -12,6 +12,7 @@ abstract final class KdErrorCode {
   static const secondScreenDisabled = 'secondScreenDisabled';
   static const secondScreenPolicyDenied = 'secondScreenPolicyDenied';
   static const secondScreenBusy = 'secondScreenBusy';
+  static const secondScreenDisplayFailed = 'secondScreenDisplayFailed';
   static const secondScreenRejected = 'secondScreenRejected';
   static const castUnreachable = 'castUnreachable';
   static const nearAppClosed = 'nearAppClosed';

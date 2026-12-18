@@ -58,10 +58,20 @@ fn status(error: CaptureError) -> Status {
         CaptureError::VirtualDisplayLimit => Status::Busy,
         CaptureError::Unsupported => Status::Unsupported,
         error => {
-            tracing::warn!(%error, "could not configure the second screen");
-            Status::Rejected
+            tracing::warn!(%error, "second-screen virtual display operation failed");
+            Status::DisplayFailed
         }
     }
+}
+
+#[cfg(all(
+    any(windows, target_os = "macos"),
+    feature = "screen",
+    feature = "input"
+))]
+fn worker_failed(error: tokio::task::JoinError) -> Status {
+    tracing::warn!(%error, "second-screen virtual display worker failed");
+    Status::DisplayFailed
 }
 
 #[cfg(any(
@@ -144,7 +154,7 @@ impl Backend for Native {
                 ))
             })
             .await
-            .map_err(|_| Status::Rejected)??;
+            .map_err(worker_failed)??;
             Ok((Box::new(lease), info))
         }
         #[cfg(all(windows, feature = "screen", feature = "input"))]
@@ -163,7 +173,7 @@ impl Backend for Native {
                 ))
             })
             .await
-            .map_err(|_| Status::Rejected)??;
+            .map_err(worker_failed)??;
             Ok((Box::new(lease), info))
         }
         #[cfg(not(all(
@@ -289,7 +299,7 @@ impl Lease for NativeLease {
     }
 
     async fn configure(&mut self, screen: Screen, side: Side) -> Result<DisplayInfo, Status> {
-        let mut display = self.display.take().ok_or(Status::Rejected)?;
+        let mut display = self.display.take().ok_or(Status::DisplayFailed)?;
         let (display, result, refresh_hz) = tokio::task::spawn_blocking(move || {
             let result = Self::configure_display(&mut display, screen, side);
             #[cfg(target_os = "macos")]
@@ -299,7 +309,7 @@ impl Lease for NativeLease {
             (display, result, refresh_hz)
         })
         .await
-        .map_err(|_| Status::Rejected)?;
+        .map_err(worker_failed)?;
         self.display = Some(display);
         if result.is_ok() {
             self.refresh_hz = refresh_hz;
@@ -334,6 +344,21 @@ impl Drop for NativeLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        feature = "screen",
+        feature = "input"
+    ))]
+    #[test]
+    fn local_display_failure_has_its_own_status() {
+        assert_eq!(
+            status(CaptureError::Platform("virtual display pipe closed".into())),
+            Status::DisplayFailed
+        );
+        assert_eq!(status(CaptureError::VirtualDisplayLimit), Status::Busy);
+        assert_eq!(status(CaptureError::Unsupported), Status::Unsupported);
+    }
 
     #[test]
     fn caps_large_modes_and_keeps_orientation_and_aspect() {

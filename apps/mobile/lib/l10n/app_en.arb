@@ -2220,7 +2220,7 @@
       }
     }
   },
-  "secondSessionSideRate": "{side} of the main screen · {width} × {height} · {rate} Hz",
+  "secondSessionSideRate": "{side} · {width} × {height} · {rate} Hz",
   "@secondSessionSideRate": {
     "placeholders": {
       "side": {
@@ -2237,7 +2237,7 @@
       }
     }
   },
-  "secondSessionSide": "{side} of the main screen · {width} × {height}",
+  "secondSessionSide": "{side} · {width} × {height}",
   "@secondSessionSide": {
     "placeholders": {
       "side": {
@@ -2265,8 +2265,8 @@
   "secondSideTop": "Above",
   "secondSideBottom": "Below",
   "secondSideMain": "Main screen",
-  "secondSideDisplayPrompt": "Where this device sits next to the main screen of that computer",
-  "secondSideHint": "Moving the pointer across that edge takes it to the second screen.",
+  "secondSideDisplayPrompt": "Choose a direction in the other computer’s display layout",
+  "secondSideHint": "Other displays in that direction may sit between the main screen and the second screen.",
   "secondBecomeDialogTitle": "Be the second screen of a computer",
   "secondBecomeComputer": "Computer",
   "secondBecomeIdLabel": "Device ID or address",
@@ -2300,6 +2300,8 @@
   "secondErrorPolicyBody": "An administrator has turned off second screens. Contact your administrator.",
   "secondErrorBusyTitle": "Already in use",
   "secondErrorBusyBody": "That computer or device is busy with another second screen. Try again in a moment.",
+  "secondErrorDisplayFailedTitle": "Couldn't add a virtual display",
+  "secondErrorDisplayFailedBody": "Try again in a moment.",
   "secondErrorRejectedTitle": "The other side declined",
   "secondErrorRejectedBody": "They tapped Decline, or didn't answer in time. Talk to them first, then try again.",
   "secondErrorUnsupportedTitle": "Second screens are not supported here",

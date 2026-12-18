@@ -612,6 +612,33 @@ impl Child {
         // SAFETY: process remains owned while queried.
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
+
+    pub(super) fn finish(self) -> io::Result<(u32, bool)> {
+        let Self {
+            process, _job: job, ..
+        } = self;
+        let handle = process.as_raw_handle();
+        // The broker has closed the pipes. Give the helper time to exit on its own.
+        // SAFETY: The owned process handle remains valid across both waits.
+        let job_closed_while_running = match unsafe { WaitForSingleObject(handle, 100) } {
+            WAIT_OBJECT_0 => false,
+            WAIT_TIMEOUT => true,
+            _ => return Err(io::Error::last_os_error()),
+        };
+        drop(job);
+        if job_closed_while_running {
+            // SAFETY: The process handle is still owned after its job is closed.
+            match unsafe { WaitForSingleObject(handle, 500) } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => return Err(io::ErrorKind::TimedOut.into()),
+                _ => return Err(io::Error::last_os_error()),
+            }
+        }
+        let mut code = 0;
+        // SAFETY: The process handle is signaled and the output is writable.
+        check(unsafe { GetExitCodeProcess(handle, &mut code) })?;
+        Ok((code, job_closed_while_running))
+    }
 }
 
 pub fn spawn(
@@ -621,6 +648,7 @@ pub fn spawn(
     session: u32,
     token: &Token,
     input_pipe: Option<&str>,
+    data_dir: Option<&Path>,
 ) -> io::Result<Child> {
     // SAFETY: no name or security attributes; handle remains local to the service.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
@@ -651,6 +679,10 @@ pub fn spawn(
     if let Some(name) = input_pipe {
         arguments.push("--input-pipe".into());
         arguments.push(name.into());
+    }
+    if let Some(directory) = data_dir {
+        arguments.push("--data-dir".into());
+        arguments.push(directory.to_string_lossy().into_owned());
     }
     let current = Token::current()?;
     if !current.is_system()? {

@@ -4235,7 +4235,7 @@
       }
     }
   },
-  "secondSessionSideRate": "{side} of the main screen · {width} × {height} · {rate} Hz",
+  "secondSessionSideRate": "{side} · {width} × {height} · {rate} Hz",
   "@secondSessionSideRate": {
     "placeholders": {
       "side": {
@@ -4252,7 +4252,7 @@
       }
     }
   },
-  "secondSessionSide": "{side} of the main screen · {width} × {height}",
+  "secondSessionSide": "{side} · {width} × {height}",
   "@secondSessionSide": {
     "placeholders": {
       "side": {
@@ -4281,9 +4281,9 @@
   "secondSideTop": "Above",
   "secondSideBottom": "Below",
   "secondSideMain": "Main screen",
-  "secondSideHostPrompt": "Where it sits next to the main screen of this computer",
-  "secondSideDisplayPrompt": "Where this device sits next to the main screen of that computer",
-  "secondSideHint": "Moving the pointer across that edge takes it to the second screen.",
+  "secondSideHostPrompt": "Choose a direction in this computer’s display layout",
+  "secondSideDisplayPrompt": "Choose a direction in the other computer’s display layout",
+  "secondSideHint": "Other displays in that direction may sit between the main screen and the second screen.",
   "secondSupportNoDriverTitle": "The virtual display driver is not installed",
   "secondSupportNoDriverBody": "To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.",
   "secondSupportRemoteSessionTitle": "This is a Remote Desktop session",
@@ -4365,6 +4365,8 @@
   "secondErrorPolicyBody": "An administrator has turned off second screens. Contact your administrator.",
   "secondErrorBusyTitle": "Already in use",
   "secondErrorBusyBody": "That computer or device is busy with another second screen. Try again in a moment.",
+  "secondErrorDisplayFailedTitle": "Couldn't add a virtual display",
+  "secondErrorDisplayFailedBody": "Try again in a moment.",
   "secondErrorRejectedTitle": "The other side declined",
   "secondErrorRejectedBody": "They tapped Decline, or didn't answer in time. Talk to them first, then try again.",
   "secondErrorUnsupportedTitle": "Second screens are not supported here",

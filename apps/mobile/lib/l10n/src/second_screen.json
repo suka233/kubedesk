@@ -27,8 +27,8 @@
     }
   },
   "secondSessionSideRate": {
-    "en": "{side} of the main screen · {width} × {height} · {rate} Hz",
-    "zh": "主屏{side} · {width} × {height} · {rate} Hz",
+    "en": "{side} · {width} × {height} · {rate} Hz",
+    "zh": "{side} · {width} × {height} · {rate} Hz",
     "placeholders": {
       "side": "String",
       "width": "int",
@@ -37,8 +37,8 @@
     }
   },
   "secondSessionSide": {
-    "en": "{side} of the main screen · {width} × {height}",
-    "zh": "主屏{side} · {width} × {height}",
+    "en": "{side} · {width} × {height}",
+    "zh": "{side} · {width} × {height}",
     "placeholders": {
       "side": "String",
       "width": "int",
@@ -102,12 +102,12 @@
     "zh": "主屏"
   },
   "secondSideDisplayPrompt": {
-    "en": "Where this device sits next to the main screen of that computer",
-    "zh": "这台设备放在对方主屏的哪一侧"
+    "en": "Choose a direction in the other computer’s display layout",
+    "zh": "在对方电脑的显示布局中选择一个方向"
   },
   "secondSideHint": {
-    "en": "Moving the pointer across that edge takes it to the second screen.",
-    "zh": "鼠标从这条边移出去，就会到副屏上。"
+    "en": "Other displays in that direction may sit between the main screen and the second screen.",
+    "zh": "这个方向上的其他屏幕可能会排在主屏和副屏之间。"
   },
   "secondBecomeDialogTitle": {
     "en": "Be the second screen of a computer",
@@ -190,6 +190,14 @@
   "secondErrorBusyBody": {
     "en": "That computer or device is busy with another second screen. Try again in a moment.",
     "zh": "那台电脑或设备正在用于另一块副屏。稍后再试。"
+  },
+  "secondErrorDisplayFailedTitle": {
+    "en": "Couldn't add a virtual display",
+    "zh": "未能添加虚拟屏"
+  },
+  "secondErrorDisplayFailedBody": {
+    "en": "Try again in a moment.",
+    "zh": "请稍后重试。"
   },
   "secondErrorRejectedTitle": {
     "en": "The other side declined",

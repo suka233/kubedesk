@@ -1729,6 +1729,9 @@ fn core_error(error: kd_core::Error) -> Failure {
         kd_core::Error::Settings { code, .. } => code,
         kd_core::Error::Session(kd_session::Error::PermissionDenied) => "permission_denied",
         kd_core::Error::Session(kd_session::Error::RateLimited) => "rate_limited",
+        kd_core::Error::Session(kd_session::Error::SecondScreen(
+            kd_core::second_screen::Status::DisplayFailed,
+        )) => "secondScreenDisplayFailed",
         kd_core::Error::Session(kd_session::Error::Protocol(_)) => "invalid_argument",
         kd_core::Error::Session(kd_session::Error::Unavailable) => "unavailable",
         kd_core::Error::Session(kd_session::Error::NoActiveGroupVoice) => "no_active_group_voice",

@@ -7,6 +7,7 @@ use crate::{
 };
 use std::{
     future, io,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -34,7 +35,10 @@ struct ReadyDesktop {
 
 #[derive(Clone)]
 enum Destination {
-    Console(Arc<AtomicU64>),
+    Console {
+        epoch: Arc<AtomicU64>,
+        data_dir: PathBuf,
+    },
     Selected(Target),
     SameLogin {
         session: u32,
@@ -45,7 +49,7 @@ enum Destination {
 impl Destination {
     fn session(&self) -> io::Result<(u32, u64)> {
         match self {
-            Self::Console(epoch) => process::active_session()
+            Self::Console { epoch, .. } => process::active_session()
                 .map(|id| (id, epoch.load(Ordering::Acquire)))
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotConnected, "no active console session")
@@ -71,8 +75,12 @@ impl Destination {
 }
 
 impl Broker {
-    pub fn start(stop: Arc<AtomicBool>, epoch: Arc<AtomicU64>) -> io::Result<Arc<Self>> {
-        Self::start_for(stop, Destination::Console(epoch))
+    pub fn start(
+        stop: Arc<AtomicBool>,
+        epoch: Arc<AtomicU64>,
+        data_dir: PathBuf,
+    ) -> io::Result<Arc<Self>> {
+        Self::start_for(stop, Destination::Console { epoch, data_dir })
     }
 
     pub(super) fn for_session(stop: Arc<AtomicBool>, target: Target) -> io::Result<Arc<Self>> {
@@ -179,7 +187,7 @@ impl Rpc for Broker {
     }
     fn secure_attention(&self) -> io::Result<()> {
         match &self.destination {
-            Destination::Console(_) => process::secure_attention(),
+            Destination::Console { .. } => process::secure_attention(),
             Destination::Selected(target) => target.secure_attention(),
             Destination::SameLogin { .. } => Err(io::ErrorKind::PermissionDenied.into()),
         }
@@ -200,6 +208,20 @@ struct Attachment {
     pipes: Pipes<NamedPipeServer>,
     child: process::Child,
     login: (u32, u64),
+}
+
+pub(super) fn finish_child(session: u32, child: process::Child) {
+    let pid = child.pid;
+    match child.finish() {
+        Ok((code, job_closed_while_running)) => tracing::info!(
+            session,
+            pid,
+            exit_code = %format_args!("{code:#010x}"),
+            job_closed_while_running,
+            "desktop helper exited"
+        ),
+        Err(error) => tracing::info!(session, pid, %error, "desktop helper exit code unavailable"),
+    }
 }
 
 struct Supervisor {
@@ -225,10 +247,14 @@ impl Supervisor {
         self.disconnect().await;
         let login @ (session, epoch) = self.destination.session()?;
         let launch = async {
-            if let Destination::SameLogin { pattern, .. } = &self.destination {
-                pipe::launch_test(session, *pattern).await
-            } else {
-                pipe::launch_desktop(session, epoch).await
+            match &self.destination {
+                Destination::SameLogin { pattern, .. } => {
+                    pipe::launch_test(session, *pattern).await
+                }
+                Destination::Console { data_dir, .. } => {
+                    pipe::launch_desktop(session, epoch, Some(data_dir)).await
+                }
+                Destination::Selected(_) => pipe::launch_desktop(session, epoch, None).await,
             }
         };
         let connection = tokio::select! {
@@ -247,7 +273,7 @@ impl Supervisor {
         let initialize = async {
             self.destination.check_login(login)?;
             let mut codecs = Vec::new();
-            if matches!(self.destination, Destination::Console(_)) {
+            if matches!(self.destination, Destination::Console { .. }) {
                 let request = Packet::new(Request {
                     slot: 0,
                     command: Command::EncoderCodecs,
@@ -268,6 +294,7 @@ impl Supervisor {
             Ok(codecs) => codecs,
             Err(error) => {
                 pipes.release().await;
+                finish_child(session, child);
                 return Err(error);
             }
         };
@@ -287,11 +314,16 @@ impl Supervisor {
 
     async fn disconnect(&mut self) {
         self.started.send_replace(None);
-        if let Some(Attachment { pipes, child, .. }) = self.attachment.take() {
+        if let Some(Attachment {
+            pipes,
+            child,
+            login,
+        }) = self.attachment.take()
+        {
             // A departed helper can leave an input acknowledgement buffered.
             // Finish the old worker before the replacement snapshots replay state.
             pipes.release().await;
-            drop(child);
+            finish_child(login.0, child);
         }
     }
 

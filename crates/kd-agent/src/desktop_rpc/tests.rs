@@ -350,6 +350,93 @@ async fn input_reaches_the_injector_in_order_during_a_slow_encode() {
 }
 
 #[tokio::test]
+async fn slow_kvm_display_query_leaves_the_desktop_connected() {
+    use crate::protocol::{KVM_SLOT, KvmCapture};
+
+    let (main, mut main_helper) = tokio::io::duplex(4096);
+    let (input, mut input_helper) = tokio::io::duplex(4096);
+    let mut pipes = Pipes::new(main, input, (1, 1), || Ok(()), Arc::default());
+    let sender = pipes.input().clone();
+    let refresh = tokio::task::spawn_blocking(move || {
+        call_kvm(
+            &sender,
+            Packet::new(Request {
+                slot: KVM_SLOT,
+                command: Command::Displays,
+            }),
+        )
+    });
+    let query = protocol::read::<Request>(&mut input_helper).await.unwrap();
+    assert_eq!(query.message.slot, KVM_SLOT);
+    assert!(matches!(query.message.command, Command::Displays));
+    assert_eq!(
+        refresh.await.unwrap().unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    // Keep the display query in flight until the worker has had a chance to
+    // observe the caller's deadline.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(
+        pipes.is_connected(),
+        "the slow display query closed the input pipe"
+    );
+
+    let main_query = request(Command::Displays);
+    let (reply, ()) = tokio::join!(pipes.exchange(&main_query), async {
+        let query = protocol::read::<Request>(&mut main_helper).await.unwrap();
+        assert!(matches!(query.message.command, Command::Displays));
+        protocol::write(&mut main_helper, &Packet::new(Response::Displays(vec![])))
+            .await
+            .unwrap();
+    });
+    assert!(matches!(reply.unwrap().message, Response::Displays(_)));
+
+    let (expired, expired_reply) = oneshot::channel();
+    pipes
+        .input()
+        .try_send(Call {
+            packet: Packet::new(Request {
+                slot: KVM_SLOT,
+                command: Command::Cursor,
+            }),
+            reply: ReplyTo::Broker(expired),
+            expires: Some(Instant::now()),
+        })
+        .unwrap();
+    protocol::write(
+        &mut input_helper,
+        &Packet::new(Response::KvmDisplays(vec![])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        expired_reply.await.unwrap().unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+
+    let (reply, ()) = tokio::join!(
+        pipes.input_control(KVM_SLOT, Command::Kvm(KvmCapture::Status)),
+        async {
+            let query = protocol::read::<Request>(&mut input_helper).await.unwrap();
+            assert!(matches!(
+                query.message.command,
+                Command::Kvm(KvmCapture::Status)
+            ));
+            protocol::write(
+                &mut input_helper,
+                &Packet::new(Response::KvmStatus {
+                    locked: false,
+                    secure_input: false,
+                }),
+            )
+            .await
+            .unwrap();
+        }
+    );
+    assert!(matches!(reply.unwrap().message, Response::KvmStatus { .. }));
+}
+
+#[tokio::test]
 async fn replacement_replays_input_geometry_and_discards_old_input() {
     let (probe, _encoding) = Probe::new();
     let replay = Arc::new(Mutex::new(Replay::default()));

@@ -6,6 +6,7 @@ use std::{
     io,
     mem::size_of,
     os::windows::io::AsRawHandle,
+    path::Path,
     ptr,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -50,13 +51,18 @@ pub async fn launch_user(session: u32, epoch: u64) -> io::Result<Connection> {
     launch_kind(process::ChildKind::UserWorker, session, epoch).await
 }
 
-pub(super) async fn launch_desktop(session: u32, epoch: u64) -> io::Result<Connection> {
+pub(super) async fn launch_desktop(
+    session: u32,
+    epoch: u64,
+    data_dir: Option<&Path>,
+) -> io::Result<Connection> {
     launch_pipes(
         process::ChildKind::Desktop,
         session,
         epoch,
         Token::current()?,
         true,
+        data_dir,
     )
     .await
 }
@@ -69,7 +75,7 @@ pub(super) async fn launch_test(
         process::ChildKind::Desktop,
         process::ChildKind::PatternDesktop,
     );
-    launch_pipes(kind, session, 0, Token::current()?, true).await
+    launch_pipes(kind, session, 0, Token::current()?, true, None).await
 }
 
 async fn launch_kind(kind: process::ChildKind, session: u32, epoch: u64) -> io::Result<Connection> {
@@ -93,7 +99,7 @@ pub(super) async fn launch_as(
     epoch: u64,
     token: Token,
 ) -> io::Result<Connection> {
-    launch_pipes(kind, session, epoch, token, false).await
+    launch_pipes(kind, session, epoch, token, false, None).await
 }
 
 async fn launch_pipes(
@@ -102,6 +108,7 @@ async fn launch_pipes(
     epoch: u64,
     token: Token,
     split_input: bool,
+    data_dir: Option<&Path>,
 ) -> io::Result<Connection> {
     let sid = token.sid()?;
     let name = format!(
@@ -134,8 +141,9 @@ async fn launch_pipes(
         session,
         &token,
         input_name.as_deref(),
+        data_dir,
     )?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    let accepted = tokio::time::timeout(Duration::from_secs(10), async {
         accept(&pipe, child.pid).await?;
         if let Some(input) = &input {
             accept(input, child.pid).await?;
@@ -143,7 +151,16 @@ async fn launch_pipes(
         Ok::<(), io::Error>(())
     })
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "helper pipe connection timed out"))??;
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "helper pipe connection timed out"))
+    .and_then(|result| result);
+    if let Err(error) = accepted {
+        if split_input {
+            drop(input);
+            drop(pipe);
+            super::broker::finish_child(session, child);
+        }
+        return Err(error);
+    }
     Ok(Connection {
         pipe,
         input,

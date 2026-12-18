@@ -654,6 +654,10 @@ fn error(status: Status) -> BridgeError {
             "The current policy blocks second screens",
         ),
         Status::Busy => ("secondScreenBusy", "All virtual display slots are in use"),
+        Status::DisplayFailed => (
+            "secondScreenDisplayFailed",
+            "The host could not add or configure the virtual display",
+        ),
         Status::Unsupported | Status::OsTooOld => (
             "secondScreenUnsupported",
             "Second screens are unsupported on this host",
@@ -679,4 +683,12 @@ fn second_screen_start_distinguishes_disabled_receiving_from_busy() {
         start_cause(FeatureError::Cast(CastStatus::Busy).into()).code,
         "secondScreenBusy"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn second_screen_start_reports_virtual_display_failure_for_both_roles() {
+    let failure = || kd_core::FeatureError::SecondScreen(Status::DisplayFailed).into();
+    assert_eq!(start_cause(failure()).code, "secondScreenDisplayFailed");
+    assert_eq!(connect_cause(failure()).code, "secondScreenDisplayFailed");
 }

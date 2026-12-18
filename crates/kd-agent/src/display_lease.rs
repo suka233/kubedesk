@@ -143,6 +143,7 @@ fn failure(status: Status) -> Failure {
 fn status(failure: Failure) -> Status {
     match failure.code.as_str() {
         "permission_denied" => Status::PolicyDenied,
+        "offline" | "timeout" | "internal" => Status::DisplayFailed,
         code => Status::from_str_name(code).unwrap_or(Status::Rejected),
     }
 }
@@ -339,7 +340,7 @@ impl ServiceLease {
             .map_err(status)?;
         serde_json::from_value::<Geometry>(reply)
             .map(Into::into)
-            .map_err(|_| Status::Rejected)
+            .map_err(|_| Status::DisplayFailed)
     }
 }
 
@@ -407,7 +408,10 @@ mod tests {
     use std::{cell::Cell, rc::Rc, time::Duration};
 
     #[derive(Clone, Default)]
-    struct Fake(Rc<Cell<u32>>);
+    struct Fake {
+        active: Rc<Cell<u32>>,
+        fail_create: Rc<Cell<bool>>,
+    }
 
     fn display(screen: Screen, side: Side) -> DisplayInfo {
         let x = if side == Side::Left {
@@ -442,7 +446,10 @@ mod tests {
             screen: Screen,
             side: Side,
         ) -> Result<(Box<dyn Lease>, DisplayInfo), Status> {
-            self.0.set(self.0.get() + 1);
+            if self.fail_create.get() {
+                return Err(Status::DisplayFailed);
+            }
+            self.active.set(self.active.get() + 1);
             Ok((Box::new(FakeLease(self.clone())), display(screen, side)))
         }
     }
@@ -451,7 +458,7 @@ mod tests {
 
     impl Drop for FakeLease {
         fn drop(&mut self) {
-            self.0.0.set(self.0.0.get() - 1);
+            self.0.active.set(self.0.active.get() - 1);
         }
     }
 
@@ -527,6 +534,15 @@ mod tests {
                     scale: 2.0,
                     ..Default::default()
                 };
+                fake.fail_create.set(true);
+                assert!(matches!(
+                    display_backend
+                        .create_for("failed", screen, Side::Left)
+                        .await,
+                    Err(Status::DisplayFailed)
+                ));
+                assert_eq!(fake.active.get(), 0);
+                fake.fail_create.set(false);
                 let (mut lease, initial) = display_backend
                     .create_for("session-one", screen, Side::Left)
                     .await
@@ -545,9 +561,9 @@ mod tests {
                     (rotated.width, rotated.height, rotated.position_pixels.x),
                     (600, 800, 1920)
                 );
-                assert_eq!(fake.0.get(), 1);
+                assert_eq!(fake.active.get(), 1);
                 lease.release().await;
-                assert_eq!(fake.0.get(), 0);
+                assert_eq!(fake.active.get(), 0);
 
                 let (_lease, _) = display_backend
                     .create_for("session-two", screen, Side::Left)
@@ -556,7 +572,7 @@ mod tests {
                 current.set(false);
                 console.await.unwrap().unwrap();
                 tokio::task::yield_now().await;
-                assert_eq!(fake.0.get(), 0);
+                assert_eq!(fake.active.get(), 0);
             }),
         )
         .await

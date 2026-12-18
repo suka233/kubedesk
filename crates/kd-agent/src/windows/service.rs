@@ -275,7 +275,11 @@ async fn run(
     node.set_update_gate(update_gate.clone());
     tracing::info!("Windows service starting");
     let user_epoch = sessions.user_epoch;
-    let rpc = Broker::start(stop.clone(), sessions.desktop_epoch.clone())?;
+    let rpc = Broker::start(
+        stop.clone(),
+        sessions.desktop_epoch.clone(),
+        directory.clone(),
+    )?;
     let (disconnect_tx, mut disconnect_rx) = mpsc::unbounded_channel();
     let ui = Ui::start(stop.clone(), sessions.desktop_epoch, disconnect_tx)?;
     let windows_sessions =

@@ -10140,13 +10140,13 @@ abstract class AppLocalizations {
   /// No description provided for @secondSessionSideRate.
   ///
   /// In en, this message translates to:
-  /// **'{side} of the main screen · {width} × {height} · {rate} Hz'**
+  /// **'{side} · {width} × {height} · {rate} Hz'**
   String secondSessionSideRate(String side, int width, int height, int rate);
 
   /// No description provided for @secondSessionSide.
   ///
   /// In en, this message translates to:
-  /// **'{side} of the main screen · {width} × {height}'**
+  /// **'{side} · {width} × {height}'**
   String secondSessionSide(String side, int width, int height);
 
   /// No description provided for @secondPhaseConnecting.
@@ -10242,19 +10242,19 @@ abstract class AppLocalizations {
   /// No description provided for @secondSideHostPrompt.
   ///
   /// In en, this message translates to:
-  /// **'Where it sits next to the main screen of this computer'**
+  /// **'Choose a direction in this computer’s display layout'**
   String get secondSideHostPrompt;
 
   /// No description provided for @secondSideDisplayPrompt.
   ///
   /// In en, this message translates to:
-  /// **'Where this device sits next to the main screen of that computer'**
+  /// **'Choose a direction in the other computer’s display layout'**
   String get secondSideDisplayPrompt;
 
   /// No description provided for @secondSideHint.
   ///
   /// In en, this message translates to:
-  /// **'Moving the pointer across that edge takes it to the second screen.'**
+  /// **'Other displays in that direction may sit between the main screen and the second screen.'**
   String get secondSideHint;
 
   /// No description provided for @secondSupportNoDriverTitle.
@@ -10490,6 +10490,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'That computer or device is busy with another second screen. Try again in a moment.'**
   String get secondErrorBusyBody;
+
+  /// No description provided for @secondErrorDisplayFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t add a virtual display'**
+  String get secondErrorDisplayFailedTitle;
+
+  /// No description provided for @secondErrorDisplayFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again in a moment.'**
+  String get secondErrorDisplayFailedBody;
 
   /// No description provided for @secondErrorRejectedTitle.
   ///
