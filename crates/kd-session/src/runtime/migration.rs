@@ -15,7 +15,7 @@ use bytes::Bytes;
 use futures::{FutureExt, task::AtomicWaker};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
-use kd_crypto::StreamIdGuard;
+use kd_crypto::{PublicIdentity, StreamIdGuard};
 use kd_transport::{BoxRecvStream, BoxSendStream, Link, LinkMetrics};
 use sha2::Sha256;
 use tokio::{
@@ -41,6 +41,11 @@ const DATA: u8 = 1;
 const ACK: u8 = 2;
 const FIN: u8 = 3;
 const RESET: u8 = 4;
+
+/// First stream header for path recovery, followed by the session identifier and challenge.
+pub const RECOVERY_MAGIC: &[u8; 4] = b"KDR1";
+/// Length of the complete recovery request, including its fresh challenge.
+pub const RECOVERY_REQUEST_LEN: usize = 77;
 
 /// Preference of an authenticated physical path; lower values are better.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -402,19 +407,33 @@ impl RecoveryHandle {
 
     /// Proves the original session on a new link; only the controller initiates.
     pub async fn initiate(&self, link: Box<dyn Link>, preference: PathPreference) -> Result<()> {
-        self.recover(link, Some(preference), false).await.map(drop)
+        self.recover(link, Some(preference), false, None)
+            .await
+            .map(drop)
+    }
+
+    /// Resumes a disconnected session or authenticates a rejection with its pinned peer key.
+    pub async fn resume(
+        &self,
+        link: Box<dyn Link>,
+        preference: PathPreference,
+        peer: PublicIdentity,
+    ) -> Result<()> {
+        self.recover(link, Some(preference), false, Some(peer))
+            .await
+            .map(drop)
     }
 
     /// Times an authenticated recovery challenge before committing an overlay upgrade.
     /// Returns false unless recent RTT samples favor moving off the connected relay.
     pub async fn try_overlay_upgrade(&self, link: Box<dyn Link>) -> Result<bool> {
-        self.recover(link, Some(PathPreference::Overlay), true)
+        self.recover(link, Some(PathPreference::Overlay), true, None)
             .await
     }
 
     /// Verifies a controller's recovery without repeating user authentication.
     pub async fn accept(&self, link: Box<dyn Link>) -> Result<()> {
-        self.recover(link, None, false).await.map(drop)
+        self.recover(link, None, false, None).await.map(drop)
     }
 
     async fn recover(
@@ -422,6 +441,7 @@ impl RecoveryHandle {
         link: Box<dyn Link>,
         preference: Option<PathPreference>,
         check_rtt: bool,
+        peer: Option<PublicIdentity>,
     ) -> Result<bool> {
         let inner = self.0.upgrade().ok_or(Error::Closed)?;
         let link: Arc<dyn Link> = Arc::from(link);
@@ -434,7 +454,7 @@ impl RecoveryHandle {
         let result = tokio::select! {
             biased;
             _ = stopped.changed() => Err(Error::Closed),
-            result = tokio::time::timeout(HANDSHAKE_TIMEOUT, recovery(&inner, link.clone(), preference, check_rtt)) => result.map_err(|_| Error::Timeout)?,
+            result = tokio::time::timeout(HANDSHAKE_TIMEOUT, recovery(&inner, link.clone(), preference, check_rtt, peer)) => result.map_err(|_| Error::Timeout)?,
         };
         if matches!(result, Ok(true)) {
             guard.disarm();
@@ -448,6 +468,7 @@ async fn recovery(
     link: Arc<dyn Link>,
     preference: Option<PathPreference>,
     check_rtt: bool,
+    peer: Option<PublicIdentity>,
 ) -> Result<bool> {
     if (inner.role == Role::Controller) != preference.is_some() {
         return Err(Error::Protocol("invalid recovery role"));
@@ -470,7 +491,7 @@ async fn recovery(
                 generation.checked_add(1)
             })
             .map_err(|_| Error::Protocol("path generations exhausted"))?;
-        let mut hello = Vec::from(b"KDR1".as_slice());
+        let mut hello = Vec::from(RECOVERY_MAGIC.as_slice());
         hello.extend_from_slice(&inner.id);
         hello.extend_from_slice(&generation.to_be_bytes());
         hello.push(preference.wire());
@@ -481,7 +502,14 @@ async fn recovery(
         let mut response = [0; 64];
         recv.read_exact(&mut response).await?;
         hello.extend_from_slice(&response[..32]);
-        inner.verify(generation, b"responder", &hello, &response[32..])?;
+        if let Err(error) = inner.verify(generation, b"responder", &hello, &response[32..]) {
+            if peer.is_some_and(|peer| {
+                peer.verify_recovery_rejection(&hello[..RECOVERY_REQUEST_LEN], &response)
+            }) {
+                return Err(Error::PeerSessionLost);
+            }
+            return Err(error);
+        }
         if check_rtt {
             let status = inner.status.borrow();
             let overlay = sent.elapsed();
@@ -507,9 +535,9 @@ async fn recovery(
         inner.install(link, generation, preference)?;
         generation
     } else {
-        let mut hello = [0; 77];
+        let mut hello = [0; RECOVERY_REQUEST_LEN];
         recv.read_exact(&mut hello).await?;
-        if &hello[..4] != b"KDR1" || hello[4..36] != inner.id {
+        if &hello[..4] != RECOVERY_MAGIC || hello[4..36] != inner.id {
             return Err(Error::Protocol("wrong recovery session"));
         }
         let generation = u64::from_be_bytes(hello[36..44].try_into().expect("fixed generation"));
@@ -1503,6 +1531,53 @@ pub(super) async fn next_status(
 mod tests {
     use super::*;
     use futures::FutureExt;
+
+    #[tokio::test]
+    async fn recovery_rejection_requires_the_pinned_key_and_current_request() {
+        let (left, right) = kd_testkit::memory_link_pair(Default::default()).unwrap();
+        let (control, _remote) = tokio::join!(left.open_stream(), right.accept_stream());
+        let (controller, _send, _recv) = MigratingLink::new(
+            Arc::from(left),
+            Role::Controller,
+            [1; 32],
+            b"test recovery material",
+            control.unwrap(),
+            PathPreference::Relay,
+            None,
+        )
+        .unwrap();
+        let peer = kd_crypto::DeviceIdentity::from_seed([2; 32]);
+        let other = kd_crypto::DeviceIdentity::from_seed([3; 32]);
+        let mut previous_request = [0; RECOVERY_REQUEST_LEN];
+        for (signer, replay, expected) in [
+            (&other, false, false),
+            (&peer, true, false),
+            (&peer, false, true),
+        ] {
+            let (left, right) = kd_testkit::memory_link_pair(Default::default()).unwrap();
+            let handle = controller.handle();
+            let proof = async {
+                let (mut send, mut recv) = right.accept_stream().await.unwrap();
+                let mut request = [0; RECOVERY_REQUEST_LEN];
+                recv.read_exact(&mut request).await.unwrap();
+                let signature = signer.sign_recovery_rejection(if replay {
+                    &previous_request
+                } else {
+                    &request
+                });
+                previous_request = request;
+                send.write_all(&signature).await.unwrap();
+                send.flush().await.unwrap();
+            };
+            let (result, ()) = tokio::join!(
+                handle.resume(left, PathPreference::Relay, peer.public_identity()),
+                proof
+            );
+            assert_eq!(matches!(result, Err(Error::PeerSessionLost)), expected);
+            assert!(result.is_err());
+        }
+        controller.stop().await;
+    }
 
     #[test]
     fn overlay_upgrade_requires_both_exact_thresholds() {

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
+import 'package:kd_bridge/src/native/native_second_screen.dart';
 
 void main() {
   const target = CastTarget(
@@ -13,6 +14,31 @@ void main() {
     acceptsCasts: true,
     trusted: false,
   );
+
+  test('the native session stream publishes the final reason before removal', () async {
+    final api = NativeSecondScreen();
+    addTearDown(api.dispose);
+    final updates = api.sessions.take(4).toList();
+    final active = <String, dynamic>{
+      'id': 'display-session',
+      'peer_id': 'example-host',
+      'peer_name': 'Example host',
+      'role': 'display',
+      'phase': 'live',
+      'side': 'right',
+      'pixel_width': 800,
+      'pixel_height': 600,
+      'scale': 1.0,
+    };
+    api.receive(active);
+    api.receive({...active, 'phase': 'ended', 'end_reason': 'remote'});
+    final snapshots = await updates;
+    expect(snapshots[1].single.currentPhase, SecondScreenPhase.live);
+    expect(snapshots[2].single.currentPhase, SecondScreenPhase.ended);
+    expect(snapshots[2].single.endReason, 'remote');
+    expect(snapshots[3], isEmpty);
+    expect(await api.sessions.first, isEmpty);
+  });
 
   test('host session tracks approval, placement, recovery and closure', () async {
     final api = MockSecondScreen(const MockOptions(stepDelay: Duration(milliseconds: 1)));

@@ -4250,6 +4250,7 @@ struct Reconnect {
     target: kd_sdk::ReconnectTarget,
     options: kd_sdk::ConnectOptions,
     password: Option<zeroize::Zeroizing<String>>,
+    unattended: bool,
 }
 struct ViewerOptions {
     local_root: std::path::PathBuf,
@@ -4426,6 +4427,7 @@ async fn open_session(
     features: FeatureRegistry,
     local_root: std::path::PathBuf,
 ) -> Result<SessionInfo, BridgeError> {
+    let unattended = !matches!(target, Target::Guest(_)) && !options.defer_display_selection;
     let password = match &mut target {
         Target::Peer { password, .. } => password.take(),
         _ => options.password.take().map(zeroize::Zeroizing::new),
@@ -4472,6 +4474,7 @@ async fn open_session(
             target: reconnect_target,
             options,
             password,
+            unattended,
         }),
     )
     .await?;
@@ -4817,6 +4820,7 @@ async fn session_loop(
     let mut assistance = assistance::State::default();
     let mut reason = "remote".to_owned();
     let mut close_reply = None;
+    let mut replacement: Option<(kd_sdk::RemoteSession, Option<Reply<()>>)> = None;
     'session: loop {
         // A network wait can outlive the close request. Let local texture
         // changes finish so that every registration is released on this thread.
@@ -4831,6 +4835,148 @@ async fn session_loop(
                     result = $operation => result,
                 }
             };
+        }
+        macro_rules! wait_for_reconnect {
+            ($operation:expr) => {{
+                let pending = $operation;
+                tokio::pin!(pending);
+                loop {
+                    tokio::select! {
+                        biased;
+                        close = closes.recv() => { close_reply = close; break None; }
+                        result = &mut pending => break Some(result),
+                        command = commands.recv() => match command {
+                            Some((_, reply, _)) => { let _ = reply.send(Err(BridgeError::new("busy", "A host change is in progress"))); }
+                            None => break None,
+                        }
+                    }
+                }
+            }};
+        }
+        if let Some((mut next, reply)) = replacement.take() {
+            let prepared = until_close!(async {
+                if !next.permissions().contains(&kd_sdk::Permission::View) {
+                    return Err(BridgeError::new(
+                        "permission_denied",
+                        "View permission was not granted after reconnect",
+                    ));
+                }
+                let inventory = session_displays(&next).await?;
+                let mut diagnostics = next.take_diagnostics();
+                let presentation = diagnostics
+                    .as_mut()
+                    .and_then(|state| state.video_presentation.take())
+                    .ok_or_else(|| {
+                        BridgeError::new(
+                            "network",
+                            "The replacement video session closed before texture registration",
+                        )
+                    })?;
+                Ok::<_, BridgeError>((inventory, diagnostics, presentation))
+            });
+            let (inventory, diagnostics, next_presentation) = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let _ = until_close!(next.close());
+                    if let Some(reply) = reply {
+                        reason = error.code.clone();
+                        let _ = reply.send(Err(error));
+                    }
+                    break 'session;
+                }
+            };
+            if let (Some(previous), Some(current)) = (session.collaboration(), next.collaboration())
+            {
+                current.set_follow_operator(previous.follow_operator());
+            }
+            next_presentation.set_decode_target(texture::target(texture_id));
+            let timing = viewer_video_timing(diagnostics.as_ref());
+            let _ = until_close!(
+                Rc::get_mut(&mut session)
+                    .expect("exclusive viewer during reconnect")
+                    .close()
+            );
+            session = Rc::new(next);
+            view_only =
+                session.view_only() || !session.permissions().contains(&kd_sdk::Permission::Input);
+            set_initial_view_only = view_only && !session.view_only();
+            game_control = diagnostics.and_then(|diagnostics| diagnostics.game_mode_control);
+            mouse_route = game_control.clone().map(crate::game_input::Route::register);
+            game_mode = watch_game_mode(game_control.as_ref());
+            presentation = next_presentation;
+            textures.clear().await;
+            textures.log_resources(&id, true);
+            output = output.restart(&id, timing, match_presented.clone()).await;
+            if let Some(actor) = sessions.borrow_mut().get_mut(&id) {
+                actor.switch = session.switch_initiator();
+            }
+            session_events = session.events();
+            input_source = session.remote_input_source();
+            match_window = session.match_window_changes();
+            matched_display = match_window.borrow().display;
+            app_view = session.app_view_changes();
+            app_windows = session.app_view_window_lists();
+            app_view_display = app_view.borrow().display.clone();
+            feature_events = session.features().subscribe();
+            clipboard_state = session.features().clipboard_state();
+            workspace_target = session
+                .workspace()
+                .map(|workspace| workspace.target_changes());
+            windows_sessions = session.windows_sessions();
+            windows_epoch = windows_sessions
+                .as_mut()
+                .map(|windows| crate::windows_sessions::active_epoch(&windows.borrow_and_update()));
+            crate::windows_sessions::emit(
+                &id,
+                windows_sessions
+                    .as_ref()
+                    .map(|windows| windows.borrow().clone())
+                    .as_ref(),
+            );
+            features.borrow_mut().insert(
+                id.clone(),
+                crate::features::Features::new(id.clone(), &session, local_root.clone()),
+            );
+            active_display = inventory
+                .iter()
+                .find(|display| display.primary)
+                .or(inventory.first())
+                .map_or(0, |display| display.id);
+            assistance = assistance::State::default();
+            assistance.emit(&id);
+            emit(NativeEvent {
+                kind: "reconnected".into(),
+                session_id: id.clone(),
+                session: Some(session_info(
+                    &session,
+                    &id,
+                    texture_id,
+                    inventory,
+                    game_control.as_ref(),
+                    mouse_route.as_ref().map(crate::game_input::Route::handle),
+                )),
+                ..Default::default()
+            });
+            display_controls::emit_match_window(&id, *match_window.borrow_and_update());
+            display_controls::emit_app_view(
+                &id,
+                &app_view.borrow_and_update(),
+                session.subscribed_displays(),
+            );
+            app_icons_sent.clear();
+            display_controls::emit_app_view_window_lists(
+                &id,
+                &app_windows.borrow_and_update(),
+                &mut app_icons_sent,
+                session.subscribed_displays(),
+                app_view.borrow().multi_supported,
+            );
+            emit_cursor_snapshot(&session, &id);
+            emit_input_source(&id, input_source.borrow_and_update().as_ref());
+            if let Some(reply) = reply {
+                let _ = reply.send(Ok(()));
+            }
+            reason = "remote".into();
         }
         if std::mem::take(&mut set_initial_view_only) {
             let _ = until_close!(session.set_view_only(true));
@@ -4888,7 +5034,7 @@ async fn session_loop(
                         match_gate.finish(match_gate.current());
                         let result = {
                             let session = Rc::get_mut(&mut session).expect("exclusive viewer during reconnect");
-                            let pending = async {
+                            wait_for_reconnect!(async {
                                 if elevate {
                                     let options = reconnect.options.clone();
                                     reconnect.desk.elevate_and_reconnect_to(
@@ -4918,89 +5064,14 @@ async fn session_loop(
                                         ).await,
                                     }.map(Some)
                                 }
-                            };
-                            tokio::pin!(pending);
-                            loop {
-                                tokio::select! {
-                                    biased;
-                                    close = closes.recv() => { close_reply = close; break None; }
-                                    result = &mut pending => break Some(result),
-                                    command = commands.recv() => match command {
-                                        Some((_, reply, _)) => { let _ = reply.send(Err(BridgeError::new("busy", "A host change is in progress"))); }
-                                        None => break None,
-                                    }
-                                }
-                            }
+                            })
                         };
                         let Some(result) = result else {
                             let _ = reply.send(Err(BridgeError::new("cancelled", "Host change cancelled")));
                             break 'session;
                         };
                         match result {
-                            Ok(Some(mut next)) => {
-                                if !next.permissions().contains(&kd_sdk::Permission::View) {
-                                    let _ = until_close!(next.close());
-                                    let _ = reply.send(Err(BridgeError::new("permission_denied", "View permission was not granted after reconnect")));
-                                    reason = "permission_denied".into(); break 'session;
-                                }
-                                let inventory = match until_close!(session_displays(&next)) {
-                                    Ok(inventory) => inventory,
-                                    Err(error) => {
-                                        reason = error.code.clone();
-                                        let _ = until_close!(next.close());
-                                        let _ = reply.send(Err(error)); break 'session;
-                                    }
-                                };
-                                if let (Some(previous), Some(current)) = (session.collaboration(), next.collaboration()) {
-                                    current.set_follow_operator(previous.follow_operator());
-                                }
-                                let mut diagnostics = next.take_diagnostics();
-                                let Some(next_presentation) = diagnostics.as_mut().and_then(|state| state.video_presentation.take()) else {
-                                    let error = BridgeError::new("network", "The replacement video session closed before texture registration");
-                                    reason = error.code.clone();
-                                    let _ = until_close!(next.close());
-                                    let _ = reply.send(Err(error)); break 'session;
-                                };
-                                next_presentation.set_decode_target(texture::target(texture_id));
-                                let timing = viewer_video_timing(diagnostics.as_ref());
-                                let _ = until_close!(Rc::get_mut(&mut session).expect("exclusive viewer during reconnect").close());
-                                session = Rc::new(next);
-                                game_control = diagnostics.and_then(|diagnostics| diagnostics.game_mode_control);
-                                mouse_route = game_control.clone().map(crate::game_input::Route::register);
-                                game_mode = watch_game_mode(game_control.as_ref());
-                                presentation = next_presentation;
-                                textures.clear().await;
-                                textures.log_resources(&id, true);
-                                output = output.restart(&id, timing, match_presented.clone()).await;
-                                if let Some(actor) = sessions.borrow_mut().get_mut(&id) {
-                                    actor.switch = session.switch_initiator();
-                                }
-                                session_events = session.events();
-                                input_source = session.remote_input_source();
-                                match_window = session.match_window_changes();
-                                matched_display = match_window.borrow().display;
-                                app_view = session.app_view_changes();
-                                app_windows = session.app_view_window_lists();
-                                app_view_display = app_view.borrow().display.clone();
-                                feature_events = session.features().subscribe();
-                                clipboard_state = session.features().clipboard_state();
-                                workspace_target = session.workspace().map(|workspace| workspace.target_changes());
-                                windows_sessions = session.windows_sessions();
-                                windows_epoch = windows_sessions.as_mut().map(|windows| crate::windows_sessions::active_epoch(&windows.borrow_and_update()));
-                                crate::windows_sessions::emit(&id, windows_sessions.as_ref().map(|windows| windows.borrow().clone()).as_ref());
-                                features.borrow_mut().insert(id.clone(), crate::features::Features::new(id.clone(), &session, local_root.clone()));
-                                active_display = inventory.iter().find(|display| display.primary).or(inventory.first()).map_or(0, |display| display.id);
-                                assistance = assistance::State::default();
-                                assistance.emit(&id);
-                                emit(NativeEvent { kind: "reconnected".into(), session_id: id.clone(), session: Some(session_info(&session, &id, texture_id, inventory, game_control.as_ref(), mouse_route.as_ref().map(crate::game_input::Route::handle))), ..Default::default() });
-                                display_controls::emit_match_window(&id, *match_window.borrow_and_update());
-                                display_controls::emit_app_view(&id, &app_view.borrow_and_update(), session.subscribed_displays());
-                                app_icons_sent.clear();
-                                display_controls::emit_app_view_window_lists(&id, &app_windows.borrow_and_update(), &mut app_icons_sent, session.subscribed_displays(), app_view.borrow().multi_supported);
-                                emit_cursor_snapshot(&session, &id);
-                                emit_input_source(&id, input_source.borrow_and_update().as_ref());
-                                let _ = reply.send(Ok(()));
-                            }
+                            Ok(Some(next)) => replacement = Some((next, Some(reply))),
                             Ok(None) => { let _ = reply.send(Ok(())); }
                             Err(error) => {
                                 let error = BridgeError::from(error);
@@ -5543,8 +5614,36 @@ async fn session_loop(
                 kind: "workspace_target".into(), session_id: id.clone(),
                 text: crate::workspace::target(target).to_string(), ..Default::default()
             }),
-            frame = presentation.recv() => {
-                let Some(frame) = frame else { break; };
+            frame = async {
+                tokio::select! {
+                    biased;
+                    _ = session.wait_closed() => None,
+                    frame = presentation.recv() => frame,
+                }
+            } => {
+                let Some(frame) = frame else {
+                    if session.close_reason() != Some("peer_session_lost") { break; }
+                    reason = "peer_session_lost".into();
+                    let Some(reconnect) = reconnect.as_ref().filter(|target| target.unattended && app_view_display.is_none()) else { break; };
+                    match_jobs.clear();
+                    match_transition = None;
+                    match_source = None;
+                    match_gate.finish(match_gate.current());
+                    keys.clear();
+                    buttons.clear();
+                    let mut options = reconnect.options.clone();
+                    options.view_only = view_only;
+                    options.mac_shortcut_mapping = session.mac_shortcut_mapping();
+                    options.input_method_mode = session.input_method_mode();
+                    options.preferred_video_codec = session.preferred_video_codec();
+                    emit(NativeEvent { kind: "reconnect_authenticating".into(), session_id: id.clone(), ..Default::default() });
+                    match wait_for_reconnect!(reconnect.desk.reconnect_lost_session(&session, &reconnect.target, options)) {
+                        Some(Ok(next)) => { replacement = Some((next, None)); continue; }
+                        Some(Err(error)) => tracing::debug!(%error, "could not reopen the lost viewer session"),
+                        None => {},
+                    }
+                    break;
+                };
                 #[cfg(target_os = "windows")]
                 textures.observe_decoder(&frame);
                 if match_gate.blocked.get() && match_display.is_none() {

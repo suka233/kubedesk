@@ -20,6 +20,121 @@ async fn administrator_can_terminate_the_replacement_relay_record() {
     exercise_recovery(true).await;
 }
 
+#[tokio::test]
+async fn restarted_device_ends_a_session_that_needs_approval() {
+    exercise_device_restart(ConnectionPath::RelayOnly).await;
+}
+
+#[tokio::test]
+async fn restarted_device_can_reopen_a_pinned_direct_session() {
+    exercise_device_restart(ConnectionPath::DirectOnly).await;
+}
+
+async fn exercise_device_restart(path: ConnectionPath) {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let server = kd_server::start(kd_server::Config {
+                data_dir: directory.path().join("server"),
+                http_listen: "127.0.0.1:0".parse().unwrap(),
+                public_url: "http://127.0.0.1:0".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let loopback = "127.0.0.1:0".parse().unwrap();
+            let node = |name: &str, listen| {
+                Node::new(NodeConfig {
+                    data_dir: Some(directory.path().join(name)),
+                    server: Some(format!("http://{}", server.http_addr)),
+                    server_transport: ServerTransport::WebSocket,
+                    listen,
+                    ..Default::default()
+                })
+                .unwrap()
+            };
+            let host_config = |approval| HostConfig {
+                id: Some("device-recovery".into()),
+                approval,
+                pattern: true,
+                ..Default::default()
+            };
+            let device = node("device", loopback);
+            let address = device.local_addr().unwrap();
+            let identity = device.public_key();
+            let host = device.host(host_config(Approval::Auto)).await.unwrap();
+            let controller = node("controller", loopback);
+            let target = if path == ConnectionPath::DirectOnly {
+                address.to_string()
+            } else {
+                "device-recovery".to_owned()
+            };
+            let config = ConnectConfig { path, ..Default::default() };
+            let mut session = if path == ConnectionPath::DirectOnly {
+                controller.connect_direct(address, None, config.clone()).await.unwrap()
+            } else {
+                Box::pin(controller.connect(&target, config.clone())).await.unwrap()
+            };
+            session.next_frame().await.unwrap();
+
+            // Losing the process does not deliver the graceful host-shutdown message.
+            drop(host);
+            device.disconnect_server().await;
+            let retired = Arc::downgrade(&device);
+            drop(device);
+            tokio::time::timeout(Duration::from_secs(6), async {
+                while retired.strong_count() != 0
+                    || (path == ConnectionPath::DirectOnly
+                        && std::net::UdpSocket::bind(address).is_err())
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("old device node did not shut down");
+            let listen = if path == ConnectionPath::DirectOnly { address } else { loopback };
+            let replacement = node("device", listen);
+            assert_eq!(replacement.public_key(), identity);
+            let approval = if path == ConnectionPath::DirectOnly {
+                Approval::Auto
+            } else {
+                Approval::Prompt
+            };
+            let mut host = replacement
+                .host(host_config(approval))
+                .await
+                .unwrap();
+            assert_eq!(host.id(), Some("device-recovery"));
+
+            tokio::time::timeout(Duration::from_secs(12), session.wait_closed())
+                .await
+                .expect("session kept trying to resume after the device restarted");
+            assert_eq!(session.close_reason(), Some("peer_session_lost"));
+            let reopened = tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::select! {
+                    result = Box::pin(controller.connect_unattended(&target, identity, config)) => result,
+                    () = async {
+                        while !matches!(host.next_event().await.unwrap(), HostEvent::ConnectionRequest(_)) {}
+                    } => panic!("unattended reconnection opened an approval prompt"),
+                }
+            })
+            .await
+            .unwrap();
+            if matches!(approval, Approval::Prompt) {
+                assert!(matches!(reopened, Err(kd_core::Error::Session(kd_session::Error::Authentication(kd_proto::v1::AuthStatus::Denied)))));
+            } else {
+                let mut next = reopened.unwrap();
+                assert_eq!(next.peer().public_key, identity);
+                assert_ne!(next.session_id(), session.session_id());
+                assert_eq!(next.next_frame().await.unwrap().path_generation, 0);
+                next.close().await.unwrap();
+            }
+            host.stop().await.unwrap();
+            server.shutdown().await.unwrap();
+        })
+        .await;
+}
+
 async fn exercise_recovery(administrative_close: bool) {
     tokio::time::timeout(Duration::from_secs(45), LocalSet::new().run_until(async {
         let directory = tempfile::tempdir().unwrap();

@@ -47,6 +47,9 @@ pub enum Error {
     Closed,
     #[error("connection ended without an authenticated close")]
     Disconnected,
+    /// The authenticated peer no longer has the logical session to resume.
+    #[error("peer no longer has the session to resume")]
+    PeerSessionLost,
     #[error("operation timed out")]
     Timeout,
     #[error("send queue is full")]

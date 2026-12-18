@@ -378,8 +378,10 @@ async fn host_initiated_code_cast_shares_only_the_leased_display_and_follows_rot
             }
         }
         assert_eq!(desktop.0.borrow().capture_rates.last(), Some(&144));
-        remote.close().await.unwrap();
+        display.stop().await;
         session.wait_ended().await;
+        assert_eq!(display.end_reason().as_deref(), Some("local"));
+        assert_eq!(session.end_reason().as_deref(), Some("remote"));
         assert_eq!(desktop.0.borrow().releases, 1);
     })
     .await;
@@ -532,6 +534,10 @@ async fn display_initiated_authentication_uses_the_same_layout_and_reports_a_dis
         assert_eq!(desktop.0.borrow().changes, [(screen(), Side::Bottom)]);
         assert_eq!(host_screen.role, Role::Host);
         host_screen.stop().await;
+        let display = remote.second_screen().unwrap();
+        display.wait_ended().await;
+        assert_eq!(host_screen.end_reason().as_deref(), Some("local"));
+        assert_eq!(display.end_reason().as_deref(), Some("remote"));
         assert_eq!(desktop.0.borrow().releases, 1);
         assert!(remote.wait_closed().await.contains("Normal"));
         host_handle
@@ -993,10 +999,19 @@ async fn registered_service_hands_extended_display_to_the_console_and_releases_t
             .unwrap();
         assert_eq!(updated.side(), Side::Bottom);
         assert_eq!(fake.0.borrow().creates, 1);
+        session.stop().await;
+        display.wait_ended().await;
+        assert_eq!(session.end_reason().as_deref(), Some("local"));
+        assert_eq!(display.end_reason().as_deref(), Some("remote"));
+        assert_eq!(fake.0.borrow().releases, 1);
+
+        let session = start().await;
+        let mut remote = casts.recv().await.unwrap().session;
+        verify_view(&mut remote).await;
         panel.abort();
         let _ = panel.await;
         session.wait_ended().await;
-        assert_eq!(fake.0.borrow().releases, 1);
+        assert_eq!(fake.0.borrow().releases, 2);
         remote.wait_closed().await;
 
         let panel = attach_display();
@@ -1012,7 +1027,7 @@ async fn registered_service_hands_extended_display_to_the_console_and_releases_t
         })
         .await
         .expect("retiring the sender's panel closes the display and releases the lease");
-        assert_eq!(fake.0.borrow().releases, 2);
+        assert_eq!(fake.0.borrow().releases, 3);
         panel.abort();
         let _ = panel.await;
         listener.stop().await.unwrap();

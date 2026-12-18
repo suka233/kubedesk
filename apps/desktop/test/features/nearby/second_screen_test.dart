@@ -495,8 +495,7 @@ void main() {
       await tester.tap(find.byKey(ValueKey('second-stop-${session.id}')));
       await flush(tester);
       expect(fake.current, isEmpty);
-      // Stopped here: nothing to say about how it ended.
-      expect(find.byKey(const ValueKey('second-end-note')), findsNothing);
+      expect(find.text('You stopped the second screen.'), findsOneWidget);
     });
 
     testWidgets('says when the link is coming back', (tester) async {
@@ -517,6 +516,7 @@ void main() {
       fake.remove(session.id);
       await flush(tester);
       expect(find.byKey(const ValueKey('second-end-note')), findsOneWidget);
+      expect(find.text('The other device ended the second screen.'), findsOneWidget);
       await tester.tap(find.text('Dismiss'));
       await flush(tester);
       expect(find.byKey(const ValueKey('second-end-note')), findsNothing);

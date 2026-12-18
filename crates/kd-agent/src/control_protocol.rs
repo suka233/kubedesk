@@ -99,6 +99,9 @@ pub struct Snapshot {
     pub second_screen_policy: i32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub second_screens: Vec<kd_core::second_screen::Summary>,
+    /// Recent terminal states, retained across coalesced snapshot updates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_second_screens: Vec<kd_core::second_screen::Summary>,
     #[serde(default)]
     pub has_settings_pin: bool,
     #[serde(default)]

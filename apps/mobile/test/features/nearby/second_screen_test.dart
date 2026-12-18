@@ -401,13 +401,13 @@ void main() {
       expect(find.textContaining(' Hz'), findsNothing);
     });
 
-    testWidgets('Stop ends it, and says nothing about it', (tester) async {
+    testWidgets('Stop reports that the second screen ended here', (tester) async {
       final (fake, screen) = await live(tester);
       await tester.tap(find.byKey(ValueKey('second-stop-${screen.id}')));
       await tester.pumpAndSettle();
       expect(fake.current, isEmpty);
       expect(find.textContaining('This device is a second screen of'), findsNothing);
-      expect(find.byKey(const ValueKey('second-end-note')), findsNothing);
+      expect(find.textContaining('You stopped the second screen.'), findsOneWidget);
     });
 
     testWidgets('one that the other side ended is told, until the note is dismissed', (
@@ -418,7 +418,7 @@ void main() {
       fake.remove(screen.id);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('second-end-note')), findsOneWidget);
-      expect(find.textContaining('Studio Mac:'), findsOneWidget);
+      expect(find.text('Studio Mac: The other device ended the second screen.'), findsOneWidget);
       await tester.tap(find.text('Dismiss'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('second-end-note')), findsNothing);

@@ -131,6 +131,7 @@ abstract class SecondScreenApi {
     SecondScreenSide side = SecondScreenSide.right,
   });
 
+  /// Current sessions, with a terminal snapshot on the update where a session ends.
   Stream<List<SecondScreenSession>> get sessions;
 
   /// Reads the saved placement for a device whose authenticated fingerprint is known.

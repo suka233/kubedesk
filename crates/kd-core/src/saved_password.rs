@@ -85,8 +85,8 @@ mod tests {
     use std::time::Duration;
 
     use crate::{
-        Approval, ApprovalMode, ConnectConfig, Error, HostConfig, HostEvent, Node, NodeConfig,
-        Permission,
+        Approval, ApprovalMode, ConnectConfig, ConnectionPath, Error, HostConfig, HostEvent, Node,
+        NodeConfig, Permission, ServerTransport,
     };
 
     use super::*;
@@ -128,6 +128,96 @@ mod tests {
             "different peer"
         );
         assert_eq!(two.read().unwrap().unwrap().as_str(), "different server");
+    }
+
+    #[tokio::test]
+    async fn reopens_a_restarted_host_with_the_saved_fixed_password() {
+        tokio::time::timeout(
+            Duration::from_secs(25),
+            tokio::task::LocalSet::new().run_until(async {
+                let root = tempfile::tempdir().unwrap();
+                let server = kd_server::start(kd_server::Config {
+                    data_dir: root.path().join("server"),
+                    http_listen: "127.0.0.1:0".parse().unwrap(),
+                    public_url: "http://127.0.0.1:0".into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+                let node = |name| {
+                    Node::new(NodeConfig {
+                        data_dir: Some(root.path().join(name)),
+                        server: Some(format!("http://{}", server.http_addr)),
+                        server_transport: ServerTransport::WebSocket,
+                        listen: "127.0.0.1:0".parse().unwrap(),
+                        ..Default::default()
+                    })
+                    .unwrap()
+                };
+                let host_config = |approval| HostConfig {
+                    id: Some("example-host".into()),
+                    approval,
+                    pattern: true,
+                    ..Default::default()
+                };
+                let password = "test fixed passphrase";
+                let device = node("host");
+                let key = device.public_key();
+                let host = device
+                    .host(HostConfig {
+                        password: Some(password.into()),
+                        ..host_config(Approval::Auto)
+                    })
+                    .await
+                    .unwrap();
+                let viewer = node("viewer");
+                let options = ConnectConfig {
+                    path: ConnectionPath::RelayOnly,
+                    ..Default::default()
+                };
+                let mut original = Box::pin(viewer.connect_with_saved_password(
+                    "example-host",
+                    ConnectConfig {
+                        password: Some(password.into()),
+                        ..options.clone()
+                    },
+                    true,
+                ))
+                .await
+                .unwrap();
+                assert!(original.password_saved());
+                original.next_frame().await.unwrap();
+
+                drop(host);
+                device.disconnect_server().await;
+                let retired = std::sync::Arc::downgrade(&device);
+                drop(device);
+                while retired.strong_count() != 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let device = node("host");
+                assert_eq!(device.public_key(), key);
+                let mut host = device
+                    .host(host_config(Approval::Mode(
+                        ApprovalMode::FixedPasswordDirect,
+                    )))
+                    .await
+                    .unwrap();
+                original.wait_closed().await;
+                assert_eq!(original.close_reason(), Some("peer_session_lost"));
+                let mut replacement =
+                    Box::pin(viewer.connect_unattended("example-host", key, options))
+                        .await
+                        .unwrap();
+                assert_ne!(replacement.session_id(), original.session_id());
+                assert_eq!(replacement.next_frame().await.unwrap().path_generation, 0);
+                replacement.close().await.unwrap();
+                host.stop().await.unwrap();
+                server.shutdown().await.unwrap();
+            }),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

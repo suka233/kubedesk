@@ -43,7 +43,11 @@ class MockSecondScreen extends SecondScreenApi {
   List<SecondScreenSession> _snapshots() =>
       List.unmodifiable(_active.values.map((state) => state.snapshot()));
 
-  void _publish() => _changes.add(_snapshots());
+  void _publish([SecondScreenSession? ended]) {
+    final current = _snapshots();
+    if (ended != null) _changes.add(List.unmodifiable([...current, ended]));
+    _changes.add(current);
+  }
 
   void simulateHostSupport(String? reason) {
     _support = SecondScreenHostSupport(supported: reason == null, reason: reason);
@@ -111,7 +115,7 @@ class MockSecondScreen extends SecondScreenApi {
       state.transition(SecondScreenPhase.ended, reason: 'local');
       _active.remove(id);
       await state.viewer?.close();
-      _publish();
+      _publish(state.snapshot());
     }
 
     state = SecondScreenState(
@@ -198,7 +202,7 @@ class MockSecondScreen extends SecondScreenApi {
       } on KdError catch (error) {
         state.transition(SecondScreenPhase.ended, reason: error.code);
         _active.remove(id);
-        _publish();
+        _publish(state.snapshot());
         rethrow;
       }
     }();

@@ -79,7 +79,7 @@ class _SecondScreenSectionState extends State<SecondScreenSection> {
                       key: ValueKey('second-session-${s.id}'),
                       screen: s,
                       phase: _watch.phaseOf(s),
-                      onStop: () => unawaited(_watch.stop(s)),
+                      onStop: () => unawaited(s.stop()),
                     ),
                 ],
               ),

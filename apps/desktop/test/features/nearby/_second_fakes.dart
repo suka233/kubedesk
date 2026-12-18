@@ -130,7 +130,7 @@ class FakeSecondScreen implements SecondScreenApi {
       width: 0,
       height: 0,
       viewer: null,
-      onStop: _remove,
+      onStop: _stop,
       onChange: _publish,
     )..sas = sas;
     fake.phase = SecondScreenPhase.waitingApproval;
@@ -187,7 +187,7 @@ class FakeSecondScreen implements SecondScreenApi {
       width: width,
       height: height,
       viewer: viewer,
-      onStop: _remove,
+      onStop: _stop,
       onChange: _publish,
     )..refreshHz = refreshHz;
     _sessions.add(fake);
@@ -219,10 +219,15 @@ class FakeSecondScreen implements SecondScreenApi {
   /// A second screen goes away without a word.
   void remove(String id) => _remove(id);
 
+  void _stop(String id) {
+    setPhase(id, SecondScreenPhase.ended, reason: 'local');
+    _remove(id);
+  }
+
   void _remove(String id) {
     final fake = _sessions.where((s) => s.id == id).firstOrNull;
     if (fake == null) return;
-    fake.move(SecondScreenPhase.ended, reason: 'local');
+    fake.move(SecondScreenPhase.ended);
     _sessions.remove(fake);
     final viewer = fake.viewer;
     if (viewer != null) unawaited(viewer.close());

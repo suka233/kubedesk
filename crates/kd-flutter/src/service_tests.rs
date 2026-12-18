@@ -276,6 +276,69 @@ fn service_console_browses_through_the_service_only_when_asked() {
 }
 
 #[test]
+fn service_snapshot_preserves_second_screen_end_reasons() {
+    use kd_core::second_screen::{Phase, Role, Summary};
+
+    kd_sdk::run(async {
+        for reason in ["local", "remote", "network"] {
+            let screen = Summary {
+                id: "screen".into(),
+                peer_id: "display".into(),
+                peer_name: "Example display".into(),
+                role: Role::Host,
+                side: "right".into(),
+                pixel_width: 800,
+                pixel_height: 600,
+                refresh_hz: 60,
+                scale: 1.0,
+                phase: Phase::Live,
+                end_reason: None,
+                physical_display: None,
+            };
+            let initial = Snapshot {
+                second_screens: vec![screen.clone()],
+                ..state()
+            };
+            let (client, states, _calls, updates, task) = fake_service(initial.clone()).await;
+            let mut service = ServiceHost::new(client, states);
+            service.apply(initial).unwrap();
+            assert!(service.has_second_screen(&screen.id));
+            TEST_EVENTS.with(|events| events.borrow_mut().clear());
+
+            updates.send_replace(Snapshot {
+                ended_second_screens: vec![Summary {
+                    phase: Phase::Ended,
+                    end_reason: Some(reason.into()),
+                    ..screen.clone()
+                }],
+                ..state()
+            });
+            let Some(crate::service_host::Update::State(snapshot)) =
+                tokio::time::timeout(Duration::from_secs(3), service.next())
+                    .await
+                    .unwrap()
+            else {
+                panic!("service did not send the terminal snapshot");
+            };
+            service.apply(*snapshot).unwrap();
+            assert!(!service.has_second_screen(&screen.id));
+            TEST_EVENTS.with(|events| {
+                let events = events.borrow();
+                let ended = events
+                    .iter()
+                    .find(|event| event.kind == "second_screen_session")
+                    .unwrap();
+                let summary: Summary = serde_json::from_str(&ended.text).unwrap();
+                assert_eq!(summary.phase, Phase::Ended);
+                assert_eq!(summary.end_reason.as_deref(), Some(reason));
+            });
+            task.abort();
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn service_retry_fields_and_command_are_supported_without_sending_it_to_older_services() {
     kd_sdk::run(async {
         for reconnect_supported in [false, true] {

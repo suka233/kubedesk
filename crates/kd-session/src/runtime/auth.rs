@@ -407,6 +407,9 @@ impl SecureSession {
                 windows_session_hint,
             };
             if delegate.requires_confirmation(&request) {
+                if hello.unattended_only {
+                    return Err(Error::Authentication(AuthStatus::Denied));
+                }
                 sender
                     .send(message(Payload::AuthApprovalPending(AuthApprovalPending {
                         timeout_seconds: timeout.as_secs().max(1) as u32,
@@ -579,6 +582,9 @@ impl SecureSession {
                 }
                 Some(Payload::AuthConfirm(confirm)) => auth.receive_confirm(&confirm)?,
                 Some(Payload::AuthApprovalPending(pending)) if pending.timeout_seconds <= 45 => {
+                    if hello.unattended_only {
+                        return Err(Error::Authentication(AuthStatus::Denied));
+                    }
                     delegate
                         .waiting_approval(Duration::from_secs(u64::from(pending.timeout_seconds)))
                         .await;

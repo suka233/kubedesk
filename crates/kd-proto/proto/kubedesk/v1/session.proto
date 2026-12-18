@@ -154,6 +154,8 @@ message Hello {
   bool recording_ready = 7;
   // Opts into input status and extended close reasons; absent on older peers.
   bool session_health = 8;
+  // Reject the request if authorizing it would require a local prompt.
+  bool unattended_only = 9;
   ElevationMode elevation_mode = 770;
   // Explicit controller request; acted on only when both peers advertise Voice.
   bool request_voice = 792;
