@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/services.dart';
 import 'package:kd_texture/kd_texture.dart';
@@ -196,7 +195,7 @@ class NativeCast implements CastApi {
   };
 
   static CastSource _source(Map<String, dynamic> row) {
-    final display = PlatformDispatcher.instance.views.firstOrNull?.display;
+    final display = viewWithDisplay()?.$2;
     return CastSource(
       kind: CastSourceKind.values.byName(row['kind'] as String),
       id: row['id'] as String,

@@ -26,22 +26,26 @@ Future<dynamic> callSecondScreen(String action, [Map<String, Object?> args = con
       ),
     );
 
-CastScreen? secondScreenMetrics([FlutterView? view]) {
-  final mobile = Platform.isAndroid || Platform.isIOS;
-  FlutterView? window;
-  Display? display;
-  for (final candidate in view == null ? PlatformDispatcher.instance.views : [view]) {
-    window ??= candidate;
-    // A macOS window that is not on screen has no display, and asking for it throws.
+/// The first of [views] (all views by default) and its display, preferring one that is on
+/// a display: a macOS window that is not on screen has none, and asking for it throws.
+(FlutterView, Display?)? viewWithDisplay([Iterable<FlutterView>? views]) {
+  FlutterView? first;
+  for (final view in views ?? PlatformDispatcher.instance.views) {
+    first ??= view;
     try {
-      display = candidate.display;
-      window = candidate;
-      break;
+      return (view, view.display);
     } on Object {
       continue;
     }
   }
-  if (window == null) return null;
+  return first == null ? null : (first, null);
+}
+
+CastScreen? secondScreenMetrics([FlutterView? view]) {
+  final mobile = Platform.isAndroid || Platform.isIOS;
+  final found = viewWithDisplay(view == null ? null : [view]);
+  if (found == null) return null;
+  final (window, display) = found;
   // Without a display a desktop lets the native side measure its screen.
   if (display == null && !mobile) return null;
   final size = mobile
