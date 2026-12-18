@@ -4,9 +4,9 @@
 
 KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-end encryption. Control other computers, let others control yours, and run the server yourself.
 
-> **Remote apps are here (preview).** On Windows or on a Mac, use an app of another Mac as a window of your own, like Windows RemoteApp but for the apps of a Mac, such as WeChat, a browser or Claude Code signed in on that Mac. Each window opens on your desktop, so you can move it, resize it and put it next to your other windows, and the Mac's own screen stays as it was. The controlled computer must be a Mac (macOS 14 or later), and it has to allow virtual displays first, under Settings › Host security.
+> **New: nearby devices.** The computers, tablets and phones on your desk now work together. Share one keyboard and mouse between your computers, use a tablet or phone as a second screen, or cast your screen to the device next to you. All three are under Nearby devices in the desktop app.
 
-![Remote apps: a Windows PC on the left and the Mac it controls on the right. A browser is opened as a second remote app, and its window appears on Windows next to the Notes window, while on the Mac both apps sit on hidden stage screens that are not on its own display.](docs/media/remote-app-short.en.webp)
+![Keyboard and mouse sharing: a Windows PC and a Mac side by side with one keyboard and mouse. The pointer leaves the right edge of the Windows screen and comes in on the Mac, text typed on the keyboard appears in a note on the Mac, and the pointer goes back.](docs/media/kvm-short.en.webp)
 
 <!-- Badges: add the CI, release and license badges here once the repository is public. -->
 
@@ -17,6 +17,24 @@ KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-
 [Website and downloads](https://desk.usekube.com/en/) · [Documentation](https://desk.usekube.com/en/docs/) · [Self-hosting guide](https://desk.usekube.com/en/docs/self-hosting/)
 
 ## Highlights
+
+### Nearby devices
+
+**One keyboard and mouse for several computers.** Put up to four computers in a group and arrange their screens the way they stand on your desk. Move the pointer over an edge and it carries on at the computer next to it, and the keyboard goes along; move it back and both are yours again. Only the keyboard and mouse travel, not the picture, so the computers need a direct connection, on the same network. Windows PCs and Macs can hand over their keyboard and mouse; a Linux computer can only receive them for now. A Mac asks for the Accessibility permission, and for Input Monitoring before it hands over its own.
+
+**A tablet or phone as a second screen.** A Windows PC or a Mac can use an Android tablet or phone, or another computer running KubeDesk, as an extra screen on any side. Drag a window across the edge and work with it there: tap to click, drag, and scroll with two fingers. A Mac needs macOS 14 or later and has to allow virtual displays under Settings › Host security. A Windows PC needs the KubeDesk virtual display driver, which you install from the app the first time you use this. The installation creates a certificate on that computer to sign the driver, deletes its private key right away, and removes the certificate again when you remove the driver.
+
+![A tablet as a second screen: the tablet shows its cast code, the Mac adds it as a screen to the right, a window is dragged across the edge onto the tablet and scrolled there with two fingers.](docs/media/second-screen-short.en.webp)
+
+**Cast to a screen nearby.** On the device that should show your screen, turn on Receive casts: it shows a 6-digit code and a QR code. On your computer, pick that device under Nearby devices, choose a screen or a single window, and enter the code. The other device goes full screen and can only watch, unless you allow control. Devices on your account and devices you allowed before can be set to cast without a code.
+
+![Casting: a laptop picks the meeting room display among nearby devices, chooses a window and enters the code shown there; the display goes full screen and follows when a slide is turned.](docs/media/cast-short.en.webp)
+
+### Remote apps (preview)
+
+On Windows or on a Mac, use an app of another Mac as a window of your own, like Windows RemoteApp but for the apps of a Mac, such as WeChat, a browser or Claude Code signed in on that Mac. Each window opens on your desktop, so you can move it, resize it and put it next to your other windows, and the Mac's own screen stays as it was. The controlled computer must be a Mac (macOS 14 or later), and it has to allow virtual displays first, under Settings › Host security.
+
+![Remote apps: a Windows PC on the left and the Mac it controls on the right. A browser is opened as a second remote app, and its window appears on Windows next to the Notes window, while on the Mac both apps sit on hidden stage screens that are not on its own display.](docs/media/remote-app-short.en.webp)
 
 ### Match window size (controlled Mac, experimental)
 
