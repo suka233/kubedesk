@@ -3276,6 +3276,8 @@
   "kvmPermOpenFailed": "Couldn't open System Settings. Open it by hand.",
   "kvmSecureTitle": "An app is taking a password",
   "kvmSecureBody": "The keyboard can't be handed to other devices for now. It works again once the password field is closed.",
+  "kvmElevatedTitle": "An app running as administrator is in front",
+  "kvmElevatedBody": "The keyboard and mouse can't move to other devices while it's in front. Switch to another window and it works again.",
   "kvmErrorNeedsDirectTitle": "A direct connection is needed",
   "kvmErrorNeedsDirectBody": "Sharing only works over a direct connection on the local network or in your private network. A relay or a proxy adds too much delay, so it is not used. Put both computers on the same network, turn off the proxy, or wait until the private network has a direct route, then try again.",
   "kvmErrorPermissionTitle": "A system permission is missing",

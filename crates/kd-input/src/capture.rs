@@ -47,6 +47,7 @@ pub struct Status {
     /// Local capture permission.
     pub permission: Permission,
     /// macOS Secure Input is active.
+    /// On Windows, the foreground process has higher integrity or the comparison is unavailable.
     pub secure_input: bool,
     /// The interactive desktop is unavailable or locked.
     pub locked: bool,

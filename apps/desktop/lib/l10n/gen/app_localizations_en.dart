@@ -4680,6 +4680,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'The keyboard can\'t be handed to other devices for now. It works again once the password field is closed.';
 
   @override
+  String get kvmElevatedTitle => 'An app running as administrator is in front';
+
+  @override
+  String get kvmElevatedBody =>
+      'The keyboard and mouse can\'t move to other devices while it\'s in front. Switch to another window and it works again.';
+
+  @override
   String get kvmErrorNeedsDirectTitle => 'A direct connection is needed';
 
   @override

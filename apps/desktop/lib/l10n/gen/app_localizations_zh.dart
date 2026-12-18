@@ -4346,6 +4346,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get kvmSecureBody => '暂时不能把键盘交给其他设备。密码输入结束后会自动恢复。';
 
   @override
+  String get kvmElevatedTitle => '前台是以管理员身份运行的应用';
+
+  @override
+  String get kvmElevatedBody => '它在前台时，键盘鼠标不能切到其他设备。切到别的窗口后会自动恢复。';
+
+  @override
   String get kvmErrorNeedsDirectTitle => '需要直接连接';
 
   @override

@@ -1292,6 +1292,8 @@
   "kvmPermOpenFailed": "没能打开系统设置，请手动打开。",
   "kvmSecureTitle": "某个应用正在输入密码",
   "kvmSecureBody": "暂时不能把键盘交给其他设备。密码输入结束后会自动恢复。",
+  "kvmElevatedTitle": "前台是以管理员身份运行的应用",
+  "kvmElevatedBody": "它在前台时，键盘鼠标不能切到其他设备。切到别的窗口后会自动恢复。",
   "kvmErrorNeedsDirectTitle": "需要直接连接",
   "kvmErrorNeedsDirectBody": "键鼠跨屏只能走局域网或组网的直连。经过中继或代理时延迟太高，所以不用它们。请把两台电脑放在同一个局域网里，关闭代理，或等组网建立直连后再试。",
   "kvmErrorPermissionTitle": "缺少系统权限",

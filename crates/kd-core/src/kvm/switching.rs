@@ -70,6 +70,7 @@ impl Mode {
 pub(super) struct Switching {
     mode: Mode,
     hover: Option<(Instant, Travel)>,
+    edge_disarmed: bool,
     cooled_until: Instant,
     status_at: Instant,
     last_slot: Option<u8>,
@@ -82,6 +83,7 @@ impl Switching {
         Self {
             mode: Mode::Idle,
             hover: None,
+            edge_disarmed: false,
             cooled_until: now,
             status_at: now,
             last_slot: None,
@@ -109,6 +111,12 @@ impl Switching {
 
     pub(super) fn link(&self) -> Option<u64> {
         self.mode.transfer().map(|transfer| transfer.link)
+    }
+
+    fn disarm_edge(&mut self) {
+        self.hover = None;
+        self.edge_disarmed = true;
+        self.cooled_until = Instant::now() + REARM;
     }
 }
 
@@ -237,6 +245,7 @@ impl Actor {
                 }
             }
             Err(error) => {
+                self.switching.disarm_edge();
                 tracing::info!(peer_id = %device_id, %error, permission = ?self.status.permission, secure_input = self.status.secure_input, "KVM switch failed");
                 if let Some(reply) = reply {
                     let _ = reply.send(Err(error));
@@ -276,6 +285,7 @@ impl Actor {
         if self.send(link, transfer.packet(Action::Enter(enter))) {
             self.switching.mode = Mode::Waiting { transfer, reply };
         } else {
+            self.switching.disarm_edge();
             tracing::info!(
                 link_id = link,
                 transfer_id = id,
@@ -334,8 +344,7 @@ impl Actor {
         {
             let _ = reply.send(Err(Error::Rejected));
         }
-        self.switching.hover = None;
-        self.switching.cooled_until = Instant::now() + REARM;
+        self.switching.disarm_edge();
     }
 
     pub(super) fn switch_tick(&mut self, now: Instant) {
@@ -450,34 +459,37 @@ impl Actor {
             self.slot(slot);
             return;
         }
-        if sample.dragging
+        let crossing = self.group.as_ref().and_then(|group| {
+            let pointer = desktop::observe(self.desktop.displays(), self.screens(), sample.point)?;
+            layout::crossing(group, self.key, pointer, |key| {
+                // A disconnected peer still occupies its edge in the layout.
+                self.switching.edge_disarmed || self.transfer_peer(key).is_some()
+            })
+        });
+        let Some(travel) = crossing else {
+            self.switching.hover = None;
+            self.switching.edge_disarmed = false;
+            return;
+        };
+        if self.switching.edge_disarmed
+            || sample.dragging
             || now < self.switching.cooled_until
             || self.prefs.require_modifier && sample.modifiers & 0x22 == 0
         {
             self.switching.hover = None;
             return;
         }
-        let crossing = self.group.as_ref().and_then(|group| {
-            let pointer = desktop::observe(self.desktop.displays(), self.screens(), sample.point)?;
-            layout::crossing(group, self.key, pointer, |key| {
-                self.transfer_peer(key).is_some()
-            })
-        });
-        if let Some(travel) = crossing {
-            if let Some((since, previous)) = &self.switching.hover
-                && previous.same_edge(&travel)
+        if let Some((since, previous)) = &self.switching.hover
+            && previous.same_edge(&travel)
+        {
+            if now.duration_since(*since) >= DWELL
+                && let Some(link) = self.transfer_peer(travel.peer)
             {
-                if now.duration_since(*since) >= DWELL
-                    && let Some(link) = self.transfer_peer(travel.peer)
-                {
-                    self.switching.hover = None;
-                    self.begin(link, travel, sample.modifiers, None, now);
-                }
-            } else {
-                self.switching.hover = Some((now, travel));
+                self.switching.hover = None;
+                self.begin(link, travel, sample.modifiers, None, now);
             }
         } else {
-            self.switching.hover = None;
+            self.switching.hover = Some((now, travel));
         }
     }
 
@@ -817,7 +829,7 @@ impl Actor {
                 transfer.link,
                 transfer.packet(Action::Leave(wire::KvmLeave::default())),
             );
-            self.switching.cooled_until = Instant::now() + REARM;
+            self.switching.disarm_edge();
         }
         if let Some(reply) = reply {
             let _ = reply.send(result);

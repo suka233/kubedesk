@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -399,6 +400,17 @@ void main() {
       await flushKvm(tester);
       expect(find.text('An app is taking a password'), findsOneWidget);
       expect(find.textContaining("can't be handed to other devices"), findsOneWidget);
+    });
+
+    testWidgets('on Windows it names the administrator window instead', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final env = await _pump(tester);
+      env.fake.update(secureInputActive: true);
+      await flushKvm(tester);
+      expect(find.text('An app running as administrator is in front'), findsOneWidget);
+      expect(find.text('An app is taking a password'), findsNothing);
+      debugDefaultTargetPlatformOverride = null;
     });
   });
 

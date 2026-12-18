@@ -7845,6 +7845,18 @@ abstract class AppLocalizations {
   /// **'The keyboard can\'t be handed to other devices for now. It works again once the password field is closed.'**
   String get kvmSecureBody;
 
+  /// No description provided for @kvmElevatedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'An app running as administrator is in front'**
+  String get kvmElevatedTitle;
+
+  /// No description provided for @kvmElevatedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The keyboard and mouse can\'t move to other devices while it\'s in front. Switch to another window and it works again.'**
+  String get kvmElevatedBody;
+
   /// No description provided for @kvmErrorNeedsDirectTitle.
   ///
   /// In en, this message translates to:

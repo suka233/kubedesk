@@ -385,6 +385,92 @@ async fn kvm_loopback_edge_motion_key_return_and_disconnect() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_loopback_edge_rearms_only_after_leaving() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    Device::paired(&a, &b).await;
+    let edge = Some(capture::Point { x: 99.0, y: 40.0 });
+    a.input.lock().unwrap().point = edge;
+
+    for reason in [capture::Release::CaptureLost, capture::Release::Hotkey] {
+        a.role("sending").await;
+        b.role("receiving").await;
+        a.input
+            .lock()
+            .unwrap()
+            .events
+            .push_back(capture::Event::Released(reason));
+        a.role("idle").await;
+        b.role("idle").await;
+        let entries = b.input.lock().unwrap().positions.len();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(!a.input.lock().unwrap().captured);
+        assert_eq!(b.input.lock().unwrap().positions.len(), entries);
+
+        a.input.lock().unwrap().point = Some(capture::Point { x: 50.0, y: 40.0 });
+        tokio::time::sleep(SAFETY_INTERVAL).await;
+        a.input.lock().unwrap().point = edge;
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        assert!(
+            !a.input.lock().unwrap().captured,
+            "returning to the edge requires a fresh dwell"
+        );
+    }
+
+    a.role("sending").await;
+    b.role("receiving").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_loopback_secure_input_blocks_switching() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    Device::paired(&a, &b).await;
+    a.input.lock().unwrap().secure = true;
+    a.wait(|state| state["secureInputActive"] == true).await;
+
+    a.input.lock().unwrap().point = Some(capture::Point { x: 99.0, y: 40.0 });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!a.input.lock().unwrap().captured);
+    assert!(b.input.lock().unwrap().positions.is_empty());
+
+    let result = b
+        .call(json!({"kind":"switchTo","deviceId":a.node.session_id()}))
+        .await;
+    assert!(matches!(result, Err(Error::Rejected)));
+    assert!(a.input.lock().unwrap().positions.is_empty());
+
+    a.input.lock().unwrap().secure = false;
+    a.role("sending").await;
+    b.role("receiving").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_loopback_rejected_switch_requires_leaving_the_edge() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    Device::paired(&a, &b).await;
+    b.input.lock().unwrap().secure = true;
+    let edge = Some(capture::Point { x: 99.0, y: 40.0 });
+    a.input.lock().unwrap().point = edge;
+    let result = a
+        .call(json!({"kind":"switchTo","deviceId":b.node.session_id()}))
+        .await;
+    assert!(matches!(result, Err(Error::Rejected)));
+
+    b.input.lock().unwrap().secure = false;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!a.input.lock().unwrap().captured);
+    assert!(b.input.lock().unwrap().positions.is_empty());
+
+    a.input.lock().unwrap().point = Some(capture::Point { x: 50.0, y: 40.0 });
+    tokio::time::sleep(SAFETY_INTERVAL).await;
+    a.input.lock().unwrap().point = edge;
+    a.role("sending").await;
+    b.role("receiving").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kvm_loopback_heartbeat_loss_explicit_release_and_safety_events() {
     let a = Device::new("Desk A").await;
     let b = Device::new("Desk B").await;

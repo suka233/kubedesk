@@ -199,6 +199,11 @@
     "en": "The keyboard can't be handed to other devices for now. It works again once the password field is closed.",
     "zh": "暂时不能把键盘交给其他设备。密码输入结束后会自动恢复。"
   },
+  "kvmElevatedTitle": {"en": "An app running as administrator is in front", "zh": "前台是以管理员身份运行的应用"},
+  "kvmElevatedBody": {
+    "en": "The keyboard and mouse can't move to other devices while it's in front. Switch to another window and it works again.",
+    "zh": "它在前台时，键盘鼠标不能切到其他设备。切到别的窗口后会自动恢复。"
+  },
 
   "kvmErrorNeedsDirectTitle": {"en": "A direct connection is needed", "zh": "需要直接连接"},
   "kvmErrorNeedsDirectBody": {

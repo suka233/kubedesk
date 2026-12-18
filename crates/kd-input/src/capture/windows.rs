@@ -1,5 +1,7 @@
 use std::{
     cell::Cell,
+    mem::MaybeUninit,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr,
     sync::mpsc::TryRecvError,
     time::{Duration, Instant},
@@ -7,6 +9,10 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::*,
+    Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+        SECURITY_MAX_SID_SIZE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+    },
     System::{
         LibraryLoader::GetModuleHandleW,
         RemoteDesktop::{
@@ -16,6 +22,10 @@ use windows_sys::Win32::{
         StationsAndDesktops::{
             CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop,
             UOI_NAME,
+        },
+        Threading::{
+            GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+            PROCESS_QUERY_LIMITED_INFORMATION,
         },
     },
     UI::{
@@ -32,7 +42,9 @@ use super::*;
 use crate::mapping::{ScanPrefix, WindowsScanCode};
 
 const PROBE_TAG: usize = 0x4b44_4850;
+const BOTH_HOOKS: u8 = 0b11;
 const POLL: Duration = Duration::from_millis(12);
+const STARTUP_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
 const PROBE_INTERVAL: Duration = Duration::from_millis(250);
 const CLASS: &[u16] = &[
     75, 100, 73, 110, 112, 117, 116, 67, 97, 112, 116, 117, 114, 101, 0,
@@ -70,11 +82,73 @@ fn desktop_locked() -> bool {
     }
 }
 
+fn integrity_level(process: HANDLE) -> Option<u32> {
+    #[repr(C)]
+    struct IntegrityLabel {
+        label: TOKEN_MANDATORY_LABEL,
+        sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+    }
+
+    // SAFETY: The process handle is live. The aligned buffer has space for the
+    // returned label and its SID. Only the initialized label and SID are read.
+    unsafe {
+        let mut token = ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        let mut info = MaybeUninit::<IntegrityLabel>::uninit();
+        let mut used = 0;
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            info.as_mut_ptr().cast(),
+            size_of::<IntegrityLabel>() as u32,
+            &mut used,
+        ) == 0
+        {
+            return None;
+        }
+        let sid = (*info.as_ptr()).label.Label.Sid;
+        if IsValidSid(sid) == 0 {
+            return None;
+        }
+        let last = (*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+        Some(*GetSidSubAuthority(sid, u32::from(last)))
+    }
+}
+
+fn foreground_blocks_input() -> bool {
+    // SAFETY: The PID out-parameter is valid. OpenProcess returns an owned handle
+    // on success, and GetCurrentProcess returns a borrowed pseudo-handle.
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.is_null() {
+            return false;
+        }
+        let mut pid = 0;
+        if GetWindowThreadProcessId(window, &mut pid) == 0 {
+            return true;
+        }
+        if pid == GetCurrentProcessId() {
+            return false;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return true;
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        integrity_level(process.as_raw_handle())
+            .zip(integrity_level(GetCurrentProcess()))
+            .is_none_or(|(foreground, own)| foreground > own)
+    }
+}
+
 pub(super) fn status() -> Status {
     Status {
         supported: true,
         permission: Permission::NotApplicable,
-        secure_input: false,
+        secure_input: foreground_blocks_input(),
         locked: desktop_locked(),
     }
 }
@@ -528,18 +602,20 @@ fn probes() -> bool {
             },
         },
     };
-    let mouse = INPUT {
+    let mouse = |dx| INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
+                dx,
                 dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE,
                 dwExtraInfo: PROBE_TAG,
                 ..Default::default()
             },
         },
     };
-    let input = [keyboard, mouse];
-    // SAFETY: The probe consists of a reserved key-up and zero movement; installed hooks consume it.
+    // Zero-distance moves can be discarded before reaching the mouse hook.
+    let input = [keyboard, mouse(1), mouse(-1)];
+    // SAFETY: Each record is initialized for its input type and the hooks consume the probes.
     unsafe {
         SendInput(
             input.len() as u32,
@@ -594,6 +670,69 @@ fn release_local_keys() {
     }
 }
 
+fn pump_messages(hooks: &Hooks<'_>) {
+    let mut msg = MSG::default();
+    // SAFETY: Peek and dispatch on the thread that owns the window and hooks.
+    // Bound each pass so high-rate mice cannot starve lease or stop checks.
+    for _ in 0..128 {
+        if unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) } == 0 {
+            break;
+        }
+        if msg.message == WM_QUIT {
+            hooks.released.set(Some(Release::Desktop));
+            break;
+        }
+        unsafe { DispatchMessageW(&msg) };
+        if hooks.released.get().is_some() {
+            break;
+        }
+    }
+}
+
+fn wait_for_messages(timeout: Duration) {
+    // SAFETY: A bounded wait on the message queue keeps the low-level hooks responsive.
+    unsafe {
+        MsgWaitForMultipleObjectsEx(
+            0,
+            ptr::null(),
+            timeout.as_millis() as u32,
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        )
+    };
+}
+
+fn verify_startup_probe(hooks: &Hooks<'_>) -> Result<(), Error> {
+    let deadline = Instant::now() + STARTUP_PROBE_TIMEOUT;
+    let sent = probes();
+    if sent {
+        while Instant::now() < deadline {
+            pump_messages(hooks);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || hooks.released.get().is_some() {
+                break;
+            }
+            if hooks.probes.get() == BOTH_HOOKS {
+                return Ok(());
+            }
+            wait_for_messages(remaining);
+        }
+    }
+    let released = hooks.released.get();
+    let reason = match (sent, released) {
+        (false, _) => "probe_send_failed",
+        (true, Some(_)) => "capture_released",
+        (true, None) => "probe_timeout",
+    };
+    tracing::info!(
+        reason,
+        seen = hooks.probes.get(),
+        ?released,
+        "KVM capture start failed"
+    );
+    Err(Error::SecureInput)
+}
+
 pub(super) fn run(
     settings: Settings,
     events: &Events,
@@ -605,11 +744,14 @@ pub(super) fn run(
         hotkey: settings.hotkey,
         modifiers: Cell::new(settings.modifiers),
         released: Cell::new(None),
-        probes: Cell::new(3),
+        probes: Cell::new(0),
         consumed_slots: Cell::new(0),
     };
     HOOKS.with(|slot| slot.set(ptr::from_ref(&hooks).cast()));
-    let mut grab = match Grab::new(settings.anchor) {
+    let mut grab = match Grab::new(settings.anchor).and_then(|grab| {
+        verify_startup_probe(&hooks)?;
+        Ok(grab)
+    }) {
         Ok(grab) => grab,
         Err(error) => {
             HOOKS.with(|slot| slot.set(ptr::null()));
@@ -621,22 +763,7 @@ pub(super) fn run(
     let _ = ready.send(Ok(()));
     let mut last_probe = Instant::now();
     loop {
-        let mut msg = MSG::default();
-        // SAFETY: Peek and dispatch on the thread that owns the window and hooks.
-        // Bound each pass so high-rate mice cannot starve lease or stop checks.
-        for _ in 0..128 {
-            if unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) } == 0 {
-                break;
-            }
-            if msg.message == WM_QUIT {
-                hooks.released.set(Some(Release::Desktop));
-                break;
-            }
-            unsafe { DispatchMessageW(&msg) };
-            if hooks.released.get().is_some() {
-                break;
-            }
-        }
+        pump_messages(&hooks);
         if hooks.released.get().is_some() {
             break;
         }
@@ -653,7 +780,7 @@ pub(super) fn run(
             last_probe = Instant::now();
             let seen = hooks.probes.replace(0);
             let raw_owned = raw_target().ok().flatten() == Some(grab.window);
-            if seen != 3 || !raw_owned || !probes() {
+            if seen != BOTH_HOOKS || !raw_owned || !probes() {
                 tracing::warn!(
                     seen,
                     raw_owned,
@@ -671,16 +798,7 @@ pub(super) fn run(
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => {}
         }
-        // SAFETY: A bounded wait on the message queue keeps the low-level hooks responsive.
-        unsafe {
-            MsgWaitForMultipleObjectsEx(
-                0,
-                ptr::null(),
-                POLL.as_millis() as u32,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            )
-        };
+        wait_for_messages(POLL);
     }
     drop(grab);
     HOOKS.with(|slot| slot.set(ptr::null()));

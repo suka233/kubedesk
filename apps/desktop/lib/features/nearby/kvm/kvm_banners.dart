@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
@@ -64,19 +65,21 @@ class KvmPermissionBanner extends StatelessWidget {
   }
 }
 
-/// Says that the keyboard cannot be handed over while a password is being typed.
+/// Says that the keyboard cannot be handed over while the system keeps input
+/// from KubeDesk: a password field on macOS, an administrator window on Windows.
 class KvmSecureInputBanner extends StatelessWidget {
   const KvmSecureInputBanner({super.key});
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
     return KdBanner(
       key: const ValueKey('kvm-secure-input'),
       tone: KdTone.warning,
-      icon: Icons.password_rounded,
-      title: l.kvmSecureTitle,
-      message: l.kvmSecureBody,
+      icon: windows ? Icons.admin_panel_settings_rounded : Icons.password_rounded,
+      title: windows ? l.kvmElevatedTitle : l.kvmSecureTitle,
+      message: windows ? l.kvmElevatedBody : l.kvmSecureBody,
     );
   }
 }
