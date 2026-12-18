@@ -12,18 +12,24 @@ import 'cast_texts.dart';
 import 'second_screen_dialogs.dart';
 import 'second_screen_hub.dart';
 import 'second_screen_texts.dart';
+import 'virtual_display_driver_dialogs.dart';
+import 'virtual_display_driver_texts.dart';
 
 /// The second screen card of the Nearby devices page: what this computer can do (it hosts second
 /// screens where it has a virtual display, and is always able to be one), the second screens
 /// that are set up now, the devices that could be made one, and the way to become the second
 /// screen of another computer.
 class SecondScreenFeatureCard extends StatelessWidget {
-  const SecondScreenFeatureCard({super.key, this.hub, this.casts, this.wide = true});
+  const SecondScreenFeatureCard({super.key, this.hub, this.casts, this.driver, this.wide = true});
 
   /// The state of second screens, and of casting (whose devices can be made second screens); the
   /// running client's when null.
   final SecondScreenHub? hub;
   final CastHub? casts;
+
+  /// The virtual display driver that a computer without it is offered to install; the running
+  /// client's when null.
+  final VirtualDisplayDriverApi? driver;
 
   /// The two halves sit side by side.
   final bool wide;
@@ -52,7 +58,7 @@ class SecondScreenFeatureCard extends StatelessWidget {
                   constraints: const BoxConstraints(maxWidth: 260),
                   child: KdStatusPill(label: l.secondPhaseLive, tone: KdTone.success),
                 ),
-          child: _Body(hub: shared, casts: castHub, wide: wide),
+          child: _Body(hub: shared, casts: castHub, driver: driver, wide: wide),
         );
       },
     );
@@ -60,10 +66,11 @@ class SecondScreenFeatureCard extends StatelessWidget {
 }
 
 class _Body extends StatelessWidget {
-  const _Body({required this.hub, required this.casts, required this.wide});
+  const _Body({required this.hub, required this.casts, required this.driver, required this.wide});
 
   final SecondScreenHub hub;
   final CastHub casts;
+  final VirtualDisplayDriverApi? driver;
   final bool wide;
 
   @override
@@ -77,7 +84,7 @@ class _Body extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!support.supported) ...[
-          _SupportBanner(support: support),
+          _SupportBanner(support: support, driver: driver),
           const SizedBox(height: KdTokens.s16),
         ],
         if (end != null) ...[
@@ -133,16 +140,38 @@ class _SectionLabel extends StatelessWidget {
   );
 }
 
-/// Why this computer cannot host a second screen, and what to do about it.
+/// Why this computer cannot host a second screen, and what to do about it. Without the virtual
+/// display driver, the step is to install it, where there is a driver to install.
 class _SupportBanner extends StatelessWidget {
-  const _SupportBanner({required this.support});
+  const _SupportBanner({required this.support, required this.driver});
 
   final SecondScreenHostSupport support;
 
+  /// The driver to install; the running client's when null.
+  final VirtualDisplayDriverApi? driver;
+
   @override
   Widget build(BuildContext context) {
+    if (support.reason != 'noDriver') return _banner(context, null, null);
+    final api = driver ?? currentVirtualDisplayDriver();
+    if (api == null) return _banner(context, null, null);
+    // The state of the driver decides what is offered, and is followed while it changes: the
+    // button is busy while the driver is installed, and the banner goes when support comes.
+    return StreamBuilder<VirtualDisplayDriverState>(
+      initialData: api.state,
+      stream: api.stateChanges,
+      builder: (context, snapshot) => _banner(context, api, snapshot.data ?? api.state),
+    );
+  }
+
+  Widget _banner(
+    BuildContext context,
+    VirtualDisplayDriverApi? api,
+    VirtualDisplayDriverState? state,
+  ) {
     final l = context.l10n;
-    final info = describeHostSupport(l, support.reason);
+    final info = describeHostSupport(l, support.reason, driver: state);
+    final busy = state == VirtualDisplayDriverState.busy;
     return KdBanner(
       key: const ValueKey('second-host-support'),
       tone: info.tone,
@@ -150,6 +179,13 @@ class _SupportBanner extends StatelessWidget {
       title: info.title,
       message: info.body,
       actions: [
+        if (info.installsDriver)
+          _InstallDriverButton(
+            busy: busy,
+            onPressed: () => unawaited(
+              showInstallVirtualDisplayDriverDialog(context, driver: api),
+            ),
+          ),
         if (info.opensSettings)
           OutlinedButton(
             key: const ValueKey('second-open-settings'),
@@ -160,6 +196,43 @@ class _SupportBanner extends StatelessWidget {
             child: Text(l.secondSupportOpenSettings),
           ),
       ],
+    );
+  }
+}
+
+/// "Install driver"; while the driver is being installed it says so and cannot be pressed again.
+class _InstallDriverButton extends StatelessWidget {
+  const _InstallDriverButton({required this.busy, required this.onPressed});
+
+  final bool busy;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final t = context.kd;
+    return FilledButton(
+      key: const ValueKey('second-install-driver'),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, KdTokens.compactControlHeight),
+        // Busy is a state of its own, not a greyed-out button.
+        disabledBackgroundColor: busy ? t.accentSoft : null,
+        disabledForegroundColor: busy ? t.accent : null,
+      ),
+      onPressed: busy ? null : onPressed,
+      child: busy
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
+                ),
+                const SizedBox(width: KdTokens.s8),
+                Text(l.secondSupportInstallingDriver),
+              ],
+            )
+          : Text(l.secondSupportInstallDriver),
     );
   }
 }

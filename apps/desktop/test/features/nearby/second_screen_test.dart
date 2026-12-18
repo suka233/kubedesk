@@ -67,7 +67,8 @@ void main() {
     });
 
     const reasons = <String, (String, bool)>{
-      'noDriver': ('The virtual display driver is not installed', true),
+      // The step for a missing driver is on the card itself: see virtual_display_driver_test.dart.
+      'noDriver': ('The virtual display driver is not installed', false),
       KdErrorCode.remoteSession: ('This is a Remote Desktop session', false),
       'osTooOld': ('This system is too old', false),
       'disabledInSettings': ('Virtual displays are turned off in Settings', true),
@@ -94,7 +95,7 @@ void main() {
       });
     }
 
-    testWidgets('the step for a missing driver or a switch that is off leads to Settings', (
+    testWidgets('the step for a switch that is off leads to Settings', (
       tester,
     ) async {
       await _page(
@@ -186,21 +187,17 @@ void main() {
         expect(HomeNavigation.route.value, HomeRoute.home);
       }, variant: windows);
 
-      testWidgets('a missing driver opens the settings too, with nothing to scroll to', (
-        tester,
-      ) async {
-        await openNearby(tester, reason: 'noDriver');
-        await pressOpenSettings(tester);
-        await tester.pumpAndSettle();
-
-        expect(find.byType(SettingsPage), findsOneWidget);
-        expect(tester.state<ScrollableState>(settingsScroll()).position.pixels, 0);
-        expect(HomeNavigation.settingsTarget.value, isNull);
-
-        await tester.tap(find.byTooltip('Back'));
-        await tester.pumpAndSettle();
-        expect(HomeNavigation.route.value, HomeRoute.nearby);
-      }, variant: windows);
+      testWidgets(
+        'a missing driver is not a matter for Settings: it is installed from the card',
+        (
+          tester,
+        ) async {
+          await openNearby(tester, reason: 'noDriver');
+          expect(find.byKey(const ValueKey('second-open-settings')), findsNothing);
+          expect(HomeNavigation.route.value, HomeRoute.nearby);
+        },
+        variant: windows,
+      );
     });
 
     testWidgets('follows the support when it changes', (tester) async {
