@@ -230,6 +230,7 @@ class MockCast implements CastApi {
           KdErrorCode.castCodeExpired => KdErrorCode.castCodeExpired,
           KdErrorCode.castRejected => KdErrorCode.castRejected,
           KdErrorCode.castBusy => KdErrorCode.castBusy,
+          KdErrorCode.castReceiveDisabled => KdErrorCode.castReceiveDisabled,
           KdErrorCode.castUnsupported => KdErrorCode.castUnsupported,
           KdErrorCode.castPolicyDenied => KdErrorCode.castPolicyDenied,
           KdErrorCode.nearAppClosed => KdErrorCode.nearAppClosed,

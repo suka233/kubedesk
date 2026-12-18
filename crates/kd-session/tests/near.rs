@@ -19,6 +19,98 @@ async fn receive_close(session: &SecureSession) -> CloseReason {
     }
 }
 
+#[cfg(all(feature = "screen", feature = "input"))]
+#[tokio::test]
+async fn second_screen_handoff_keeps_the_network_path_with_video_timing() {
+    use kd_codec::CodecKind;
+    use kd_session::runtime::{CastAuthorization, CastReceiver, host_hello_with_codecs};
+
+    struct Display;
+
+    #[async_trait::async_trait(?Send)]
+    impl CastReceiver for Display {
+        fn authorize(&self, _: &wire::CastRequest) -> kd_session::Result<CastAuthorization> {
+            Ok(CastAuthorization::Trusted)
+        }
+
+        async fn confirm(&self, _: &wire::CastRequest) -> kd_session::Result<bool> {
+            panic!("a trusted sender does not require confirmation");
+        }
+
+        async fn accept(&self, _: bool) -> kd_session::Result<wire::CastScreen> {
+            Ok(wire::CastScreen {
+                pixel_width: 800,
+                pixel_height: 600,
+                scale: 1.0,
+                refresh_hz: 60.0,
+                platform: wire::Platform::Macos as i32,
+                touch: false,
+            })
+        }
+    }
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+    let mut network = support::resumable_pair(Default::default()).await;
+    let mut desktop = support::pair(Default::default()).await;
+    let mut path = network.viewer.migration_status().unwrap();
+    let generation = path.borrow().generation;
+    let (ready, started) = oneshot::channel();
+    let relay = forward_near_session(
+        &network.viewer,
+        &desktop.host,
+        None,
+        NearChannels::Cast,
+        ready,
+        std::future::pending(),
+    );
+    let use_second_screen = async {
+        let hello = wire::Hello {
+            second_screen: true,
+            ..host_hello_with_codecs(&[CodecKind::Vp8])
+        };
+        let request = wire::CastRequest {
+            source_kind: wire::CastSourceKind::Display as i32,
+            source_name: "Extended display".into(),
+            allow_control: true,
+            second_screen: Some(wire::SecondScreenSetup::default()),
+            ..Default::default()
+        };
+        let ui = support::HostUi::default();
+        let (sender, display) = tokio::join!(
+            desktop
+                .viewer
+                .authenticate_cast_sender(hello.clone(), request, None, |_| {}),
+            network.host.authenticate_host_with_cast(
+                hello,
+                support::policy(true),
+                &ui,
+                Some(&Display)
+            ),
+        );
+        assert!(sender.unwrap().negotiated.video_timing);
+        assert!(display.unwrap().negotiated.video_timing);
+        started.await.unwrap();
+        desktop.viewer.start_keepalive().await;
+        network.host.start_keepalive().await;
+
+        let interrupted = tokio::time::timeout(
+            Duration::from_secs(40),
+            path.wait_for(|status| !status.connected || status.generation != generation),
+        )
+        .await;
+        assert!(
+            interrupted.is_err(),
+            "network path changed: {interrupted:?}"
+        );
+    };
+    tokio::select! {
+        result = relay => panic!("service handoff ended: {result:?}"),
+        _ = use_second_screen => {}
+    }
+}
+
 #[tokio::test]
 async fn cast_handoff_preserves_close_when_media_and_control_end_together() {
     for close_on_desktop in [true, false] {

@@ -665,3 +665,18 @@ fn error(status: Status) -> BridgeError {
     };
     BridgeError::new(code, description)
 }
+
+#[cfg(test)]
+#[test]
+fn second_screen_start_distinguishes_disabled_receiving_from_busy() {
+    use kd_core::{FeatureError, cast::Status as CastStatus};
+
+    assert_eq!(
+        start_cause(FeatureError::Cast(CastStatus::ReceiveDisabled).into()).code,
+        "castReceiveDisabled"
+    );
+    assert_eq!(
+        start_cause(FeatureError::Cast(CastStatus::Busy).into()).code,
+        "secondScreenBusy"
+    );
+}

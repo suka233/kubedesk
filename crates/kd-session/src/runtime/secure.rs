@@ -1107,9 +1107,10 @@ async fn drive_control(
                             sender.send(message(payload)).await?;
                         }
                     }
+                    // A forwarding carrier can use the heartbeat RTT without video timing state.
                     Some(payload @ (Payload::Pong(Pong { timestamp_us }) | Payload::VideoClockReply(VideoClockReply { timestamp_us, .. })))
                         if ping.as_ref().is_some_and(|pending| pending.nonce == timestamp_us)
-                            && (matches!(payload, Payload::Pong(_)) || (lifetime.role == Role::Controller && lifetime.video_timing.get().is_some())) =>
+                            && (matches!(payload, Payload::Pong(_)) || lifetime.role == Role::Controller) =>
                     {
                         let pending = ping.take().expect("matching heartbeat");
                         if path.as_ref().is_none_or(|status| status.borrow().generation == generation) {

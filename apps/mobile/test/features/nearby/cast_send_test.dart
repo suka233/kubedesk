@@ -289,6 +289,7 @@ void main() {
       (KdErrorCode.castCodeExpired, 'The cast code has expired', true),
       (KdErrorCode.castRejected, 'The other side declined the cast', false),
       (KdErrorCode.castBusy, 'The other device is busy', false),
+      (KdErrorCode.castReceiveDisabled, "The other device hasn't enabled receiving casts", false),
       (KdErrorCode.castUnsupported, "Casting isn't supported here", false),
       (KdErrorCode.castPolicyDenied, 'Casting is turned off by policy', false),
       (KdErrorCode.castUnreachable, "Can't reach the other device", false),

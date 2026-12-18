@@ -763,6 +763,8 @@
   "castErrorRejectedBody": "对方点了「拒绝」，或没有及时确认。先和对方说一声，再试一次。",
   "castErrorBusyTitle": "对方设备正忙",
   "castErrorBusyBody": "它正在处理别的请求，或正在接收另一路投屏。稍后再试。",
+  "castErrorReceiveDisabledTitle": "对方没有打开接收投屏",
+  "castErrorReceiveDisabledBody": "请在对方设备上打开「接收投屏」，然后重试。",
   "castErrorUnsupportedTitle": "暂不支持",
   "castErrorUnsupportedBody": "对方的版本还不能接收投屏，或这台设备没有可用的屏幕编码器。请把两台设备都更新到最新版本。",
   "castErrorPolicyTitle": "投屏被策略禁止",

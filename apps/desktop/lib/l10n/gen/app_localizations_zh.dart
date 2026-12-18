@@ -4923,6 +4923,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get castErrorBusyBody => '它正在处理别的请求，或正在接收另一路投屏。稍后再试。';
 
   @override
+  String get castErrorReceiveDisabledTitle => '对方没有打开接收投屏';
+
+  @override
+  String get castErrorReceiveDisabledBody => '请在对方设备上打开「接收投屏」，然后重试。';
+
+  @override
   String get castErrorUnsupportedTitle => '暂不支持';
 
   @override

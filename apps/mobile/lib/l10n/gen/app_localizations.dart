@@ -4671,6 +4671,18 @@ abstract class AppLocalizations {
   /// **'It is answering another request or receiving another cast. Try again in a moment.'**
   String get castErrorBusyBody;
 
+  /// No description provided for @castErrorReceiveDisabledTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device hasn\'t enabled receiving casts'**
+  String get castErrorReceiveDisabledTitle;
+
+  /// No description provided for @castErrorReceiveDisabledBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn on Receive casts on the other device, then try again.'**
+  String get castErrorReceiveDisabledBody;
+
   /// No description provided for @castErrorUnsupportedTitle.
   ///
   /// In en, this message translates to:

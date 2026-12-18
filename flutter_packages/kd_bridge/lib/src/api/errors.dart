@@ -4,6 +4,7 @@ abstract final class KdErrorCode {
   static const castCodeExpired = 'castCodeExpired';
   static const castRejected = 'castRejected';
   static const castBusy = 'castBusy';
+  static const castReceiveDisabled = 'castReceiveDisabled';
   static const castUnsupported = 'castUnsupported';
   static const castPolicyDenied = 'castPolicyDenied';
   static const secondScreenUnsupported = 'secondScreenUnsupported';

@@ -175,6 +175,7 @@ async fn run(
                 Status::CodeExpired => "castCodeExpired",
                 Status::Rejected => "castRejected",
                 Status::Busy => "castBusy",
+                Status::ReceiveDisabled => "castReceiveDisabled",
                 Status::Unsupported => "castUnsupported",
                 Status::PolicyDenied => "castPolicyDenied",
                 Status::AppClosed => "nearAppClosed",
