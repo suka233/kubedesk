@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kubedesk_desktop/features/host/host_banner.dart';
 import 'package:kubedesk_desktop/features/host/host_coordinator.dart';
+import 'package:kubedesk_desktop/features/nearby/kvm/kvm_feature_card.dart';
 import 'package:kubedesk_desktop/features/nearby/kvm/kvm_hub.dart';
 import 'package:kubedesk_desktop/features/nearby/kvm/kvm_indicator.dart';
 import 'package:kubedesk_desktop/features/nearby/kvm/kvm_invite_page.dart';
@@ -16,12 +17,16 @@ KvmIncomingRequest _request({
   List<String>? log,
   DateTime? expires,
   Future<void>? closed,
+  Object? approvalError,
 }) => KvmIncomingRequest(
   KvmInvite(
     fromId: 'guest-laptop',
     fromName: 'Guest Laptop',
     platform: 'windows',
-    accept: () async => log?.add('accept'),
+    accept: () async {
+      log?.add('accept');
+      if (approvalError != null) throw approvalError;
+    },
     reject: () async => log?.add('reject'),
   ),
   fingerprint: 'AAAA-BBBB-CCCC-DDDD-EEEE',
@@ -91,6 +96,19 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(log, ['reject']);
+    });
+
+    testWidgets('a failed approval appears on the sharing card', (tester) async {
+      final request = _request(approvalError: const KdError(KdErrorCode.kvmDesktopUnavailable));
+      var closed = 0;
+      await pump(tester, request, onClose: () => closed++);
+      await tester.tap(find.byKey(const ValueKey('kvm-invite-allow')));
+      await flushKvm(tester);
+      expect(closed, 1);
+      await pumpKvm(tester, const KvmFeatureCard());
+      await flushKvm(tester);
+      expect(find.text('The desktop is unavailable'), findsOneWidget);
+      expect(find.textContaining('Unlock the computer'), findsOneWidget);
     });
 
     testWidgets('Esc declines, and so does running out of time', (tester) async {
@@ -304,6 +322,11 @@ void main() {
       for (final code in const [
         KdErrorCode.kvmNeedsDirect,
         KdErrorCode.kvmPermissionMissing,
+        KdErrorCode.kvmAccessibilityMissing,
+        KdErrorCode.kvmDesktopUnavailable,
+        KdErrorCode.kvmAlreadyGrouped,
+        KdErrorCode.kvmJoinUnavailable,
+        KdErrorCode.kvmInviteDeclined,
         KdErrorCode.kvmRejected,
         KdErrorCode.kvmUnsupported,
         KdErrorCode.kvmPolicyDenied,
@@ -334,6 +357,15 @@ void main() {
       expect(
         describeKvmError(zh, const KdError(KdErrorCode.kvmNeedsDirect)).body,
         contains('中继或代理'),
+      );
+      expect(zh.kvmPermInputBody, contains('这台 Mac 可以接收其他电脑的键鼠操作'));
+      expect(
+        describeKvmError(zh, const KdError(KdErrorCode.kvmInviteDeclined)).title,
+        '邀请被拒绝或已超时',
+      );
+      expect(
+        describeKvmError(zh, const KdError(KdErrorCode.kvmAccessibilityMissing)).title,
+        '加入分组需要「辅助功能」权限',
       );
     });
 

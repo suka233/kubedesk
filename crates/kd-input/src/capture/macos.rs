@@ -26,6 +26,7 @@ const DEFAULT_MODE: fn() -> core_foundation::string::CFStringRef =
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
     fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
     fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
@@ -95,15 +96,39 @@ pub(super) fn status() -> Status {
         unsafe { (CGPreflightListenEventAccess(), IsSecureEventInputEnabled()) };
     Status {
         supported: true,
-        permission: match (access, monitor) {
-            (true, true) => Permission::Granted,
-            (false, true) => Permission::NeedAccessibility,
-            (true, false) => Permission::NeedInputMonitoring,
-            (false, false) => Permission::NeedBoth,
-        },
+        permission: capture_permission(access, monitor),
         secure_input,
         locked: desktop_locked(),
     }
+}
+
+fn capture_permission(access: bool, monitor: bool) -> Permission {
+    match (access, monitor) {
+        (true, true) => Permission::Granted,
+        (false, true) => Permission::NeedAccessibility,
+        (true, false) => Permission::NeedInputMonitoring,
+        (false, false) => Permission::NeedBoth,
+    }
+}
+
+pub(super) fn request_input_monitoring() {
+    // SAFETY: Quartz makes the request for the calling process without any borrowed arguments.
+    unsafe { CGRequestListenEventAccess() };
+}
+
+#[cfg(test)]
+#[test]
+fn input_monitoring_and_accessibility_are_independent() {
+    assert_eq!(
+        capture_permission(true, false),
+        Permission::NeedInputMonitoring
+    );
+    assert_eq!(
+        capture_permission(false, true),
+        Permission::NeedAccessibility
+    );
+    assert_eq!(capture_permission(false, false), Permission::NeedBoth);
+    assert_eq!(capture_permission(true, true), Permission::Granted);
 }
 
 fn key_down(usage: u16) -> bool {

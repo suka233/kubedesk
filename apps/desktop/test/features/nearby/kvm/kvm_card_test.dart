@@ -272,6 +272,30 @@ void main() {
       expect(find.text('The group is full'), findsOneWidget);
       expect(find.byKey(const ValueKey('kvm-invited-side-desk')), findsNothing);
     });
+
+    testWidgets('invitation errors distinguish no consent from an unavailable Mac', (tester) async {
+      final env = await _pump(tester);
+      for (final (code, title, body) in [
+        (
+          KdErrorCode.kvmInviteDeclined,
+          'Invitation declined or expired',
+          'declined the invitation or did not respond in time',
+        ),
+        (
+          KdErrorCode.kvmAccessibilityMissing,
+          'Accessibility permission needed to join',
+          'On the Mac joining the group',
+        ),
+        (KdErrorCode.kvmDesktopUnavailable, 'The desktop is unavailable', 'Unlock the computer'),
+      ]) {
+        env.fake.failures['invite'] = KdError(code);
+        await _tap(tester, const ValueKey('kvm-invite-side-desk'));
+        await flushKvm(tester);
+        expect(find.text(title), findsOneWidget);
+        expect(find.textContaining(body), findsOneWidget);
+        expect(find.byKey(const ValueKey('kvm-invited-side-desk')), findsNothing);
+      }
+    });
   });
 
   group('permissions of the Mac', () {
@@ -300,19 +324,35 @@ void main() {
       expect(opened, [KvmSettingsPage.accessibility]);
     });
 
-    testWidgets('missing input monitoring leads to that page', (tester) async {
-      await _pump(
+    testWidgets('enabling without Input Monitoring shows that the Mac can still receive', (
+      tester,
+    ) async {
+      final env = await _pump(
         tester,
         state: (id) => kvmState(
+          enabled: false,
           members: threeDevices(id),
           permission: KvmPermission.needInputMonitoring,
         ),
       );
+      final toggle = find.byKey(const ValueKey('kvm-master-switch'));
+      expect(find.byKey(const ValueKey('kvm-permission')), findsNothing);
+      await tester.tap(toggle);
+      await flushKvm(tester);
       expect(find.text('Input Monitoring permission needed'), findsOneWidget);
+      expect(find.textContaining('This Mac can receive keyboard and mouse input'), findsOneWidget);
+      expect(find.textContaining('To switch from this Mac to another computer'), findsOneWidget);
       expect(find.byKey(const ValueKey('kvm-open-accessibility')), findsNothing);
+      final hand = find.byKey(const ValueKey('kvm-hand-studio-pc'));
+      expect(tester.widget<FilledButton>(hand).onPressed, isNull);
       await tester.tap(find.byKey(const ValueKey('kvm-open-input-monitoring')));
       await tester.pump();
       expect(opened, [KvmSettingsPage.inputMonitoring]);
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      env.fake.update(permission: KvmPermission.granted);
+      await flushKvm(tester);
+      expect(find.byKey(const ValueKey('kvm-permission')), findsNothing);
+      expect(tester.widget<FilledButton>(hand).onPressed, isNotNull);
     });
 
     testWidgets('missing both offers both pages', (tester) async {

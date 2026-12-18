@@ -8,6 +8,7 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../../l10n/l10n.dart';
 import '../../../util/labels.dart';
 import '../../host/host_request_widgets.dart';
+import 'kvm_hub.dart';
 import 'kvm_texts.dart';
 
 /// Content of the confirmation window for an invitation to share keyboard and mouse: who
@@ -73,11 +74,17 @@ class _KvmInvitePageState extends State<KvmInvitePage> {
     _decided = true;
     _timer?.cancel();
     if (agree) {
-      await widget.request.approve(widget.incoming.requestedPermissions);
+      final hub = KvmHub.current;
+      hub.incomingError = null;
+      try {
+        await widget.request.approve(widget.incoming.requestedPermissions);
+      } on KdError catch (error) {
+        hub.incomingError = error;
+      }
     } else {
       await widget.request.reject();
     }
-    widget.onClose();
+    if (mounted) widget.onClose();
   }
 
   @override

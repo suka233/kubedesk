@@ -22,7 +22,7 @@ class KvmErrorInfo {
   final String body;
 }
 
-/// The message for [error]: one of the six reasons the core gives, or a general one.
+/// Describes a sharing error reported by the core.
 KvmErrorInfo describeKvmError(AppLocalizations l, Object error) {
   final code = error is KdError ? error.code : null;
   return switch (code) {
@@ -49,6 +49,36 @@ KvmErrorInfo describeKvmError(AppLocalizations l, Object error) {
       tone: KdTone.warning,
       title: l.kvmErrorPermissionTitle,
       body: l.kvmErrorPermissionBody,
+    ),
+    KdErrorCode.kvmAccessibilityMissing => KvmErrorInfo(
+      icon: Icons.lock_outline_rounded,
+      tone: KdTone.warning,
+      title: l.kvmErrorAccessibilityTitle,
+      body: l.kvmErrorAccessibilityBody,
+    ),
+    KdErrorCode.kvmDesktopUnavailable => KvmErrorInfo(
+      icon: Icons.desktop_access_disabled_rounded,
+      tone: KdTone.warning,
+      title: l.kvmErrorDesktopUnavailableTitle,
+      body: l.kvmErrorDesktopUnavailableBody,
+    ),
+    KdErrorCode.kvmAlreadyGrouped => KvmErrorInfo(
+      icon: Icons.group_outlined,
+      tone: KdTone.warning,
+      title: l.kvmErrorAlreadyGroupedTitle,
+      body: l.kvmErrorAlreadyGroupedBody,
+    ),
+    KdErrorCode.kvmJoinUnavailable => KvmErrorInfo(
+      icon: Icons.do_not_disturb_on_outlined,
+      tone: KdTone.warning,
+      title: l.kvmErrorJoinUnavailableTitle,
+      body: l.kvmErrorJoinUnavailableBody,
+    ),
+    KdErrorCode.kvmInviteDeclined => KvmErrorInfo(
+      icon: Icons.front_hand_outlined,
+      tone: KdTone.warning,
+      title: l.kvmErrorInviteDeclinedTitle,
+      body: l.kvmErrorInviteDeclinedBody,
     ),
     KdErrorCode.kvmRejected => KvmErrorInfo(
       icon: Icons.front_hand_outlined,

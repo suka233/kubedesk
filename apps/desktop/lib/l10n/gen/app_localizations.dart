@@ -7794,7 +7794,7 @@ abstract class AppLocalizations {
   /// No description provided for @kvmPermInputBody.
   ///
   /// In en, this message translates to:
-  /// **'Sharing has to see what you type and click. In System Settings > Privacy & Security > Input Monitoring, switch KubeDesk on.'**
+  /// **'This Mac can receive keyboard and mouse input from other computers. To switch from this Mac to another computer, turn on KubeDesk in System Settings > Privacy & Security > Input Monitoring.'**
   String get kvmPermInputBody;
 
   /// No description provided for @kvmPermBothTitle.
@@ -7868,6 +7868,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Allow Accessibility and Input Monitoring for KubeDesk in System Settings first, as described above.'**
   String get kvmErrorPermissionBody;
+
+  /// No description provided for @kvmErrorAccessibilityTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility permission needed to join'**
+  String get kvmErrorAccessibilityTitle;
+
+  /// No description provided for @kvmErrorAccessibilityBody.
+  ///
+  /// In en, this message translates to:
+  /// **'On the Mac joining the group, turn on KubeDesk in System Settings > Privacy & Security > Accessibility, then try again.'**
+  String get kvmErrorAccessibilityBody;
+
+  /// No description provided for @kvmErrorDesktopUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop is unavailable'**
+  String get kvmErrorDesktopUnavailableTitle;
+
+  /// No description provided for @kvmErrorDesktopUnavailableBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock the computer and return to its desktop, then try again.'**
+  String get kvmErrorDesktopUnavailableBody;
+
+  /// No description provided for @kvmErrorAlreadyGroupedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Already in another group'**
+  String get kvmErrorAlreadyGroupedTitle;
+
+  /// No description provided for @kvmErrorAlreadyGroupedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave the current group on the invited computer before trying again.'**
+  String get kvmErrorAlreadyGroupedBody;
+
+  /// No description provided for @kvmErrorJoinUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The computer couldn\'t join'**
+  String get kvmErrorJoinUnavailableTitle;
+
+  /// No description provided for @kvmErrorJoinUnavailableBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Check that keyboard and mouse sharing is on and the desktop is available on the invited computer, then try again.'**
+  String get kvmErrorJoinUnavailableBody;
+
+  /// No description provided for @kvmErrorInviteDeclinedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Invitation declined or expired'**
+  String get kvmErrorInviteDeclinedTitle;
+
+  /// No description provided for @kvmErrorInviteDeclinedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer declined the invitation or did not respond in time. You can invite it again.'**
+  String get kvmErrorInviteDeclinedBody;
 
   /// No description provided for @kvmErrorRejectedTitle.
   ///

@@ -5,7 +5,41 @@ use std::{
     collections::BTreeSet,
     time::{SystemTime, UNIX_EPOCH},
 };
-use wire::{KvmAdmission, KvmGroup, KvmPair, kvm_packet::Action};
+use wire::{KvmAdmission, KvmGroup, KvmPair, KvmPairFailure, kvm_packet::Action};
+
+fn pair_failure(error: &Error) -> KvmPairFailure {
+    match error {
+        Error::InvitationDeclined | Error::InvitationExpired => KvmPairFailure::Unspecified,
+        Error::AccessibilityMissing => KvmPairFailure::AccessibilityMissing,
+        Error::DesktopUnavailable => KvmPairFailure::DesktopUnavailable,
+        Error::GroupFull => KvmPairFailure::GroupFull,
+        Error::AlreadyGrouped => KvmPairFailure::AlreadyGrouped,
+        Error::PolicyDenied => KvmPairFailure::PolicyDenied,
+        _ => KvmPairFailure::Unavailable,
+    }
+}
+
+fn pair_error(failure: KvmPairFailure) -> Error {
+    match failure {
+        KvmPairFailure::Unspecified => Error::InvitationDeclined,
+        KvmPairFailure::AccessibilityMissing => Error::AccessibilityMissing,
+        KvmPairFailure::DesktopUnavailable => Error::DesktopUnavailable,
+        KvmPairFailure::GroupFull => Error::GroupFull,
+        KvmPairFailure::AlreadyGrouped => Error::AlreadyGrouped,
+        KvmPairFailure::PolicyDenied => Error::PolicyDenied,
+        KvmPairFailure::Unavailable => Error::JoinUnavailable,
+    }
+}
+
+fn pair_refusal(failure: KvmPairFailure) -> wire::KvmPacket {
+    link::packet(
+        0,
+        Action::Ack(wire::KvmAck {
+            pair_failure: failure as i32,
+            ..Default::default()
+        }),
+    )
+}
 
 fn proof(group: &[u8], introducer: Key, joiner: Key, joining: bool) -> Vec<u8> {
     let mut message = b"input-sharing-admission-v1\0".to_vec();
@@ -150,7 +184,7 @@ impl Actor {
         {
             return;
         }
-        self.end_transfer(None);
+        self.end_transfer("displays_changed", None);
         let mut screens = self
             .desktop
             .displays()
@@ -309,14 +343,18 @@ impl Actor {
     }
 
     pub(super) fn invite(&mut self, device_id: String, reply: Reply) {
+        tracing::info!(peer_id = %device_id, "KVM invitation started");
         let result = (|| {
             self.permitted()?;
             if self.full() {
                 return Err(Error::GroupFull);
             }
+            self.status = self.desktop.status();
+            if self.status.locked {
+                return Err(Error::DesktopUnavailable);
+            }
             if self.local.device_id == device_id
                 || self.group_has_id(&device_id)
-                || self.status.locked
                 || self.connecting.contains_key(&device_id)
                 || self.peers.values().any(|peer| peer.request.is_some())
             {
@@ -347,6 +385,7 @@ impl Actor {
                 }),
             ),
             Err(error) => {
+                tracing::info!(peer_id = %device_id, %error, "KVM invitation failed");
                 let _ = reply.send(Err(error));
             }
         }
@@ -418,7 +457,7 @@ impl Actor {
             } => {
                 self.connecting.remove(&target);
                 if let Some(invite) = invitation {
-                    let _ = invite.reply.send(Err(error));
+                    invite.finish(Err(error));
                 }
             }
             Network::Discovered(devices) => {
@@ -471,13 +510,17 @@ impl Actor {
         via_server: bool,
     ) {
         if !self.enabled()
-            || self.status.locked
             || self.peers.len() >= LINK_LIMIT
             || remote.key == self.key
-            || !layout::member_valid(&self.local)
+            || invitation.is_some() && (self.status.locked || !layout::member_valid(&self.local))
         {
             if let Some(invite) = invitation {
-                let _ = invite.reply.send(Err(Error::Rejected));
+                let error = if self.status.locked {
+                    Error::DesktopUnavailable
+                } else {
+                    Error::JoinUnavailable
+                };
+                invite.finish(Err(error));
             }
             return;
         }
@@ -498,7 +541,7 @@ impl Actor {
                 || self.switching.link() == Some(serial)
             {
                 if let Some(invite) = invitation {
-                    let _ = invite.reply.send(Err(Error::Rejected));
+                    invite.finish(Err(Error::JoinUnavailable));
                 }
                 return;
             }
@@ -525,7 +568,7 @@ impl Actor {
                 Ok(signature) => signature,
                 Err(error) => {
                     if let Some(invite) = invitation {
-                        let _ = invite.reply.send(Err(error));
+                        invite.finish(Err(error));
                     }
                     return;
                 }
@@ -638,17 +681,22 @@ impl Actor {
                 &pair.invite_signature,
             )
             || self.prefs.retired.contains(&pair.invite_group)
-            || self.group.as_ref().is_some_and(|group| {
-                group.id != pair.invite_group || group.removed_keys.contains(&key.to_vec())
-            })
-            || self.full()
+            || self
+                .group
+                .as_ref()
+                .is_some_and(|group| group.removed_keys.contains(&key.to_vec()))
         {
-            self.reject(serial);
+            self.reject_pair(serial, &Error::Invalid);
+            return;
+        }
+        if let Err(error) = self.join_ready(&pair.invite_group) {
+            self.reject_pair(serial, &error);
             return;
         }
         let expires = Instant::now() + APPROVAL_WINDOW;
         let expires_ms = clock_ms() + APPROVAL_WINDOW.as_millis() as u64;
         if let Some(peer) = self.peers.get_mut(&serial) {
+            tracing::info!(peer_id = %peer.remote.id, link_id = serial, "KVM invitation received");
             peer.deadline = expires;
             peer.approval = Some(Approval {
                 incoming: pair,
@@ -679,11 +727,36 @@ impl Actor {
         }
     }
 
-    fn reject(&mut self, serial: u64) {
-        self.send(
-            serial,
-            link::packet(0, Action::Ack(wire::KvmAck::default())),
-        );
+    fn join_ready(&mut self, group_id: &[u8]) -> Result<()> {
+        self.permitted()?;
+        self.status = self.desktop.status();
+        self.receive_permission()?;
+        if self.status.locked {
+            return Err(Error::DesktopUnavailable);
+        }
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.id != group_id)
+        {
+            return Err(Error::AlreadyGrouped);
+        }
+        if self.full() {
+            return Err(Error::GroupFull);
+        }
+        if !layout::member_valid(&self.local) {
+            return Err(Error::Unsupported);
+        }
+        Ok(())
+    }
+
+    fn reject_pair(&mut self, serial: u64, error: &Error) {
+        if let Some(peer) = self.peers.get_mut(&serial) {
+            tracing::info!(peer_id = %peer.remote.id, link_id = serial, %error, "KVM invitation refused");
+            peer.approval = None;
+            peer.approved_group = None;
+        }
+        self.send(serial, pair_refusal(pair_failure(error)));
         self.disconnect(serial);
     }
 
@@ -694,33 +767,27 @@ impl Actor {
                 .get(&serial)
                 .is_some_and(|peer| peer.approval.is_some())
             {
-                self.reject(serial);
+                self.reject_pair(serial, &Error::InvitationDeclined);
             }
             return Ok(());
         }
-        self.permitted()?;
-        if self.full() {
-            return Err(Error::GroupFull);
+        let peer = self.peers.get(&serial).ok_or(Error::InvitationExpired)?;
+        let approval = peer.approval.as_ref().ok_or(Error::InvitationExpired)?;
+        if Instant::now() >= approval.expires {
+            self.reject_pair(serial, &Error::InvitationExpired);
+            return Err(Error::InvitationExpired);
         }
-        if self.status.locked {
-            return Err(Error::Rejected);
-        }
-        let peer = self.peers.get(&serial).ok_or(Error::Rejected)?;
-        let approval = peer
-            .approval
-            .as_ref()
-            .filter(|approval| Instant::now() < approval.expires)
-            .ok_or(Error::Rejected)?;
         let group_id = approval.incoming.invite_group.clone();
         let key = peer.remote.key;
-        if self
-            .group
-            .as_ref()
-            .is_some_and(|group| group.id != group_id)
-        {
-            self.reject(serial);
-            return Err(Error::Rejected);
+        let result = self.accept_pair(serial, group_id, key);
+        if let Err(error) = &result {
+            self.reject_pair(serial, error);
         }
+        result
+    }
+
+    fn accept_pair(&mut self, serial: u64, group_id: Vec<u8>, key: Key) -> Result<()> {
+        self.join_ready(&group_id)?;
         let signature = self.sign(&group_id, key, self.key, true)?;
         let now = clock_ms();
         self.configure(|prefs| {
@@ -744,8 +811,10 @@ impl Actor {
         let ack = wire::KvmAck {
             accepted: true,
             join_signature: signature,
+            ..Default::default()
         };
         if self.send(serial, link::packet(0, Action::Ack(ack))) {
+            tracing::info!(link_id = serial, "KVM invitation approved");
             Ok(())
         } else {
             Err(Error::NeedsDirect)
@@ -762,18 +831,22 @@ impl Actor {
         let key = peer.remote.key;
         let profile = peer.profile.clone();
         let result = (|| {
-            if !ack.accepted
-                || !verify(
-                    key,
-                    &proof(&invite.group_id, self.key, key, true),
-                    &ack.join_signature,
-                )
-            {
-                return Err(Error::Rejected);
+            if !ack.accepted {
+                return Err(pair_error(
+                    KvmPairFailure::try_from(ack.pair_failure)
+                        .unwrap_or(KvmPairFailure::Unavailable),
+                ));
+            }
+            if !verify(
+                key,
+                &proof(&invite.group_id, self.key, key, true),
+                &ack.join_signature,
+            ) {
+                return Err(Error::Invalid);
             }
             let mut profile = profile
                 .filter(|profile| profile.device_id == invite.target)
-                .ok_or(Error::Rejected)?;
+                .ok_or(Error::Invalid)?;
             if self.full() {
                 return Err(Error::GroupFull);
             }
@@ -790,7 +863,7 @@ impl Actor {
                     .iter()
                     .any(|member| member.device_id == profile.device_id || member.public_key == key)
             {
-                return Err(Error::Rejected);
+                return Err(Error::JoinUnavailable);
             }
             group.admissions.push(KvmAdmission {
                 introducer_key: self.key.to_vec(),
@@ -803,7 +876,7 @@ impl Actor {
             self.edit_group(group)
         })();
         let accepted = result.is_ok();
-        let _ = invite.reply.send(result);
+        invite.finish(result);
         if !accepted {
             self.disconnect(serial);
         }
@@ -880,20 +953,23 @@ impl Actor {
             }
         }
         if layout::member(&incoming, &self.key).is_none() {
-            self.end_transfer(None);
+            self.end_transfer("removed_from_group", None);
             if let Err(error) = self.commit_group(None, Some(&incoming)) {
                 tracing::warn!(%error, "could not persist sharing group exit");
-                self.disable();
+                self.disable("group_exit_failed");
             }
             self.peers.clear();
             return;
         }
         if self.group.as_ref() != Some(&incoming) {
-            self.end_transfer(None);
+            self.end_transfer("group_changed", None);
             if let Err(error) = self.commit_group(Some(incoming.clone()), None) {
                 tracing::warn!(%error, "could not persist sharing group");
                 self.disconnect(serial);
                 return;
+            }
+            if joining {
+                tracing::info!(link_id = serial, "KVM joined sharing group");
             }
             self.broadcast_group(&incoming, Some(serial));
         }
@@ -945,7 +1021,7 @@ impl Actor {
     fn edit_group(&mut self, mut group: KvmGroup) -> Result<()> {
         group.revision = group.revision.checked_add(1).ok_or(Error::Invalid)?;
         group.editor_key = self.key.to_vec();
-        self.end_transfer(None);
+        self.end_transfer("group_changed", None);
         self.commit_group(Some(group.clone()), None)?;
         self.broadcast_group(&group, None);
         self.retire_peers(&group);
@@ -987,18 +1063,43 @@ impl Actor {
             })
             .collect::<Vec<_>>();
         for serial in expired {
-            self.reject(serial);
+            if let Some(peer) = self.peers.get_mut(&serial) {
+                if let Some(invite) = peer.request.take() {
+                    invite.finish(Err(Error::InvitationExpired));
+                }
+                if peer.approval.is_some() || peer.approved_group.is_some() {
+                    self.reject_pair(serial, &Error::InvitationExpired);
+                    continue;
+                }
+            }
+            self.disconnect(serial);
         }
     }
 
     fn disconnect(&mut self, serial: u64) {
         if self.switching.link() == Some(serial) {
-            self.end_transfer(None);
+            self.end_transfer("connection_closed", None);
         }
-        if let Some(peer) = self.peers.remove(&serial)
-            && let Some(invite) = peer.request
-        {
-            let _ = invite.reply.send(Err(Error::Rejected));
+        if let Some(peer) = self.peers.remove(&serial) {
+            if let Some(invite) = peer.request {
+                invite.finish(Err(Error::NeedsDirect));
+            }
+            if peer.approval.is_some() || peer.approved_group.is_some() {
+                tracing::info!(peer_id = %peer.remote.id, link_id = serial, reason = "connection_closed", "KVM invitation failed");
+            }
+        }
+    }
+
+    pub(super) fn clear_peers(&mut self, failure: KvmPairFailure) {
+        for (serial, peer) in std::mem::take(&mut self.peers) {
+            if peer.approval.is_some() || peer.approved_group.is_some() {
+                let error = pair_error(failure);
+                tracing::info!(peer_id = %peer.remote.id, link_id = serial, %error, "KVM invitation cancelled");
+                let _ = peer.outgoing.try_send(pair_refusal(failure));
+            }
+            if let Some(invite) = peer.request {
+                invite.finish(Err(pair_error(failure)));
+            }
         }
     }
 
@@ -1012,7 +1113,7 @@ impl Actor {
         group.members.retain(|member| member.public_key != key);
         group.removed_keys.push(key.to_vec());
         if key == self.key {
-            self.end_transfer(None);
+            self.end_transfer("left_group", None);
             group.revision = group.revision.checked_add(1).ok_or(Error::Invalid)?;
             group.editor_key = key.to_vec();
             self.commit_group(None, Some(&group))?;

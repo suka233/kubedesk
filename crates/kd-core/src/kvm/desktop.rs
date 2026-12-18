@@ -15,6 +15,7 @@ pub(super) trait Desktop {
         false
     }
     fn status(&self) -> capture::Status;
+    fn request_input_monitoring(&self) {}
     fn cursor(&self) -> Option<capture::Cursor>;
     fn refresh_displays(&mut self);
     fn displays(&self) -> &[DisplayGeometry];
@@ -59,6 +60,11 @@ impl Desktop for Native {
     }
     fn status(&self) -> capture::Status {
         capture::status()
+    }
+    #[cfg(target_os = "macos")]
+    fn request_input_monitoring(&self) {
+        // The system can prompt the user while the sharing actor keeps polling status.
+        tokio::task::spawn_blocking(capture::request_input_monitoring);
     }
     fn cursor(&self) -> Option<capture::Cursor> {
         capture::cursor()

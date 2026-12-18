@@ -35,9 +35,14 @@ class _KvmCardState extends State<KvmCard> {
   bool _switching = false;
   final Set<String> _invited = {};
 
+  void _clearError() {
+    _hub.incomingError = null;
+    setState(() => _error = null);
+  }
+
   /// Runs a call to the core; why it failed is shown at the top of the card.
   Future<void> _run(Future<void> Function() action) async {
-    setState(() => _error = null);
+    _clearError();
     try {
       await action();
     } on Object catch (error) {
@@ -53,9 +58,12 @@ class _KvmCardState extends State<KvmCard> {
   }
 
   Future<void> _invite(String deviceId) async {
-    setState(() => _invited.add(deviceId));
+    _hub.incomingError = null;
+    setState(() {
+      _invited.add(deviceId);
+      _error = null;
+    });
     try {
-      setState(() => _error = null);
       await _hub.kvm.invite(deviceId);
     } on Object catch (error) {
       if (mounted) {
@@ -129,6 +137,7 @@ class _KvmCardState extends State<KvmCard> {
       listenable: _hub,
       builder: (context, _) {
         final state = _hub.state;
+        final error = _hub.incomingError ?? _error;
         // Invitations that have been answered are not waiting any more.
         _invited.removeWhere((id) => !_hub.candidates.any((c) => c.deviceId == id));
         final members = state.members;
@@ -163,15 +172,12 @@ class _KvmCardState extends State<KvmCard> {
                   : null,
             ),
             Reveal(
-              show: _error != null,
+              show: error != null,
               child: Padding(
                 padding: const EdgeInsets.only(top: KdTokens.s12),
-                child: _error == null
+                child: error == null
                     ? const SizedBox.shrink()
-                    : KvmErrorNote(
-                        error: _error!,
-                        onDismiss: () => setState(() => _error = null),
-                      ),
+                    : KvmErrorNote(error: error, onDismiss: _clearError),
               ),
             ),
             Reveal(

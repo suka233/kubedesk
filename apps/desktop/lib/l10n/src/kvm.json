@@ -176,8 +176,8 @@
   },
   "kvmPermInputTitle": {"en": "Input Monitoring permission needed", "zh": "需要「输入监控」权限"},
   "kvmPermInputBody": {
-    "en": "Sharing has to see what you type and click. In System Settings > Privacy & Security > Input Monitoring, switch KubeDesk on.",
-    "zh": "键鼠跨屏要读取键盘和鼠标的操作。请在「系统设置 > 隐私与安全性 > 输入监控」里打开 KubeDesk。"
+    "en": "This Mac can receive keyboard and mouse input from other computers. To switch from this Mac to another computer, turn on KubeDesk in System Settings > Privacy & Security > Input Monitoring.",
+    "zh": "这台 Mac 可以接收其他电脑的键鼠操作。要从这台 Mac 切到其他电脑，请在「系统设置 > 隐私与安全性 > 输入监控」里打开 KubeDesk。"
   },
   "kvmPermBothTitle": {"en": "Two system permissions needed", "zh": "需要两项系统权限"},
   "kvmPermBothBody": {
@@ -209,6 +209,31 @@
   "kvmErrorPermissionBody": {
     "en": "Allow Accessibility and Input Monitoring for KubeDesk in System Settings first, as described above.",
     "zh": "请先按上面的说明，在系统设置里给 KubeDesk 打开辅助功能和输入监控。"
+  },
+  "kvmErrorAccessibilityTitle": {"en": "Accessibility permission needed to join", "zh": "加入分组需要「辅助功能」权限"},
+  "kvmErrorAccessibilityBody": {
+    "en": "On the Mac joining the group, turn on KubeDesk in System Settings > Privacy & Security > Accessibility, then try again.",
+    "zh": "请在要加入分组的 Mac 上打开「系统设置 > 隐私与安全性 > 辅助功能」，开启 KubeDesk 后再试。"
+  },
+  "kvmErrorDesktopUnavailableTitle": {"en": "The desktop is unavailable", "zh": "桌面暂时不可用"},
+  "kvmErrorDesktopUnavailableBody": {
+    "en": "Unlock the computer and return to its desktop, then try again.",
+    "zh": "请解锁电脑并回到桌面，再试一次。"
+  },
+  "kvmErrorAlreadyGroupedTitle": {"en": "Already in another group", "zh": "已加入其他分组"},
+  "kvmErrorAlreadyGroupedBody": {
+    "en": "Leave the current group on the invited computer before trying again.",
+    "zh": "请在受邀电脑上退出当前分组，然后再试。"
+  },
+  "kvmErrorJoinUnavailableTitle": {"en": "The computer couldn't join", "zh": "电脑暂时无法加入分组"},
+  "kvmErrorJoinUnavailableBody": {
+    "en": "Check that keyboard and mouse sharing is on and the desktop is available on the invited computer, then try again.",
+    "zh": "请确认受邀电脑的键鼠跨屏已开启、桌面可用，然后再试。"
+  },
+  "kvmErrorInviteDeclinedTitle": {"en": "Invitation declined or expired", "zh": "邀请被拒绝或已超时"},
+  "kvmErrorInviteDeclinedBody": {
+    "en": "The other computer declined the invitation or did not respond in time. You can invite it again.",
+    "zh": "对方拒绝了邀请或没有及时回应，可以重新邀请。"
   },
   "kvmErrorRejectedTitle": {"en": "It did not work out", "zh": "没有成功"},
   "kvmErrorRejectedBody": {

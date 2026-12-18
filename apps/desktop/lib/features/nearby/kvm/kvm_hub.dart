@@ -32,8 +32,17 @@ class KvmHub extends ChangeNotifier {
   late final StreamSubscription<List<KvmCandidate>> _candidateSub;
   KvmState _state;
   List<KvmCandidate> _candidates = const [];
+  Object? _incomingError;
 
   KvmState get state => _state;
+
+  /// The last error from approving an incoming invitation.
+  Object? get incomingError => _incomingError;
+  set incomingError(Object? error) {
+    if (_incomingError == error) return;
+    _incomingError = error;
+    notifyListeners();
+  }
 
   /// The devices that could be invited into the group.
   List<KvmCandidate> get candidates => _candidates;

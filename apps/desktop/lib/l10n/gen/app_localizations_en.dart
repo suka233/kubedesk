@@ -4650,7 +4650,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get kvmPermInputBody =>
-      'Sharing has to see what you type and click. In System Settings > Privacy & Security > Input Monitoring, switch KubeDesk on.';
+      'This Mac can receive keyboard and mouse input from other computers. To switch from this Mac to another computer, turn on KubeDesk in System Settings > Privacy & Security > Input Monitoring.';
 
   @override
   String get kvmPermBothTitle => 'Two system permissions needed';
@@ -4692,6 +4692,41 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get kvmErrorPermissionBody =>
       'Allow Accessibility and Input Monitoring for KubeDesk in System Settings first, as described above.';
+
+  @override
+  String get kvmErrorAccessibilityTitle => 'Accessibility permission needed to join';
+
+  @override
+  String get kvmErrorAccessibilityBody =>
+      'On the Mac joining the group, turn on KubeDesk in System Settings > Privacy & Security > Accessibility, then try again.';
+
+  @override
+  String get kvmErrorDesktopUnavailableTitle => 'The desktop is unavailable';
+
+  @override
+  String get kvmErrorDesktopUnavailableBody =>
+      'Unlock the computer and return to its desktop, then try again.';
+
+  @override
+  String get kvmErrorAlreadyGroupedTitle => 'Already in another group';
+
+  @override
+  String get kvmErrorAlreadyGroupedBody =>
+      'Leave the current group on the invited computer before trying again.';
+
+  @override
+  String get kvmErrorJoinUnavailableTitle => 'The computer couldn\'t join';
+
+  @override
+  String get kvmErrorJoinUnavailableBody =>
+      'Check that keyboard and mouse sharing is on and the desktop is available on the invited computer, then try again.';
+
+  @override
+  String get kvmErrorInviteDeclinedTitle => 'Invitation declined or expired';
+
+  @override
+  String get kvmErrorInviteDeclinedBody =>
+      'The other computer declined the invitation or did not respond in time. You can invite it again.';
 
   @override
   String get kvmErrorRejectedTitle => 'It did not work out';

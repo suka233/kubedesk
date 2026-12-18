@@ -415,9 +415,21 @@ message KvmPair {
   bytes invite_signature = 942;
 }
 
+enum KvmPairFailure {
+  KVM_PAIR_FAILURE_UNSPECIFIED = 0;
+  KVM_PAIR_FAILURE_ACCESSIBILITY_MISSING = 1;
+  KVM_PAIR_FAILURE_DESKTOP_UNAVAILABLE = 2;
+  KVM_PAIR_FAILURE_GROUP_FULL = 3;
+  KVM_PAIR_FAILURE_ALREADY_GROUPED = 4;
+  KVM_PAIR_FAILURE_POLICY_DENIED = 5;
+  KVM_PAIR_FAILURE_UNAVAILABLE = 6;
+}
+
 message KvmAck {
   bool accepted = 940;
   bytes join_signature = 941;
+  // Only used on a negative pairing acknowledgment. Declines and timeouts omit it.
+  KvmPairFailure pair_failure = 942;
 }
 
 // Used inside the authenticated direct session. Transfer-scoped messages have

@@ -13,6 +13,8 @@ struct Inputs {
     captured: bool,
     stops: usize,
     releases: usize,
+    permission: Option<capture::Permission>,
+    monitoring_requests: usize,
     locked: bool,
     secure: bool,
     #[cfg(feature = "clipboard")]
@@ -40,10 +42,14 @@ impl Desktop for Fake {
         let inputs = self.inputs.lock().unwrap();
         capture::Status {
             supported: true,
-            permission: capture::Permission::Granted,
+            permission: inputs.permission.unwrap_or(capture::Permission::Granted),
             secure_input: inputs.secure,
             locked: inputs.locked,
         }
+    }
+
+    fn request_input_monitoring(&self) {
+        self.inputs.lock().unwrap().monitoring_requests += 1;
     }
 
     fn cursor(&self) -> Option<capture::Cursor> {
@@ -445,6 +451,112 @@ async fn kvm_loopback_heartbeat_loss_explicit_release_and_safety_events() {
 const SAFETY_INTERVAL: Duration = Duration::from_millis(100);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_loopback_without_input_monitoring_can_join_and_receive() {
+    let source = Device::new("Source").await;
+    let receiver = Device::new("Receiver").await;
+    assert_eq!(source.input.lock().unwrap().monitoring_requests, 0);
+    receiver
+        .call(json!({"kind": "setEnabled", "on": false}))
+        .await
+        .unwrap();
+    receiver.input.lock().unwrap().permission = Some(capture::Permission::NeedInputMonitoring);
+    receiver
+        .call(json!({"kind": "setEnabled", "on": true}))
+        .await
+        .unwrap();
+    let snapshots = receiver.service.subscribe();
+    let state: Value = serde_json::from_str(&snapshots.borrow()).unwrap();
+    assert_eq!(state["enabled"], true);
+    assert_eq!(state["permission"], "needInputMonitoring");
+    assert_eq!(receiver.input.lock().unwrap().monitoring_requests, 1);
+
+    Device::paired(&source, &receiver).await;
+    source.switch(&receiver).await;
+    assert_eq!(receiver.input.lock().unwrap().positions.len(), 1);
+    source
+        .input
+        .lock()
+        .unwrap()
+        .events
+        .push_back(capture::Event::Key {
+            usage: HidUsage::keyboard(4),
+            down: true,
+            modifiers: 0,
+            scan_code: 30,
+            virtual_key: 65,
+            character: Some('a'),
+        });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !receiver
+            .input
+            .lock()
+            .unwrap()
+            .injected
+            .iter()
+            .any(|event| matches!(event, Payload::KeyEvent(key) if key.usage_code == 0x0007_0004))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the receiving desktop should be able to inject keys without Input Monitoring");
+    source
+        .call(json!({"kind": "switchTo", "deviceId": null}))
+        .await
+        .unwrap();
+    receiver.role("idle").await;
+    let result = receiver
+        .call(json!({"kind": "switchTo", "deviceId": source.node.session_id()}))
+        .await;
+    assert!(matches!(result, Err(Error::PermissionMissing)));
+    assert!(!receiver.input.lock().unwrap().captured);
+    assert_eq!(receiver.input.lock().unwrap().monitoring_requests, 1);
+
+    receiver.input.lock().unwrap().permission = Some(capture::Permission::Granted);
+    receiver
+        .wait(|state| state["permission"] == "granted")
+        .await;
+    receiver.switch(&source).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kvm_loopback_reports_permission_and_desktop_failures_to_the_inviter() {
+    let a = Device::new("Desk A").await;
+    let b = Device::new("Desk B").await;
+    a.see(&b).await;
+    let invite = || a.call(json!({"kind": "invite", "deviceId": b.node.session_id()}));
+
+    b.input.lock().unwrap().permission = Some(capture::Permission::NeedAccessibility);
+    let error = tokio::time::timeout(Duration::from_secs(6), invite())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code(), "kvmAccessibilityMissing");
+
+    b.input.lock().unwrap().permission = Some(capture::Permission::Granted);
+    let accept_after_lock = async {
+        let state = b.wait(|state| state["invites"][0]["id"].is_u64()).await;
+        let id = state["invites"][0]["id"].as_u64().unwrap();
+        b.input.lock().unwrap().locked = true;
+        let error = b
+            .call(json!({"kind": "answer", "id": id, "accept": true}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "kvmDesktopUnavailable");
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(invite(), accept_after_lock)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err().code(), "kvmDesktopUnavailable");
+    b.wait(|state| state["invites"].as_array().unwrap().is_empty() && state["enabled"] == true)
+        .await;
+    b.input.lock().unwrap().locked = false;
+    Device::paired(&a, &b).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kvm_loopback_decline_layout_sync_and_exit() {
     let a = Device::new("Desk A").await;
     let b = Device::new("Desk B").await;
@@ -460,7 +572,7 @@ async fn kvm_loopback_decline_layout_sync_and_exit() {
             .unwrap();
     };
     let (result, ()) = tokio::join!(invite, decline);
-    assert!(matches!(result, Err(Error::Rejected)));
+    assert_eq!(result.unwrap_err().code(), "kvmInviteDeclined");
     assert_eq!(
         a.wait(|_| true).await["members"].as_array().unwrap().len(),
         1

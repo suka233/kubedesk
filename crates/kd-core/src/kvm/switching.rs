@@ -147,7 +147,10 @@ impl Actor {
         ) {
             return Err(Error::PermissionMissing);
         }
-        if self.status.locked || self.status.secure_input || self.switching.release_pending {
+        if self.status.locked {
+            return Err(Error::DesktopUnavailable);
+        }
+        if self.status.secure_input || self.switching.release_pending {
             return Err(Error::Rejected);
         }
         Ok(())
@@ -222,18 +225,19 @@ impl Actor {
         })();
         match result {
             Ok(Some((link, handoff, modifiers))) => {
-                self.end_transfer(None);
+                self.end_transfer("switched_to_another_device", None);
                 self.begin(link, handoff, modifiers, reply, Instant::now());
             }
             Ok(None) => {
                 if self.local.device_id == device_id {
-                    self.end_transfer(None);
+                    self.end_transfer("local_shortcut", None);
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(()));
                 }
             }
             Err(error) => {
+                tracing::info!(peer_id = %device_id, %error, permission = ?self.status.permission, secure_input = self.status.secure_input, "KVM switch failed");
                 if let Some(reply) = reply {
                     let _ = reply.send(Err(error));
                 }
@@ -271,12 +275,21 @@ impl Actor {
         };
         if self.send(link, transfer.packet(Action::Enter(enter))) {
             self.switching.mode = Mode::Waiting { transfer, reply };
-        } else if let Some(reply) = reply {
-            let _ = reply.send(Err(Error::NeedsDirect));
+        } else {
+            tracing::info!(
+                link_id = link,
+                transfer_id = id,
+                reason = "connection_closed",
+                "KVM switch failed"
+            );
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(Error::NeedsDirect));
+            }
         }
     }
 
-    pub(super) fn end_transfer(&mut self, restore: Option<&KvmPosition>) {
+    pub(super) fn end_transfer(&mut self, reason: &'static str, restore: Option<&KvmPosition>) {
+        let role = self.switching.role();
         let mode = mem::replace(&mut self.switching.mode, Mode::Idle);
         let Some(transfer) = mode.transfer() else {
             return;
@@ -299,6 +312,22 @@ impl Actor {
             transfer.link,
             transfer.packet(Action::Leave(wire::KvmLeave::default())),
         );
+        if matches!(mode, Mode::Waiting { .. }) {
+            tracing::info!(
+                link_id = transfer.link,
+                transfer_id = transfer.id,
+                reason,
+                "KVM switch failed"
+            );
+        } else {
+            tracing::info!(
+                link_id = transfer.link,
+                transfer_id = transfer.id,
+                role,
+                reason,
+                "KVM control returned"
+            );
+        }
         if let Mode::Waiting {
             reply: Some(reply), ..
         } = mode
@@ -311,7 +340,7 @@ impl Actor {
 
     pub(super) fn switch_tick(&mut self, now: Instant) {
         if self.clock_gap() {
-            self.end_transfer(None);
+            self.end_transfer("suspend_or_stall", None);
         }
         if now >= self.switching.status_at {
             self.status = self.desktop.status();
@@ -328,20 +357,37 @@ impl Actor {
                 self.switching.release_pending = false;
             }
         }
-        if !self.enabled() || self.status.locked || self.status.secure_input {
-            self.end_transfer(None);
+        let blocked = if !self.enabled() {
+            Some("sharing_unavailable")
+        } else if self.status.locked {
+            Some("desktop_locked")
+        } else if self.status.secure_input {
+            Some("secure_input")
+        } else {
+            let missing_permission = match self.switching.mode {
+                Mode::Sending { .. } | Mode::Waiting { .. } => !matches!(
+                    self.status.permission,
+                    capture::Permission::Granted | capture::Permission::NotApplicable
+                ),
+                Mode::Receiving { .. } => self.receive_permission().is_err(),
+                Mode::Idle => false,
+            };
+            missing_permission.then_some("permission_lost")
+        };
+        if let Some(reason) = blocked {
+            self.end_transfer(reason, None);
             return;
         }
         if let Some(transfer) = self.switching.mode.transfer() {
             if now >= transfer.deadline {
-                self.end_transfer(None);
+                self.end_transfer("peer_timeout", None);
                 return;
             }
             if !matches!(self.switching.mode, Mode::Waiting { .. }) && now >= transfer.next_beat {
                 let link = transfer.link;
                 let packet = transfer.packet(heartbeat());
                 if !self.send(link, packet) {
-                    self.end_transfer(None);
+                    self.end_transfer("connection_closed", None);
                     return;
                 }
                 match &mut self.switching.mode {
@@ -364,8 +410,13 @@ impl Actor {
                         motion.0 = motion.0.saturating_add(dx);
                         motion.1 = motion.1.saturating_add(dy);
                     }
-                    capture::Event::Released(_) => {
-                        self.end_transfer(None);
+                    capture::Event::Released(reason) => {
+                        let reason = match reason {
+                            capture::Release::Hotkey => "release_hotkey",
+                            capture::Release::Desktop => "desktop_unavailable",
+                            capture::Release::CaptureLost => "capture_lost",
+                        };
+                        self.end_transfer(reason, None);
                         return;
                     }
                     event => {
@@ -431,16 +482,9 @@ impl Actor {
     }
 
     fn capture_event(&mut self, event: capture::Event) -> bool {
-        match event {
-            capture::Event::Released(_) => {
-                self.end_transfer(None);
-                return false;
-            }
-            capture::Event::Switch(slot) => {
-                self.slot(slot);
-                return false;
-            }
-            _ => {}
+        if let capture::Event::Switch(slot) = event {
+            self.slot(slot);
+            return false;
         }
         let Mode::Sending {
             transfer,
@@ -512,14 +556,14 @@ impl Actor {
         if self.send(link, packet) {
             true
         } else {
-            self.end_transfer(None);
+            self.end_transfer("connection_closed", None);
             false
         }
     }
 
     pub(super) fn transfer_message(&mut self, link: u64, packet: wire::KvmPacket) {
         if self.clock_gap() {
-            self.end_transfer(None);
+            self.end_transfer("suspend_or_stall", None);
         }
         if self.peers.get(&link).is_none_or(|peer| !peer.authorized) {
             return;
@@ -536,7 +580,7 @@ impl Actor {
             return;
         }
         if Instant::now() >= transfer.deadline {
-            self.end_transfer(None);
+            self.end_transfer("peer_timeout", None);
             return;
         }
         match packet.action {
@@ -560,11 +604,16 @@ impl Actor {
                 } else {
                     None
                 };
-                self.end_transfer(restore);
+                let reason = if restore.is_some() {
+                    "screen_edge"
+                } else {
+                    "peer_left"
+                };
+                self.end_transfer(reason, restore);
             }
             Some(Action::Release(_)) if matches!(self.switching.mode, Mode::Receiving { .. }) => {
                 if self.desktop.release().is_err() {
-                    self.end_transfer(None);
+                    self.end_transfer("input_release_failed", None);
                 }
             }
             Some(Action::Motion(motion))
@@ -574,26 +623,26 @@ impl Actor {
             }
             Some(Action::Key(key)) if matches!(self.switching.mode, Mode::Receiving { .. }) => {
                 let Some(mut key) = key.key else {
-                    self.end_transfer(None);
+                    self.end_transfer("invalid_input", None);
                     return;
                 };
                 if matches!(self.switching.mode, Mode::Receiving { swap: true, .. }) {
                     key = desktop::swap_modifiers(key);
                 }
                 if self.desktop.inject(Payload::KeyEvent(key)).is_err() {
-                    self.end_transfer(None);
+                    self.end_transfer("input_injection_failed", None);
                 }
             }
             Some(Action::Button(button))
                 if matches!(self.switching.mode, Mode::Receiving { .. }) =>
             {
                 if self.desktop.inject(Payload::MouseButton(button)).is_err() {
-                    self.end_transfer(None);
+                    self.end_transfer("input_injection_failed", None);
                 }
             }
             Some(Action::Wheel(wheel)) if matches!(self.switching.mode, Mode::Receiving { .. }) => {
                 if self.desktop.inject(Payload::MouseWheel(wheel)).is_err() {
-                    self.end_transfer(None);
+                    self.end_transfer("input_injection_failed", None);
                 }
             }
             _ => {}
@@ -626,19 +675,18 @@ impl Actor {
 
     fn accept_enter(&mut self, link: u64, id: u64, enter: wire::KvmEnter) {
         self.status = self.desktop.status();
-        let accepted = (|| {
+        let result = (|| {
+            self.receive_permission()?;
             if !self.enabled()
                 || self.status.locked
                 || self.status.secure_input
                 || self.switching.release_pending
                 || !matches!(self.switching.mode, Mode::Idle)
-                || enter.modifiers > 255
-                || matches!(
-                    self.status.permission,
-                    capture::Permission::NeedAccessibility | capture::Permission::NeedBoth
-                )
             {
                 return Err(Error::Rejected);
+            }
+            if enter.modifiers > 255 {
+                return Err(Error::Invalid);
             }
             let peer = self.peers.get(&link).ok_or(Error::Rejected)?.remote.key;
             if id & 1 != u64::from(peer > self.key) {
@@ -687,13 +735,20 @@ impl Actor {
                 clipboard_received: false,
             };
             Ok(())
-        })()
-        .is_ok();
-        if accepted {
-            self.send(link, link::packet(id, release()));
-        }
-        if !self.send(link, link::packet(id, ack(accepted))) && accepted {
-            self.end_transfer(None);
+        })();
+        match result {
+            Ok(()) => {
+                self.send(link, link::packet(id, release()));
+                if self.send(link, link::packet(id, ack(true))) {
+                    tracing::info!(link_id = link, transfer_id = id, "KVM receiving control");
+                } else {
+                    self.end_transfer("connection_closed", None);
+                }
+            }
+            Err(error) => {
+                tracing::info!(link_id = link, transfer_id = id, %error, permission = ?self.status.permission, desktop_locked = self.status.locked, secure_input = self.status.secure_input, "KVM incoming switch refused");
+                self.send(link, link::packet(id, ack(false)));
+            }
         }
     }
 
@@ -742,7 +797,9 @@ impl Actor {
                 }
             }
             if !sent {
-                self.end_transfer(None);
+                self.end_transfer("connection_closed", None);
+            } else {
+                tracing::info!(link_id = link, transfer_id = id, "KVM sent control");
             }
             #[cfg(feature = "clipboard")]
             if sent
@@ -754,7 +811,8 @@ impl Actor {
                     .0
                     .start(self.clipboard.clone(), id, peer.remote.files);
             }
-        } else {
+        } else if let Err(error) = &result {
+            tracing::info!(link_id = transfer.link, transfer_id = transfer.id, %error, peer_accepted = accepted, permission = ?self.status.permission, secure_input = self.status.secure_input, "KVM switch failed");
             self.send(
                 transfer.link,
                 transfer.packet(Action::Leave(wire::KvmLeave::default())),
@@ -777,24 +835,24 @@ impl Actor {
             return;
         };
         if motion.dx.unsigned_abs() > 32768 || motion.dy.unsigned_abs() > 32768 {
-            self.end_transfer(None);
+            self.end_transfer("invalid_motion", None);
             return;
         }
         let screens = &self.local.screens;
         let Some((next, attempted)) = layout::move_pointer(screens, *pointer, motion.dx, motion.dy)
         else {
-            self.end_transfer(None);
+            self.end_transfer("display_unavailable", None);
             return;
         };
         let Some(screen) = screens
             .iter()
             .find(|screen| screen.display_id == next.display)
         else {
-            self.end_transfer(None);
+            self.end_transfer("display_unavailable", None);
             return;
         };
         if self.desktop.place(screen, next).is_err() {
-            self.end_transfer(None);
+            self.end_transfer("input_injection_failed", None);
             return;
         }
         let returning = (Instant::now() >= *return_at && next.point != attempted)
@@ -827,7 +885,7 @@ impl Actor {
                     destination: Some(destination),
                 })),
             );
-            self.end_transfer(None);
+            self.end_transfer("screen_edge", None);
         } else if let Mode::Receiving { pointer, .. } = &mut self.switching.mode {
             *pointer = next;
         }

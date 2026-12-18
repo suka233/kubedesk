@@ -58,6 +58,11 @@ abstract final class KdErrorCode {
 
   static const kvmNeedsDirect = 'kvmNeedsDirect';
   static const kvmPermissionMissing = 'kvmPermissionMissing';
+  static const kvmAccessibilityMissing = 'kvmAccessibilityMissing';
+  static const kvmDesktopUnavailable = 'kvmDesktopUnavailable';
+  static const kvmAlreadyGrouped = 'kvmAlreadyGrouped';
+  static const kvmJoinUnavailable = 'kvmJoinUnavailable';
+  static const kvmInviteDeclined = 'kvmInviteDeclined';
   static const kvmRejected = 'kvmRejected';
   static const kvmUnsupported = 'kvmUnsupported';
   static const kvmPolicyDenied = 'kvmPolicyDenied';

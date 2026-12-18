@@ -53,6 +53,24 @@ pub enum Error {
     /// The source does not have permission to capture input.
     #[error("Keyboard and mouse capture needs operating-system permission")]
     PermissionMissing,
+    /// The receiving desktop needs Accessibility permission.
+    #[error("Accessibility permission is required to receive shared input")]
+    AccessibilityMissing,
+    /// The interactive desktop is locked or unavailable.
+    #[error("The interactive desktop is unavailable")]
+    DesktopUnavailable,
+    /// The invitee already belongs to a different group.
+    #[error("The device already belongs to another sharing group")]
+    AlreadyGrouped,
+    /// The invitee could not prepare to join the group.
+    #[error("The device could not join the sharing group")]
+    JoinUnavailable,
+    /// The user declined the invitation, or an older peer returned a generic negative answer.
+    #[error("The keyboard and mouse sharing invitation was declined or expired")]
+    InvitationDeclined,
+    /// An invitation expired before pairing completed.
+    #[error("The keyboard and mouse sharing invitation expired")]
+    InvitationExpired,
     /// The request was rejected or is no longer valid.
     #[error("The keyboard and mouse sharing request was rejected")]
     Rejected,
@@ -89,6 +107,11 @@ impl Error {
             Self::NeedsDirect => "kvmNeedsDirect",
             Self::AppClosed => "nearAppClosed",
             Self::PermissionMissing => "kvmPermissionMissing",
+            Self::AccessibilityMissing => "kvmAccessibilityMissing",
+            Self::DesktopUnavailable => "kvmDesktopUnavailable",
+            Self::AlreadyGrouped => "kvmAlreadyGrouped",
+            Self::JoinUnavailable => "kvmJoinUnavailable",
+            Self::InvitationDeclined | Self::InvitationExpired => "kvmInviteDeclined",
             Self::Rejected => "kvmRejected",
             Self::Unsupported => "kvmUnsupported",
             Self::PolicyDenied => "kvmPolicyDenied",
@@ -207,6 +230,16 @@ struct Invite {
     group_id: Vec<u8>,
     target: String,
     reply: Reply,
+}
+
+impl Invite {
+    fn finish(self, result: Result<()>) {
+        match &result {
+            Ok(()) => tracing::info!(peer_id = %self.target, "KVM invitation added a member"),
+            Err(error) => tracing::info!(peer_id = %self.target, %error, "KVM invitation failed"),
+        }
+        let _ = self.reply.send(result);
+    }
 }
 
 struct Approval {
@@ -506,6 +539,15 @@ impl Actor {
         Ok(())
     }
 
+    fn receive_permission(&self) -> Result<()> {
+        match self.status.permission {
+            capture::Permission::NeedAccessibility | capture::Permission::NeedBoth => {
+                Err(Error::AccessibilityMissing)
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn run(
         &mut self,
         mut commands: mpsc::Receiver<Command>,
@@ -551,7 +593,12 @@ impl Actor {
                 },
                 change = policy.changed() => {
                     if change.is_err() { break; }
-                    if !self.enabled() { self.disable(); }
+                    if !self.enabled() {
+                        if self.prefs.enabled {
+                            tracing::info!(enabled = false, "KVM sharing blocked by policy");
+                        }
+                        self.disable("policy_changed");
+                    }
                     self.publish();
                 }
                 _ = tick.tick() => {
@@ -560,8 +607,8 @@ impl Actor {
                 }
             }
         }
-        self.end_transfer(None);
-        self.peers.clear();
+        self.end_transfer("service_stopped", None);
+        self.clear_peers(wire::KvmPairFailure::Unavailable);
     }
 
     fn command(&mut self, operation: Operation, reply: Reply) {
@@ -577,34 +624,20 @@ impl Actor {
                 return;
             }
             Operation::SwitchTo { device_id: None } => {
-                self.end_transfer(None);
+                self.end_transfer("local_request", None);
                 Ok(())
             }
             Operation::SetEnabled { on } => {
-                if on && !self.policy_allows() {
-                    Err(Error::PolicyDenied)
-                } else if on
-                    && self
-                        .node
-                        .upgrade()
-                        .is_none_or(|node| node.proxy().is_some())
-                {
-                    Err(Error::NeedsDirect)
-                } else if on && !cfg!(any(windows, target_os = "macos", target_os = "linux", test))
-                {
-                    Err(Error::Unsupported)
-                } else {
-                    let result = self.configure(|prefs| prefs.enabled = on);
-                    if result.is_ok() {
-                        if !on {
-                            self.disable()
-                        } else {
-                            self.refresh_desktop();
-                            self.discovery_at = Instant::now();
-                        }
+                let result = self.set_enabled(on);
+                match &result {
+                    Ok(()) => {
+                        tracing::info!(enabled = on, permission = ?self.status.permission, "KVM sharing changed")
                     }
-                    result
+                    Err(error) => {
+                        tracing::info!(requested = on, %error, "KVM sharing change failed")
+                    }
                 }
+                result
             }
             Operation::Answer { id, accept } => self.answer(id, accept),
             Operation::LeaveGroup => self.remove(self.key),
@@ -630,7 +663,7 @@ impl Actor {
                 }) {
                     Err(Error::Invalid)
                 } else {
-                    self.end_transfer(None);
+                    self.end_transfer("settings_changed", None);
                     self.configure(|prefs| {
                         prefs.swap.insert(device_id, on);
                     })
@@ -640,7 +673,7 @@ impl Actor {
                 if capture::Hotkey::parse(&hotkey).is_err() {
                     Err(Error::Invalid)
                 } else {
-                    self.end_transfer(None);
+                    self.end_transfer("settings_changed", None);
                     self.configure(|prefs| prefs.release_hotkey = hotkey)
                 }
             }
@@ -648,7 +681,7 @@ impl Actor {
                 self.configure(|prefs| prefs.require_modifier = on)
             }
             Operation::SetTranslatedKeys { on } => {
-                self.end_transfer(None);
+                self.end_transfer("settings_changed", None);
                 self.configure(|prefs| prefs.translated_keys = on)
             }
         };
@@ -656,9 +689,47 @@ impl Actor {
         let _ = reply.send(result);
     }
 
-    fn disable(&mut self) {
-        self.end_transfer(None);
-        self.peers.clear();
+    fn set_enabled(&mut self, on: bool) -> Result<()> {
+        if on {
+            if !self.policy_allows() {
+                return Err(Error::PolicyDenied);
+            }
+            if self
+                .node
+                .upgrade()
+                .is_none_or(|node| node.proxy().is_some())
+            {
+                return Err(Error::NeedsDirect);
+            }
+            if !cfg!(any(windows, target_os = "macos", target_os = "linux", test)) {
+                return Err(Error::Unsupported);
+            }
+        }
+        self.configure(|prefs| prefs.enabled = on)?;
+        if on {
+            self.status = self.desktop.status();
+            if matches!(
+                self.status.permission,
+                capture::Permission::NeedInputMonitoring | capture::Permission::NeedBoth
+            ) {
+                self.desktop.request_input_monitoring();
+                tracing::info!(permission = ?self.status.permission, "KVM requested Input Monitoring");
+            }
+            self.refresh_desktop();
+            self.discovery_at = Instant::now();
+        } else {
+            self.disable("sharing_disabled");
+        }
+        Ok(())
+    }
+
+    fn disable(&mut self, reason: &'static str) {
+        self.end_transfer(reason, None);
+        self.clear_peers(if self.policy_allows() {
+            wire::KvmPairFailure::Unavailable
+        } else {
+            wire::KvmPairFailure::PolicyDenied
+        });
         self.advertisement.take();
         self.advertisement_id.take();
     }
@@ -667,7 +738,7 @@ impl Actor {
         self.switch_tick(now);
         if !self.enabled() {
             if !self.peers.is_empty() || self.advertisement.is_some() {
-                self.disable();
+                self.disable("sharing_unavailable");
             }
         } else {
             if now >= self.options_at {

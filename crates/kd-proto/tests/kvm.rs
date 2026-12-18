@@ -17,6 +17,29 @@ struct OlderControl {
     ping: Option<wire::Ping>,
 }
 
+#[derive(PartialEq, Message)]
+struct OlderKvmAck {
+    #[prost(bool, tag = "940")]
+    accepted: bool,
+    #[prost(bytes = "vec", tag = "941")]
+    join_signature: Vec<u8>,
+}
+
+#[test]
+fn kvm_pair_failure_is_additive() {
+    let declined = OlderKvmAck::default();
+    let ack = wire::KvmAck::decode(declined.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(ack.pair_failure(), wire::KvmPairFailure::Unspecified);
+
+    let ack = wire::KvmAck {
+        pair_failure: wire::KvmPairFailure::AccessibilityMissing as i32,
+        ..Default::default()
+    };
+    let encoded = ack.encode_to_vec();
+    assert_eq!(wire::KvmAck::decode(encoded.as_slice()).unwrap(), ack);
+    assert_eq!(OlderKvmAck::decode(encoded.as_slice()).unwrap(), declined);
+}
+
 #[test]
 fn kvm_capability_is_additive_and_older_peers_ignore_the_control_envelope() {
     let old = OlderHello {

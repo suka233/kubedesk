@@ -122,7 +122,10 @@ class _MemberRow extends StatelessWidget {
     final platform = kvmPlatform(member.platform);
     final holding = state.role == KvmRole.sending && state.peerId == member.deviceId;
     final sending = state.role != KvmRole.idle;
-    final canHand = !local && member.online && state.captureSupported && !sending;
+    final captureAllowed =
+        state.permission == KvmPermission.granted ||
+        state.permission == KvmPermission.notApplicable;
+    final canHand = !local && member.online && state.captureSupported && captureAllowed && !sending;
     return Container(
       constraints: const BoxConstraints(minHeight: 56),
       padding: const EdgeInsets.symmetric(horizontal: KdTokens.s8, vertical: 6),

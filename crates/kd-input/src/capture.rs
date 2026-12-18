@@ -382,6 +382,12 @@ pub fn status() -> Status {
     }
 }
 
+/// Asks macOS for permission to listen to other applications' input.
+#[cfg(target_os = "macos")]
+pub fn request_input_monitoring() {
+    platform::request_input_monitoring();
+}
+
 /// Reads cursor position without intercepting input.
 pub fn cursor() -> Option<Cursor> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]

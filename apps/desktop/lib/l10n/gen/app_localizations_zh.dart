@@ -4318,7 +4318,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get kvmPermInputTitle => '需要「输入监控」权限';
 
   @override
-  String get kvmPermInputBody => '键鼠跨屏要读取键盘和鼠标的操作。请在「系统设置 > 隐私与安全性 > 输入监控」里打开 KubeDesk。';
+  String get kvmPermInputBody =>
+      '这台 Mac 可以接收其他电脑的键鼠操作。要从这台 Mac 切到其他电脑，请在「系统设置 > 隐私与安全性 > 输入监控」里打开 KubeDesk。';
 
   @override
   String get kvmPermBothTitle => '需要两项系统权限';
@@ -4356,6 +4357,36 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get kvmErrorPermissionBody => '请先按上面的说明，在系统设置里给 KubeDesk 打开辅助功能和输入监控。';
+
+  @override
+  String get kvmErrorAccessibilityTitle => '加入分组需要「辅助功能」权限';
+
+  @override
+  String get kvmErrorAccessibilityBody => '请在要加入分组的 Mac 上打开「系统设置 > 隐私与安全性 > 辅助功能」，开启 KubeDesk 后再试。';
+
+  @override
+  String get kvmErrorDesktopUnavailableTitle => '桌面暂时不可用';
+
+  @override
+  String get kvmErrorDesktopUnavailableBody => '请解锁电脑并回到桌面，再试一次。';
+
+  @override
+  String get kvmErrorAlreadyGroupedTitle => '已加入其他分组';
+
+  @override
+  String get kvmErrorAlreadyGroupedBody => '请在受邀电脑上退出当前分组，然后再试。';
+
+  @override
+  String get kvmErrorJoinUnavailableTitle => '电脑暂时无法加入分组';
+
+  @override
+  String get kvmErrorJoinUnavailableBody => '请确认受邀电脑的键鼠跨屏已开启、桌面可用，然后再试。';
+
+  @override
+  String get kvmErrorInviteDeclinedTitle => '邀请被拒绝或已超时';
+
+  @override
+  String get kvmErrorInviteDeclinedBody => '对方拒绝了邀请或没有及时回应，可以重新邀请。';
 
   @override
   String get kvmErrorRejectedTitle => '没有成功';
