@@ -374,8 +374,11 @@ impl SecureSession {
         if self.info().role != Role::Controller || self.ready().is_some() {
             return Err(Error::Protocol("invalid cast initiator state"));
         }
-        if matches!(self.info().tofu, kd_crypto::TofuResult::Changed { .. }) {
-            return Err(Error::Cast(CastStatus::Rejected));
+        if let kd_crypto::TofuResult::Changed { cached } = self.info().tofu {
+            return Err(Error::PeerKeyChanged {
+                cached,
+                presented: self.info().peer_identity,
+            });
         }
         validate_request(&request)?;
         request.cast_replaced_close = true;
@@ -387,6 +390,7 @@ impl SecureSession {
             cast_media(&mut hello);
         }
         let mut guard = self.cancellation_guard();
+        let mut prompted = false;
         let result = tokio::time::timeout(Duration::from_secs(60), async {
             let peer_hello = self.exchange_hello(&mut hello).await?;
             match peer_hello
@@ -409,7 +413,6 @@ impl SecureSession {
                 .await?;
             let mut auth = None;
             let mut wrong_code = false;
-            let mut prompted = false;
             loop {
                 match self.recv_auth().await?.payload {
                     Some(Payload::AuthChallenge(challenge)) if auth.is_none() && !prompted => {
@@ -500,14 +503,14 @@ impl SecureSession {
                 Ok(ready)
             }
             Err(error) => {
-                let by_policy = *self.peer_close().borrow() == Some(CloseReason::EndedByPolicy);
+                let peer_close = *self.peer_close().borrow();
                 let _ = self.close(CloseReason::AuthFailed).await;
                 self.shutdown().await;
-                Err(if by_policy {
-                    Error::Cast(CastStatus::PolicyDenied)
-                } else {
-                    error
-                })
+                Err(cast_auth_error(
+                    error,
+                    peer_close,
+                    code.is_some() && !prompted,
+                ))
             }
         }
     }
@@ -696,4 +699,39 @@ impl SecureSession {
         let _ = self.close(CloseReason::AuthFailed).await;
         self.shutdown().await;
     }
+}
+
+fn cast_auth_error(error: Error, close: Option<CloseReason>, used_code: bool) -> Error {
+    match (error, close) {
+        (_, Some(CloseReason::EndedByPolicy | CloseReason::PermissionDenied)) => {
+            Error::Cast(CastStatus::PolicyDenied)
+        }
+        (error @ Error::Cast(_), _) => error,
+        (_, Some(CloseReason::AuthFailed)) if used_code => Error::Cast(CastStatus::CodeWrong),
+        (_, Some(CloseReason::AuthFailed)) => Error::Authentication(AuthStatus::InvalidCredentials),
+        (error, _) => error,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cast_start_keeps_explicit_statuses_and_reads_authenticated_close_reasons() {
+    for status in [CastStatus::CodeExpired, CastStatus::Rejected] {
+        assert!(matches!(
+            cast_auth_error(Error::Cast(status), Some(CloseReason::AuthFailed), true),
+            Error::Cast(reported) if reported == status
+        ));
+    }
+    assert!(matches!(
+        cast_auth_error(Error::Closed, Some(CloseReason::AuthFailed), true),
+        Error::Cast(CastStatus::CodeWrong)
+    ));
+    assert!(matches!(
+        cast_auth_error(Error::Closed, Some(CloseReason::AuthFailed), false),
+        Error::Authentication(AuthStatus::InvalidCredentials)
+    ));
+    assert!(matches!(
+        cast_auth_error(Error::Disconnected, None, true),
+        Error::Disconnected
+    ));
 }

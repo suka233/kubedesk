@@ -18,10 +18,9 @@ Future<void> showCastDialog(BuildContext context, {required CastTarget target, C
   );
 }
 
-enum _Step { form, working, live, failed }
+enum _Step { form, working, live, ended, failed }
 
-/// The content of [showCastDialog]. It starts the cast and follows it until it is live or
-/// fails; closing the dialog while it connects gives up on it.
+/// The content of [showCastDialog]. It starts the cast and follows it through to the end.
 class CastDialog extends StatefulWidget {
   const CastDialog({super.key, required this.hub, required this.target});
 
@@ -50,6 +49,8 @@ class _CastDialogState extends State<CastDialog> {
   String? _sas;
   Object? _error;
   ClientAttempt<CastSending>? _attempt;
+  StreamSubscription<CastSendingState>? _sendingState;
+  CastEndReason? _endReason;
   Set<String> _before = const {};
 
   CastApi get _cast => widget.hub.cast;
@@ -59,6 +60,7 @@ class _CastDialogState extends State<CastDialog> {
   @override
   void initState() {
     super.initState();
+    widget.hub.addListener(_onHub);
     unawaited(_loadSources());
   }
 
@@ -70,6 +72,7 @@ class _CastDialogState extends State<CastDialog> {
       unawaited(attempt.cancel().catchError((Object _) {}));
     }
     widget.hub.removeListener(_onHub);
+    unawaited(_sendingState?.cancel());
     _code.dispose();
     _codeFocus.dispose();
     super.dispose();
@@ -119,7 +122,6 @@ class _CastDialogState extends State<CastDialog> {
       _error = null;
       _codeInvalid = false;
     });
-    widget.hub.addListener(_onHub);
     final attempt = _cast.startCast(
       _target,
       CastOptions(source: picked, withAudio: _audio, allowControl: _control),
@@ -127,18 +129,30 @@ class _CastDialogState extends State<CastDialog> {
     );
     _attempt = attempt;
     try {
-      await attempt.result;
+      final sending = await attempt.result;
       if (!mounted || !identical(_attempt, attempt)) return;
-      setState(() => _step = _Step.live);
+      _sendingState = sending.state.listen(_onSendingState);
+      final state = sending.currentState;
+      if (state.phase == CastSendingPhase.ended) {
+        _onSendingState(state);
+      } else {
+        setState(() => _step = _Step.live);
+      }
     } on Object catch (error) {
       if (!mounted || !identical(_attempt, attempt)) return;
       setState(() {
         _error = error;
         _step = _Step.failed;
       });
-    } finally {
-      widget.hub.removeListener(_onHub);
     }
+  }
+
+  void _onSendingState(CastSendingState state) {
+    if (!mounted || state.phase != CastSendingPhase.ended || _step == _Step.ended) return;
+    setState(() {
+      _endReason = state.endReason;
+      _step = _Step.ended;
+    });
   }
 
   /// Follows the phase of the cast being set up: the hub has it as soon as it exists.
@@ -217,7 +231,22 @@ class _CastDialogState extends State<CastDialog> {
         ],
         _live(context),
       ),
-      _Step.failed => (_failureActions(context), _failure(context)),
+      _Step.ended => (
+        <Widget>[TextButton(onPressed: _close, child: Text(l.actionClose))],
+        _status(
+          context,
+          CastErrorInfo(
+            icon: Icons.cast_rounded,
+            tone: KdTone.neutral,
+            title: l.castPhaseEnded,
+            body: castEndedText(l, _endReason),
+          ),
+        ),
+      ),
+      _Step.failed => (
+        _failureActions(context),
+        _status(context, describeCastError(l, _error ?? '')),
+      ),
     };
     return KdDialog(
       title: l.castDialogTitle(_target.name),
@@ -572,12 +601,11 @@ class _CastDialogState extends State<CastDialog> {
     );
   }
 
-  // Failure -------------------------------------------------------------------------------
+  // Outcome -------------------------------------------------------------------------------
 
-  Widget _failure(BuildContext context) {
+  Widget _status(BuildContext context, CastErrorInfo info) {
     final t = context.kd;
     final text = Theme.of(context).textTheme;
-    final info = describeCastError(context.l10n, _error ?? '');
     return Semantics(
       container: true,
       liveRegion: true,

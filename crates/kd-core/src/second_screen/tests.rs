@@ -223,6 +223,47 @@ async fn run(test: impl Future<Output = ()>) {
 }
 
 #[tokio::test]
+async fn standalone_second_screen_reaches_the_service_backend_with_local_setting_off() {
+    struct ServiceDisplay;
+
+    #[async_trait::async_trait(?Send)]
+    impl Backend for ServiceDisplay {
+        fn availability(&self) -> Status {
+            Status::Success
+        }
+
+        async fn create(
+            &self,
+            _: Screen,
+            _: Side,
+        ) -> std::result::Result<(Box<dyn Lease>, DisplayInfo), Status> {
+            Err(Status::Busy)
+        }
+    }
+
+    run(async {
+        let dir = tempfile::tempdir().unwrap();
+        let host = node(&dir, "Host", false);
+        let device = node(&dir, "Display", false);
+        let _listener = device.cast_desktop_listener().await.unwrap();
+        let _casts = device.cast_incoming();
+        device.set_cast_screen(Some(screen())).unwrap();
+        let code = device.cast_invite().unwrap().0;
+        let sender = cast::Sender::with_resources(&host, Fake::new().resources()).unwrap();
+        host.set_second_screen_service_backend(Some(Arc::new(ServiceDisplay)));
+        assert_eq!(host.second_screen_host_support(), Status::Success);
+
+        let error = sender
+            .start_second_screen(route(&device), None, Some(&code), |_| {})
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(status(&error), Status::Busy);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn host_initiated_code_cast_shares_only_the_leased_display_and_follows_rotation() {
     run(async {
         let dir = tempfile::tempdir().unwrap();

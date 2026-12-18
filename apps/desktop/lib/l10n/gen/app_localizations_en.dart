@@ -5227,6 +5227,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get castEndedOther => 'The connection to the other device ended.';
 
   @override
+  String get nearRemoteSessionBody => 'Sign in at this computer to use this feature.';
+
+  @override
   String get nearbySasTitle => 'Security code';
 
   @override
@@ -6071,6 +6074,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get secondSupportNoDriverBody =>
       'To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.';
+
+  @override
+  String get secondSupportRemoteSessionTitle => 'This is a Remote Desktop session';
+
+  @override
+  String get secondSupportRemoteSessionBody =>
+      'Windows provides virtual displays only in the session signed in at this computer. Sign in at the computer, or disconnect Remote Desktop, and try again.';
 
   @override
   String get secondSupportOsTooOldTitle => 'This system is too old';

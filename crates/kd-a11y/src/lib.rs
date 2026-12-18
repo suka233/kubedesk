@@ -155,6 +155,26 @@ pub fn list_windows() -> Result<Vec<WindowInfo>> {
     platform::list_windows()
 }
 
+/// Lists visible application windows with enough content to share in a cast.
+#[cfg(any(target_os = "macos", windows))]
+pub fn list_shareable_windows() -> Result<Vec<WindowInfo>> {
+    #[cfg(windows)]
+    let windows = platform::enumerate_windows(platform::WindowList::Shareable)?;
+    #[cfg(target_os = "macos")]
+    let windows = platform::list_windows()?;
+    Ok(windows.into_iter().filter(shareable_window).collect())
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn shareable_window(window: &WindowInfo) -> bool {
+    const MIN_SIDE: u32 = 100;
+    let bounds = window.bounds.rect;
+    window.pid != 0
+        && window.is_minimized != Some(true)
+        && bounds.width >= MIN_SIDE
+        && bounds.height >= MIN_SIDE
+}
+
 fn resolve_window(target: WindowTarget) -> Result<WindowInfo> {
     list_windows()?
         .into_iter()
@@ -254,5 +274,46 @@ impl Drop for Accessibility {
         {
             tracing::warn!("accessibility worker panicked");
         }
+    }
+}
+
+#[cfg(test)]
+mod shareable_tests {
+    use super::*;
+
+    #[test]
+    fn retains_only_large_enough_non_minimized_application_windows() {
+        let windows = [
+            (1, 10, 800, 600, Some(false)),
+            (2, 10, 1920, 38, Some(false)),
+            (3, 10, 16, 16, Some(false)),
+            (4, 10, 99, 500, Some(false)),
+            (5, 10, 800, 600, Some(true)),
+            (6, 0, 800, 600, Some(false)),
+            (7, 10, 100, 100, None),
+        ]
+        .map(|(id, pid, width, height, is_minimized)| WindowInfo {
+            id: WindowId(id),
+            title: String::new(),
+            process_name: String::new(),
+            pid,
+            bounds: PixelBounds {
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+                display_id: None,
+            },
+            is_foreground: false,
+            is_minimized,
+        });
+        let ids: Vec<_> = windows
+            .iter()
+            .filter(|window| shareable_window(window))
+            .map(|window| window.id)
+            .collect();
+        assert_eq!(ids, [WindowId(1), WindowId(7)]);
     }
 }

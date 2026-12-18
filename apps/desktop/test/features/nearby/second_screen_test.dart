@@ -52,6 +52,7 @@ void main() {
 
     const reasons = <String, (String, bool)>{
       'noDriver': ('The virtual display driver is not installed', true),
+      KdErrorCode.remoteSession: ('This is a Remote Desktop session', false),
       'osTooOld': ('This system is too old', false),
       'disabledInSettings': ('Virtual displays are turned off in Settings', true),
       'unsupportedPlatform': ("This system can't host second screens yet", false),
@@ -309,7 +310,9 @@ void main() {
         KdErrorCode.nearAppClosed: "KubeDesk isn't open on the other computer",
         KdErrorCode.secondScreenUnsupported: 'Second screens are not supported here',
         KdErrorCode.castCodeWrong: 'That cast code is wrong',
+        KdErrorCode.castCodeExpired: 'The cast code has expired',
         KdErrorCode.castUnreachable: "Can't reach the other device",
+        KdErrorCode.network: 'Network problem',
         'something_else': 'Could not connect',
       };
       for (final entry in reasons.entries) {

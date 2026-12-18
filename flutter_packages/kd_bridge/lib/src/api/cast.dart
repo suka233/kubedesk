@@ -166,7 +166,7 @@ class CastSendingState {
           'disconnected_by_host' ||
           'host_shutdown' => CastEndReason.remoteStop,
           'replaced' => CastEndReason.replaced,
-          'network' => CastEndReason.network,
+          KdErrorCode.network => CastEndReason.network,
           KdErrorCode.castRejected => CastEndReason.rejected,
           KdErrorCode.castCodeWrong => CastEndReason.codeWrong,
           KdErrorCode.castCodeExpired => CastEndReason.codeExpired,

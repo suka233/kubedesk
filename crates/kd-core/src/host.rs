@@ -1406,7 +1406,7 @@ impl Node {
         lan.advertisement.take();
         if (lan.enabled || accepts_casts || self.near_kvm_ready())
             && self.proxy().is_none()
-            && self.near_desktop_identity().is_none()
+            && !self.near_uses_service()
         {
             lan.advertisement = Some(kd_assist::lan::advertise_with_status(
                 &self.session_id(),
@@ -3841,6 +3841,22 @@ async fn run_host(
 mod tests {
     use super::*;
     use crate::{ConnectConfig, NodeConfig};
+
+    #[cfg(feature = "assist")]
+    #[tokio::test]
+    async fn managed_controller_does_not_advertise_while_waiting_for_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::new(NodeConfig {
+            data_dir: Some(dir.path().to_owned()),
+            server: Some(String::new()),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            ..Default::default()
+        })
+        .unwrap();
+        node.mark_near_service_managed();
+        node.update_lan_advertisement(Some(true)).unwrap();
+        assert!(node.lan.lock().unwrap().advertisement.is_none());
+    }
 
     #[tokio::test]
     async fn retry_reason_tracks_the_last_registration_refusal_until_success() {

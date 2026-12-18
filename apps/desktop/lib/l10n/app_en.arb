@@ -3634,6 +3634,7 @@
   "castEndedLocal": "You stopped casting.",
   "castEndedRemote": "The other device stopped the cast.",
   "castEndedOther": "The connection to the other device ended.",
+  "nearRemoteSessionBody": "Sign in at this computer to use this feature.",
   "nearbySasTitle": "Security code",
   "nearbySasSenderHint": "Ask {name} to check that its screen shows the same code before it allows.",
   "@nearbySasSenderHint": {
@@ -4271,6 +4272,8 @@
   "secondSideHint": "Moving the pointer across that edge takes it to the second screen.",
   "secondSupportNoDriverTitle": "The virtual display driver is not installed",
   "secondSupportNoDriverBody": "To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.",
+  "secondSupportRemoteSessionTitle": "This is a Remote Desktop session",
+  "secondSupportRemoteSessionBody": "Windows provides virtual displays only in the session signed in at this computer. Sign in at the computer, or disconnect Remote Desktop, and try again.",
   "secondSupportOsTooOldTitle": "This system is too old",
   "secondSupportOsTooOldBody": "This version of the system can't add a virtual display. Update the system, then come back.",
   "secondSupportDisabledTitle": "Virtual displays are turned off in Settings",

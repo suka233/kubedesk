@@ -136,7 +136,14 @@ fn process_name(pid: u32) -> String {
 struct Enumeration {
     windows: Vec<WindowInfo>,
     foreground: HWND,
-    workspace: bool,
+    list: WindowList,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowList {
+    All,
+    Workspace,
+    Shareable,
 }
 
 unsafe extern "system" fn enum_window(hwnd: HWND, data: LPARAM) -> ::windows::core::BOOL {
@@ -148,8 +155,10 @@ unsafe extern "system" fn enum_window(hwnd: HWND, data: LPARAM) -> ::windows::co
         let enumeration = &mut *(data.0 as *mut Enumeration);
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if enumeration.workspace {
-            if pid == std::process::id() || hwnd == GetShellWindow() {
+        if enumeration.list != WindowList::All {
+            if (enumeration.list == WindowList::Workspace && pid == std::process::id())
+                || hwnd == GetShellWindow()
+            {
                 return true.into();
             }
             let mut class = [0; 256];
@@ -157,6 +166,11 @@ unsafe extern "system" fn enum_window(hwnd: HWND, data: LPARAM) -> ::windows::co
             if crate::workspace::shell_window_class(&String::from_utf16_lossy(&class[..length])) {
                 return true.into();
             }
+        }
+        if enumeration.list == WindowList::Shareable
+            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0
+        {
+            return true.into();
         }
         let mut cloaked = 0_u32;
         let _ = DwmGetWindowAttribute(
@@ -196,16 +210,16 @@ unsafe extern "system" fn enum_window(hwnd: HWND, data: LPARAM) -> ::windows::co
 }
 
 pub(crate) fn list_windows() -> Result<Vec<WindowInfo>> {
-    enumerate_windows(false)
+    enumerate_windows(WindowList::All)
 }
 
-pub(crate) fn enumerate_windows(workspace: bool) -> Result<Vec<WindowInfo>> {
+pub(crate) fn enumerate_windows(list: WindowList) -> Result<Vec<WindowInfo>> {
     let _dpi = DpiGuard::enter()?;
     // SAFETY: The foreground HWND is observed once for a consistent foreground flag.
     let mut enumeration = Enumeration {
         windows: Vec::new(),
         foreground: unsafe { GetForegroundWindow() },
-        workspace,
+        list,
     };
     // SAFETY: EnumWindows calls synchronously; the context remains uniquely borrowed.
     unsafe {

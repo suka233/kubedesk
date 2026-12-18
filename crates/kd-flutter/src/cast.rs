@@ -242,6 +242,24 @@ impl Root {
             Request::Receive { screen, enabled } => {
                 self.await_startup().await;
                 let enabled = enabled.unwrap_or(screen.is_some());
+                if enabled {
+                    let error = if self.remote_service_session() {
+                        Some(remote_near_error())
+                    } else if node.near_service_managed()
+                        && self
+                            .service
+                            .as_ref()
+                            .is_none_or(|service| service.near.is_none())
+                    {
+                        Some(BridgeError::new("offline", "Waiting for the local service"))
+                    } else {
+                        None
+                    };
+                    if let Some(error) = error {
+                        let _ = reply.send(Err(error));
+                        return;
+                    }
+                }
                 let screen = if enabled {
                     match super::second_screen::resolve_screen(screen, None).await {
                         Ok(screen) => Some(screen),
@@ -254,7 +272,11 @@ impl Root {
                 } else {
                     None
                 };
-                if enabled && self.host.is_none() && self.casting.listener.is_none() {
+                if enabled
+                    && self.host.is_none()
+                    && self.casting.listener.is_none()
+                    && !node.near_service_managed()
+                {
                     match node.cast_listener().await {
                         Ok(listener) => self.casting.listener = Some(listener),
                         Err(cause) => {
@@ -424,11 +446,7 @@ fn remember_account_devices(
 }
 
 async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient>) -> Vec<Target> {
-    let service = desk.core_node().near_desktop_identity();
-    let own = |id: &str| {
-        desk.device_id().as_deref() == Some(id)
-            || service.as_ref().is_some_and(|service| service.id == id)
-    };
+    let node = desk.core_node();
     let address_books = async {
         let Some(account) = account
             .as_ref()
@@ -450,9 +468,6 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
                     || desk
                         .core_node()
                         .cast_previously_allowed(&entry.device_id, None);
-                if own(&entry.device_id) {
-                    continue;
-                }
                 out.entry(entry.device_id.clone())
                     .or_insert_with(|| Target {
                         name: if entry.alias.is_empty() {
@@ -472,11 +487,10 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
             }
         }
         for device in &devices {
-            if !own(&device.id)
-                && device
-                    .owner
-                    .as_ref()
-                    .is_some_and(|owner| user.as_ref().is_some_and(|user| owner.id == user.id))
+            if device
+                .owner
+                .as_ref()
+                .is_some_and(|owner| user.as_ref().is_some_and(|user| owner.id == user.id))
             {
                 out.entry(device.id.clone()).or_insert_with(|| Target {
                     id: device.id.clone(),
@@ -495,17 +509,26 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
     };
     let (book, found) = tokio::join!(
         address_books,
-        desk.core_node()
-            .discover_lan_with_status(Duration::from_secs(2))
+        node.discover_lan_with_status(Duration::from_secs(2))
     );
+    merge_targets(node, book, found.unwrap_or_default())
+}
+
+fn merge_targets(
+    node: &kd_core::Node,
+    book: Vec<Target>,
+    found: Vec<kd_core::LanStatus>,
+) -> Vec<Target> {
     let mut targets: BTreeMap<_, _> = book
         .into_iter()
+        .filter(|entry| !node.is_own_near_id(&entry.id))
         .map(|entry| (entry.id.clone(), entry))
         .collect();
-    for entry in found.unwrap_or_default() {
+    let own_fingerprint = node.fingerprint();
+    for entry in found {
         let device = entry.device;
-        if own(&device.id)
-            || device.fingerprint == desk.fingerprint()
+        if node.is_own_near_id(&device.id)
+            || device.fingerprint == own_fingerprint
             || device.addresses.is_empty()
         {
             continue;
@@ -516,9 +539,7 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
             existing.fingerprint = Some(device.fingerprint);
             existing.accepts_casts = entry.accepts_casts;
         } else if entry.accepts_casts {
-            let trusted = desk
-                .core_node()
-                .cast_previously_allowed(&device.id, Some(&device.fingerprint));
+            let trusted = node.cast_previously_allowed(&device.id, Some(&device.fingerprint));
             targets.insert(
                 device.id.clone(),
                 Target {
@@ -536,6 +557,57 @@ async fn targets(desk: &KubeDesk, account: Option<kd_sdk::account::AccountClient
         }
     }
     targets.into_values().collect()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cast_targets_exclude_both_local_ids_and_merge_discovered_peers() {
+    let directory = tempfile::tempdir().unwrap();
+    let desk = KubeDesk::builder()
+        .data_dir(directory.path())
+        .server("")
+        .listen("127.0.0.1:0".parse().unwrap())
+        .build()
+        .unwrap();
+    let node = desk.core_node();
+    let app_id = node.near_service_identity().id;
+    node.set_near_service_device_id(Some("service-device".into()));
+    assert!(node.near_desktop_identity().is_none());
+    let ids = [app_id.as_str(), "service-device", "other-device"];
+    let book = ids
+        .iter()
+        .map(|&id| Target {
+            id: id.into(),
+            name: "Saved device".into(),
+            platform: "windows".into(),
+            reach: "server".into(),
+            accepts_casts: false,
+            trusted: true,
+            online: Some(true),
+            addresses: Vec::new(),
+            fingerprint: None,
+        })
+        .collect();
+    let lan = ids
+        .iter()
+        .map(|&id| kd_core::LanStatus {
+            device: kd_core::LanDevice {
+                id: id.into(),
+                name: "Nearby device".into(),
+                fingerprint: "example-fingerprint".into(),
+                addresses: vec!["192.0.2.9:5000".parse().unwrap()],
+            },
+            platform: "windows".into(),
+            accepts_casts: true,
+        })
+        .collect();
+    let targets = merge_targets(node, book, lan);
+    assert_eq!(targets.len(), 1);
+    let target = &targets[0];
+    assert_eq!(target.id, "other-device");
+    assert_eq!(target.name, "Saved device");
+    assert_eq!(target.reach, "lan");
+    assert!(target.accepts_casts && target.trusted);
 }
 
 impl Target {
@@ -604,12 +676,12 @@ async fn start(
     let result = match parsed {
         Ok((route, code, generation)) => tokio::select! {
             biased;
-            _ = stopped.wait_for(|stop| *stop) => Err(error(Status::Rejected)),
+            _ = stopped.wait_for(|stop| *stop) => Err(BridgeError::new("cancelled", "Cast cancelled")),
             result = tokio::time::timeout(Duration::from_secs(110), sender.start(route, options, code.as_ref().map(|value| value.as_str()), generation, |sas| {
                 send_state(&id, "waitingApproval", None, Some(sas));
-            })) => result.map_err(|_| error(Status::Unreachable)).and_then(|result| result.map_err(|cause| error(core::status(&cause)))),
+            })) => result.map_err(|_| error(Status::Unreachable)).and_then(|result| result.map_err(start_cause)),
         },
-        Err(cause) => Err(error(core::status(&cause))),
+        Err(cause) => Err(start_cause(cause)),
     };
     let reason = match result {
         Ok(outgoing) => {
@@ -667,6 +739,23 @@ pub(super) fn error(status: Status) -> BridgeError {
         _ => ("castUnreachable", "The cast device could not be reached"),
     };
     BridgeError::new(code, message)
+}
+
+pub(super) fn start_cause(cause: kd_core::Error) -> BridgeError {
+    use kd_core::{Error, FeatureError};
+    match &cause {
+        Error::Session(
+            FeatureError::Closed
+            | FeatureError::Disconnected
+            | FeatureError::EmptyChannel
+            | FeatureError::Transport(_)
+            | FeatureError::Io(_),
+        ) => BridgeError::new("network", "The network connection was lost"),
+        Error::Session(FeatureError::Authentication(_)) => {
+            BridgeError::new("auth_failed", "Cast authentication failed")
+        }
+        _ => error(core::status(&cause)),
+    }
 }
 
 pub(super) async fn register(incoming: Incoming, sessions: Sessions) -> Result<(), BridgeError> {

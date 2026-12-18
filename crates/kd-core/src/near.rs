@@ -257,6 +257,8 @@ fn refresh_discovery(_node: &Node) {
 pub(crate) struct State {
     service: AtomicBool,
     attached: Mutex<Option<Arc<Attached>>>,
+    desktop_managed: AtomicBool,
+    service_device_id: Mutex<Option<String>>,
     identity: Mutex<Option<Identity>>,
     pub(crate) incoming: Mutex<Option<mpsc::Sender<Incoming>>>,
     dialer: Mutex<Option<Arc<DialState>>>,
@@ -372,6 +374,57 @@ impl Node {
             server: self.server_address().map(str::to_owned),
             server_key: self.server_public_key().ok().flatten(),
         }
+    }
+
+    /// Gives the installed service ownership of this controller's near presence.
+    pub fn mark_near_service_managed(&self) {
+        if !self.near.desktop_managed.swap(true, Ordering::AcqRel) {
+            refresh_discovery(self);
+        }
+    }
+
+    /// Whether this controller's near presence belongs to the installed service.
+    pub fn near_service_managed(&self) -> bool {
+        self.near.desktop_managed.load(Ordering::Acquire)
+    }
+
+    #[cfg(feature = "assist")]
+    pub(crate) fn near_uses_service(&self) -> bool {
+        self.near_service_managed()
+            || self
+                .near
+                .identity
+                .lock()
+                .expect("near identity poisoned")
+                .is_some()
+    }
+
+    /// Records the local service's device ID from the host status.
+    pub fn set_near_service_device_id(&self, id: Option<String>) {
+        *self
+            .near
+            .service_device_id
+            .lock()
+            .expect("near device ID poisoned") = id;
+    }
+
+    /// Matches this node or its local service in a list of near candidates.
+    pub fn is_own_near_id(&self, id: &str) -> bool {
+        self.session_id() == id
+            || self
+                .near
+                .service_device_id
+                .lock()
+                .expect("near device ID poisoned")
+                .as_deref()
+                == Some(id)
+            || self
+                .near
+                .identity
+                .lock()
+                .expect("near identity poisoned")
+                .as_ref()
+                .is_some_and(|identity| identity.id == id)
     }
 
     /// Sets the console's canonical discovery identity while the panel is attached.
@@ -777,7 +830,7 @@ async fn serve_dial(node: &Arc<Node>, attached: Arc<Attached>, request: DialRequ
         result = dial => result?,
     };
     if !verified(&candidate.session) {
-        return Err(crate::cast::failure(wire::CastStatus::Rejected));
+        return Err(crate::cast::failure(wire::CastStatus::PolicyDenied));
     }
     let registered = !id.is_empty();
     let mut desktop = open_desktop(

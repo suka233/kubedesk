@@ -125,6 +125,10 @@
   "castEndedLocal": {"en": "You stopped casting.", "zh": "你已停止投屏。"},
   "castEndedRemote": {"en": "The other device stopped the cast.", "zh": "对方结束了投屏。"},
   "castEndedOther": {"en": "The connection to the other device ended.", "zh": "和对方设备的连接已断开。"},
+  "nearRemoteSessionBody": {
+    "en": "Sign in at this computer to use this feature.",
+    "zh": "请在这台电脑前登录后再试。"
+  },
   "nearbySasTitle": {"en": "Security code", "zh": "安全码"},
   "nearbySasSenderHint": {
     "en": "Ask {name} to check that its screen shows the same code before it allows.",

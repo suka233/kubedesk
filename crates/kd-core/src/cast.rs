@@ -42,7 +42,9 @@ pub(crate) fn failure(status: Status) -> Error {
 pub fn status(error: &Error) -> Status {
     match error {
         Error::Session(kd_session::Error::Cast(status)) => *status,
-        Error::PeerKeyChanged { .. } => Status::Rejected,
+        Error::PeerKeyChanged { .. } | Error::Session(kd_session::Error::PeerKeyChanged { .. }) => {
+            Status::PolicyDenied
+        }
         Error::AlreadyHosting => Status::Busy,
         Error::Session(kd_session::Error::PermissionDenied) => Status::PolicyDenied,
         Error::Session(kd_session::Error::Unsupported(_)) => Status::Unsupported,
@@ -921,11 +923,12 @@ impl Sender {
         )?;
         tokio::select! {
             biased;
-            reason = outgoing.wait_closed() => return Err(failure(match reason.as_str() {
-                "replaced" => Status::Replaced,
-                "ended_by_policy" => Status::PolicyDenied,
-                _ => Status::Unreachable,
-            })),
+            reason = outgoing.wait_closed() => return Err(match reason.as_str() {
+                "replaced" => failure(Status::Replaced),
+                "ended_by_policy" => failure(Status::PolicyDenied),
+                "network" => kd_session::Error::Disconnected.into(),
+                _ => failure(Status::Unreachable),
+            }),
             ready = video.wait_ready() => ready?,
         }
         Ok(outgoing)
@@ -1062,6 +1065,9 @@ impl Sender {
         verify_fingerprint(&candidate, fingerprint)?;
         if !self.node.hosting.load(std::sync::atomic::Ordering::Acquire)
             && let Some(control) = self.node.control.lock().await.clone()
+            // A controller-only registration receives no host policy update.
+            && !(self.node.near_service_managed()
+                && control.registration().is_some_and(|registration| registration.controller_only))
         {
             let policy = control.policy().await?;
             if !crate::HostPolicy::default()
@@ -1192,7 +1198,7 @@ fn verify_fingerprint(candidate: &race::Candidate, fingerprint: Option<&str>) ->
     if fingerprint
         .is_some_and(|expected| candidate.session.info().peer_identity.fingerprint() != expected)
     {
-        return Err(failure(Status::Rejected));
+        return Err(failure(Status::PolicyDenied));
     }
     Ok(())
 }
@@ -1332,18 +1338,12 @@ fn windows() -> Vec<(Source, WindowTarget)> {
         any(target_os = "macos", windows)
     ))]
     if kd_capture::window_capture_supported() {
-        return kd_a11y::list_windows()
+        return kd_a11y::list_shareable_windows()
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|window| {
+            .map(|window| {
                 let rect = window.bounds.rect;
-                let width = rect.width;
-                let height = rect.height;
-                if window.pid == 0 || width == 0 || height == 0 || window.is_minimized == Some(true)
-                {
-                    return None;
-                }
-                Some((
+                (
                     Source {
                         kind: SourceKind::Window,
                         id: format!("{}:{}", window.pid, window.id.0),
@@ -1352,14 +1352,14 @@ fn windows() -> Vec<(Source, WindowTarget)> {
                         } else {
                             &window.title
                         }),
-                        width,
-                        height,
+                        width: rect.width,
+                        height: rect.height,
                     },
                     WindowTarget {
                         id: window.id.0,
                         owner_pid: window.pid,
                     },
-                ))
+                )
             })
             .collect();
     }

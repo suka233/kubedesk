@@ -4848,6 +4848,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get castEndedOther => '和对方设备的连接已断开。';
 
   @override
+  String get nearRemoteSessionBody => '请在这台电脑前登录后再试。';
+
+  @override
   String get nearbySasTitle => '安全码';
 
   @override
@@ -5645,6 +5648,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get secondSupportNoDriverBody => '要把其他设备当副屏，这台电脑需要先装好虚拟显示驱动。它随 KubeDesk 一起安装，可以在设置里安装或修复。';
+
+  @override
+  String get secondSupportRemoteSessionTitle => '这是远程桌面会话';
+
+  @override
+  String get secondSupportRemoteSessionBody => 'Windows 只在这台电脑本机登录的会话里提供虚拟显示器。请在电脑前登录，或断开远程桌面后再试。';
 
   @override
   String get secondSupportOsTooOldTitle => '系统版本太旧';

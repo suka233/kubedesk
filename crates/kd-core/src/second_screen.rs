@@ -660,7 +660,10 @@ impl StartHost {
             status = Status::Rejected;
         } else if status == Status::Success
             && !security.as_ref().map_or_else(
-                || node.stored_host_security().allow_remote_virtual_displays,
+                || {
+                    node.second_screen_service_backend().is_some()
+                        || node.stored_host_security().allow_remote_virtual_displays
+                },
                 |security| security.borrow().allow_remote_virtual_displays,
             )
         {

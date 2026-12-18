@@ -483,6 +483,9 @@ fn windows_read_only_service_keeps_public_host_status_separate_from_controller_s
         };
         root.publish_windows_host_status(Some(status.clone()));
         root.publish_windows_host_status(Some(status));
+        let node = root.desk.as_ref().unwrap().core_node();
+        assert!(node.near_desktop_identity().is_none());
+        assert!(node.is_own_near_id("example-host"));
         root.desktop_server_status(HostServerStatus::Offline).await;
         assert!(root.service.is_none() && root.host.is_none());
         assert_ne!(
@@ -557,6 +560,7 @@ fn windows_service_in_another_session_leaves_an_online_controller_without_hostin
             app_directory: directory.path().join("core"),
             app_server: address.clone(),
             app_pin: Some(key),
+            current_console: Some(false),
             ..Default::default()
         };
         TEST_EVENTS.with(|events| events.borrow_mut().clear());
@@ -608,6 +612,61 @@ fn windows_service_in_another_session_leaves_an_online_controller_without_hostin
         assert_eq!(info.status, "online");
         assert!(info.one_time_password.is_empty());
         assert!(root.host.is_none());
+
+        let (reply, result) = oneshot::channel();
+        root.cast_call(
+            cast::Request::Receive {
+                screen: None,
+                enabled: Some(true),
+            },
+            reply,
+        )
+        .await;
+        assert_eq!(result.await.unwrap().unwrap_err().code, "remoteSession");
+        assert!(root.casting.listener.is_none());
+        let node = root.desk.as_ref().unwrap().core_node();
+        assert!(!node.cast_receiving());
+        assert!(node.cast_sending_allowed());
+
+        let (reply, result) = oneshot::channel();
+        root.client_assistance(
+            assistance::AssistanceRequest {
+                kind: "kvm".into(),
+                text: json!({"kind":"setEnabled", "on":true}).to_string(),
+                ..Default::default()
+            },
+            reply,
+        )
+        .await;
+        assert_eq!(result.await.unwrap().unwrap_err().code, "remoteSession");
+        assert!(!root.kvm.as_ref().unwrap().enabled());
+
+        let (reply, result) = oneshot::channel();
+        root.second_screen_call(second_screen::Request::Support, reply)
+            .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.await.unwrap().unwrap()).unwrap(),
+            json!({"supported":false, "reason":"remoteSession"})
+        );
+        let (reply, result) = oneshot::channel();
+        let request = assistance::request(
+            &json!({
+                "kind": "second_screen",
+                "second_screen": {
+                    "action": "start",
+                    "id": "test",
+                    "target": {
+                        "id": "example-display", "name": "Example display", "platform": "windows",
+                        "reach": "server", "accepts_casts": true, "trusted": true
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        root.client_assistance(request, reply).await;
+        assert_eq!(result.await.unwrap().unwrap_err().code, "remoteSession");
+        assert!(!root.second_screen.has_attempts());
 
         for request in [
             crate::account::AccountRequest {
@@ -688,15 +747,25 @@ fn windows_service_in_another_session_leaves_an_online_controller_without_hostin
         assert_eq!(outgoing.recv_chat().await.unwrap(), "hello");
         outgoing.close().await.unwrap();
         let fingerprint = root.desk.as_ref().unwrap().fingerprint();
-        let (client, states, _calls, _updates, task) = fake_service(Snapshot {
+        let (client, states, mut calls, _updates, task) = fake_service(Snapshot {
             status: "online".into(),
             device_id: Some("service-device".into()),
             fingerprint: "service-fingerprint".into(),
+            near_identity: Some(peer.core_node().near_service_identity()),
             ..Default::default()
         })
         .await;
         root.attach_service(client, states).await.unwrap();
         assert_eq!(root.desk.as_ref().unwrap().fingerprint(), fingerprint);
+        assert!(root.casting.listener.is_none());
+        assert!(calls.try_recv().is_err());
+        assert!(
+            root.desk
+                .as_ref()
+                .unwrap()
+                .core_node()
+                .is_own_near_id("service-device")
+        );
         assert_eq!(
             root.info.as_ref().unwrap().device_id.as_deref(),
             Some("service-device")

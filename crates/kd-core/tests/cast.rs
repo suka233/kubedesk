@@ -615,6 +615,8 @@ async fn installed_identity_delivers_registered_casts_to_the_console_once() {
             let service = desk("Service");
             let app = desk("Console");
             let controller = desk("Controller");
+            controller.mark_near_service_managed();
+            controller.set_controller_only(true).await.unwrap();
             service.route_near_to_desktop();
             let mut service_host = service
                 .host(HostConfig {
@@ -685,11 +687,46 @@ async fn installed_identity_delivers_registered_casts_to_the_console_once() {
                 .await
                 .expect("cast video crossed the service handoff");
             assert_ne!(app.cast_invite().unwrap().0.as_str(), code.as_str());
+            let mut receiver_changes = app.cast_changes();
             remote.close().await.unwrap();
             assert_eq!(
                 step("code cast cleanup", cast.wait_closed()).await,
                 "normal"
             );
+            step(
+                "console releases the receive slot",
+                receiver_changes.changed(),
+            )
+            .await
+            .unwrap();
+            let expired = step(
+                "expired code across the service handoff",
+                sender.start(
+                    target(),
+                    options(source.clone(), false),
+                    Some(&code),
+                    invite.generation,
+                    |_| {},
+                ),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(cast::status(&expired), Status::CodeExpired);
+            let wrong = step(
+                "wrong code across the service handoff",
+                sender.start(
+                    target(),
+                    options(source.clone(), false),
+                    Some(&code),
+                    Vec::new(),
+                    |_| {},
+                ),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(cast::status(&wrong), Status::CodeWrong);
 
             let (sent, first_sas) =
                 confirmed_service_cast(&sender, target(), source.clone(), &mut app_host).await;

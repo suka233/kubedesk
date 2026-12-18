@@ -88,7 +88,13 @@ CastErrorInfo describeCastReason(AppLocalizations l, CastEndReason reason) => sw
     title: l.castErrorReplacedTitle,
     body: l.castErrorReplacedBody,
   ),
-  CastEndReason.unreachable || CastEndReason.network => CastErrorInfo(
+  CastEndReason.network => CastErrorInfo(
+    icon: Icons.wifi_off_rounded,
+    tone: KdTone.danger,
+    title: l.connectNetworkTitle,
+    body: l.sessionEndedNetwork,
+  ),
+  CastEndReason.unreachable => CastErrorInfo(
     icon: Icons.wifi_off_rounded,
     tone: KdTone.danger,
     title: l.castErrorUnreachableTitle,
@@ -111,6 +117,7 @@ String castEndedText(AppLocalizations l, CastEndReason? reason) => switch (reaso
   CastEndReason.busy => l.castErrorBusyTitle,
   CastEndReason.policyDenied => l.castErrorPolicyTitle,
   CastEndReason.unreachable => l.castErrorUnreachableTitle,
+  CastEndReason.network => l.sessionEndedNetwork,
   CastEndReason.appClosed => l.nearAppClosedTitle,
   _ => l.castEndedOther,
 };

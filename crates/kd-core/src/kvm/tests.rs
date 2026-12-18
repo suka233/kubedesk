@@ -104,6 +104,48 @@ struct Device {
     input: Arc<Mutex<Inputs>>,
 }
 
+#[tokio::test]
+async fn service_managed_sharing_waits_for_the_console_and_filters_both_local_ids() {
+    let desktop = Device::new("Desktop").await;
+    let peer = Device::new("Peer").await;
+    let node = &desktop.node;
+    node.mark_near_service_managed();
+    node.set_near_service_device_id(Some("service-device".into()));
+    desktop.wait(|state| state["enabled"] == false).await;
+    let error = desktop
+        .call(json!({"kind":"setEnabled","on":true}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "kvmPolicyDenied");
+
+    desktop.see(&peer).await;
+    let account = |id| AccountCandidate {
+        id,
+        name: "Example device".into(),
+        platform: "windows".into(),
+        online: true,
+        same_account: true,
+    };
+    desktop
+        .service
+        .set_account_devices(vec![
+            account(node.session_id()),
+            account("service-device".into()),
+            account(peer.node.session_id()),
+        ])
+        .await;
+    let candidates = desktop
+        .wait(|state| {
+            state["candidates"]
+                .as_array()
+                .is_some_and(|hints| hints.iter().any(|hint| hint["sameAccount"] == true))
+        })
+        .await;
+    let candidates = candidates["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["deviceId"], peer.node.session_id());
+}
+
 impl Device {
     async fn new(name: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();

@@ -33,6 +33,14 @@ Future<FakeCast> _page(WidgetTester tester, {Size size = const Size(1180, 860)})
   return env.cast!;
 }
 
+class _RemoteSessionCast extends FakeCast {
+  @override
+  Future<void> setReceiving(bool on) async {
+    if (on) throw const KdError(KdErrorCode.remoteSession);
+    await super.setReceiving(on);
+  }
+}
+
 void main() {
   testWidgets('receiving is off at first, and says what that means', (tester) async {
     final fake = await _page(tester);
@@ -56,6 +64,17 @@ void main() {
     final qr = tester.widget<KdQrCode>(find.byType(KdQrCode));
     expect(qr.data, 'kubedesk://cast?id=me&code=314159');
     expect(find.byKey(const ValueKey('cast-receive-off-note')), findsNothing);
+  });
+
+  testWidgets('a remote desktop session shows why receiving stays off', (tester) async {
+    final cast = _RemoteSessionCast();
+    await NearbyEnv.create(tester, cast: cast);
+    await pumpNearby(tester, NearbyPage(onBack: () {}));
+    await tester.tap(find.byKey(const ValueKey('cast-receive-switch')));
+    await flush(tester);
+    expect(find.text('This is a Remote Desktop session'), findsOneWidget);
+    expect(cast.currentReceiverState.receiving, isFalse);
+    expect(find.byKey(const ValueKey('cast-code-card')), findsNothing);
   });
 
   testWidgets('a new code replaces the old one at once and says it is new for a moment', (

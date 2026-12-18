@@ -14,6 +14,7 @@ abstract final class KdErrorCode {
   static const secondScreenRejected = 'secondScreenRejected';
   static const castUnreachable = 'castUnreachable';
   static const nearAppClosed = 'nearAppClosed';
+  static const remoteSession = 'remoteSession';
 
   /// A field value is invalid.
   static const invalidArgument = 'invalid_argument';

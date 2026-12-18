@@ -484,10 +484,10 @@ impl Actor {
 
     fn policy_allows(&self) -> bool {
         self.allowed.load(Ordering::Acquire)
-            && self
-                .node
-                .upgrade()
-                .is_some_and(|node| node.cast_policy.borrow().kvm)
+            && self.node.upgrade().is_some_and(|node| {
+                node.cast_policy.borrow().kvm
+                    && (!node.near_service_managed() || node.near_desktop_identity().is_some())
+            })
     }
 
     fn enabled(&self) -> bool {

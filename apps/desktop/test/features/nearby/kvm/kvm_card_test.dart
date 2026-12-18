@@ -80,6 +80,19 @@ void main() {
       expect(find.byKey(const ValueKey('kvm-error')), findsNothing);
     });
 
+    testWidgets('a remote desktop session shows why the sharing switch stays off', (tester) async {
+      final env = await _pump(
+        tester,
+        state: (id) => kvmState(enabled: false, members: [threeDevices(id).first]),
+      );
+      env.fake.failures['setEnabled'] = const KdError(KdErrorCode.remoteSession);
+      final toggle = find.byKey(const ValueKey('kvm-master-switch'));
+      await tester.tap(toggle);
+      await flushKvm(tester);
+      expect(find.text('This is a Remote Desktop session'), findsOneWidget);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+    });
+
     testWidgets('says idle, handed over, or receiving, with the name of the other device', (
       tester,
     ) async {

@@ -229,7 +229,7 @@ void main() {
       await pumpNearby(tester, NearbyPage(onBack: () {}));
       final fake = env.cast!;
       const ways = <String, String>{
-        'network': 'The connection to the other device ended.',
+        KdErrorCode.network: 'The network connection was lost.',
         'remote': 'The other device stopped the cast.',
         'normal': 'The other device stopped the cast.',
         KdErrorCode.castPolicyDenied: 'Casting is turned off by policy',

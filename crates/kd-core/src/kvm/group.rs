@@ -89,16 +89,22 @@ impl Actor {
     }
 
     pub(super) fn candidate_values(&self) -> Vec<Value> {
+        let Some(node) = self.node.upgrade() else {
+            return Vec::new();
+        };
+        let candidate = |id: &str| {
+            id != self.local.device_id && !node.is_own_near_id(id) && !self.group_has_id(id)
+        };
         let mut values = BTreeMap::new();
         for device in &self.lan {
-            if device.id != self.local.device_id && !self.group_has_id(&device.id) {
+            if candidate(&device.id) {
                 values.insert(device.id.clone(), json!({
                     "deviceId": device.id, "name": device.name, "platform": "unknown", "sameAccount": false,
                 }));
             }
         }
         for device in self.account.values() {
-            if device.id != self.local.device_id && !self.group_has_id(&device.id) {
+            if candidate(&device.id) {
                 values.insert(device.id.clone(), json!({
                     "deviceId": device.id, "name": device.name, "platform": device.platform, "sameAccount": device.same_account,
                 }));
@@ -190,7 +196,7 @@ impl Actor {
         let Some(node) = self.node.upgrade() else {
             return;
         };
-        if node.near_desktop_identity().is_some() {
+        if node.near_uses_service() {
             self.advertisement.take();
             self.advertisement_id.take();
         } else if self.advertisement_id.as_deref() != Some(&node.session_id())

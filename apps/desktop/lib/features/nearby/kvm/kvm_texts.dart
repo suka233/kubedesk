@@ -26,6 +26,12 @@ class KvmErrorInfo {
 KvmErrorInfo describeKvmError(AppLocalizations l, Object error) {
   final code = error is KdError ? error.code : null;
   return switch (code) {
+    KdErrorCode.remoteSession => KvmErrorInfo(
+      icon: Icons.desktop_windows_outlined,
+      tone: KdTone.warning,
+      title: l.secondSupportRemoteSessionTitle,
+      body: l.nearRemoteSessionBody,
+    ),
     KdErrorCode.kvmNeedsDirect => KvmErrorInfo(
       icon: Icons.alt_route_rounded,
       tone: KdTone.warning,

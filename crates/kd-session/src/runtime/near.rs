@@ -64,14 +64,24 @@ pub async fn forward_near_session(
     let network_close = *network_close.borrow();
     let desktop_close = *desktop_close.borrow();
     let peer_reason = network_close.or(desktop_close);
-    let reason = peer_reason.or(stopped).unwrap_or(match &result {
-        Err(Error::PermissionDenied) => CloseReason::PermissionDenied,
-        Err(Error::Protocol(_) | Error::Crypto(_) | Error::Frame(_)) => CloseReason::ProtocolError,
-        _ => CloseReason::InternalError,
+    let reason = peer_reason.or(stopped).or(match &result {
+        // Closing the other carrier without a Close message preserves the network loss.
+        Err(
+            Error::Closed
+            | Error::Disconnected
+            | Error::EmptyChannel
+            | Error::Io(_)
+            | Error::Transport(_),
+        ) if matches!(channels, NearChannels::Cast) => None,
+        Err(Error::PermissionDenied) => Some(CloseReason::PermissionDenied),
+        Err(Error::Protocol(_) | Error::Crypto(_) | Error::Frame(_)) => {
+            Some(CloseReason::ProtocolError)
+        }
+        _ => Some(CloseReason::InternalError),
     });
     tokio::join!(
-        finish(network, network_close.is_none().then_some(reason)),
-        finish(desktop, desktop_close.is_none().then_some(reason)),
+        finish(network, reason.filter(|_| network_close.is_none())),
+        finish(desktop, reason.filter(|_| desktop_close.is_none())),
     );
     workers.shutdown().await;
     if peer_reason.is_some() {

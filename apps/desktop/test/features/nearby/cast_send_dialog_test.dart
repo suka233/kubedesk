@@ -177,6 +177,49 @@ void main() {
       expect(fake.active, hasLength(1));
     });
 
+    for (final (reason, message) in const [
+      ('normal', 'The other device stopped the cast.'),
+      (KdErrorCode.network, 'The network connection was lost.'),
+    ]) {
+      testWidgets('shows the cast ending with $reason while the dialog is open', (tester) async {
+        final fake = await _open(tester, _tablet);
+        await _start(tester);
+        final sending = fake.goLive();
+        await flush(tester);
+        await tester.pump(const Duration(milliseconds: 300));
+        final dialog = find.byType(CastDialog);
+        expect(
+          find.descendant(of: dialog, matching: find.text('Casting to Kitchen Tablet')),
+          findsOneWidget,
+        );
+
+        sending.moveTo(CastSendingPhase.ended, reason: reason);
+        await flush(tester);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.descendant(of: dialog, matching: find.text(message)), findsOneWidget);
+        expect(find.text(message), findsNWidgets(2));
+        expect(find.byKey(const ValueKey('cast-live-stop')), findsNothing);
+        expect(find.byKey(const ValueKey('cast-live-done')), findsNothing);
+        await tester.tap(find.descendant(of: dialog, matching: find.text('Close')));
+        await tester.pumpAndSettle();
+        expect(dialog, findsNothing);
+      });
+    }
+
+    testWidgets(
+      'shows the terminal snapshot when the cast stops before the start reply is handled',
+      (tester) async {
+        final fake = await _open(tester, _tablet);
+        await _start(tester);
+        fake.goLive().moveTo(CastSendingPhase.ended, reason: 'normal');
+        await flush(tester);
+        await tester.pump(const Duration(milliseconds: 300));
+        final dialog = find.byType(CastDialog);
+        expect(find.descendant(of: dialog, matching: find.text('Cast ended')), findsOneWidget);
+        expect(find.byKey(const ValueKey('cast-live-stop')), findsNothing);
+      },
+    );
+
     testWidgets('while the other device is asked to allow, the security code is there to compare', (
       tester,
     ) async {
@@ -266,6 +309,7 @@ void main() {
       KdErrorCode.castUnsupported: ("Casting isn't supported here", 'Try again'),
       KdErrorCode.castPolicyDenied: ('Casting is turned off by policy', 'Try again'),
       KdErrorCode.castUnreachable: ("Can't reach the other device", 'Try again'),
+      KdErrorCode.network: ('Network problem', 'Try again'),
       KdErrorCode.nearAppClosed: ("KubeDesk isn't open on the other computer", 'Try again'),
       // Another device's cast took the place of this one while it was still connecting.
       'replaced': ('The other device switched to another cast', 'Try again'),

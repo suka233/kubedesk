@@ -476,7 +476,7 @@ class _UseAsSecondScreenDialogState extends State<UseAsSecondScreenDialog> {
   _Shown _shown(AppLocalizations l) {
     final error = _error ?? '';
     final code = error is KdError ? error.code : '';
-    if (code.startsWith('cast')) {
+    if (code.startsWith('cast') || code == KdErrorCode.network) {
       final info = describeCastError(l, error);
       return _Shown(info.icon, info.tone, info.title, info.body, info.codeRelated, true);
     }

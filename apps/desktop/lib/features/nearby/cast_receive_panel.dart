@@ -26,16 +26,23 @@ class CastReceivePanel extends StatefulWidget {
 
 class _CastReceivePanelState extends State<CastReceivePanel> {
   bool _switching = false;
+  bool _remoteSession = false;
 
   CastApi get _cast => widget.hub.cast;
 
   Future<void> _setReceiving(bool on) async {
     if (_switching) return;
-    setState(() => _switching = true);
+    setState(() {
+      _switching = true;
+      _remoteSession = false;
+    });
     try {
       await _cast.setReceiving(on);
     } on Object catch (error, stack) {
-      // The state stream shows what it came to; the log keeps why.
+      if (error is KdError && error.code == KdErrorCode.remoteSession) {
+        if (mounted) setState(() => _remoteSession = true);
+        return;
+      }
       FlutterError.reportError(
         FlutterErrorDetails(
           exception: error,
@@ -124,7 +131,7 @@ class _CastReceivePanelState extends State<CastReceivePanel> {
                     const SizedBox(width: KdTokens.s8),
                     Expanded(
                       child: Text(
-                        l.castReceiveOffNote,
+                        _remoteSession ? l.secondSupportRemoteSessionTitle : l.castReceiveOffNote,
                         style: text.bodySmall!.copyWith(color: t.textTertiary),
                       ),
                     ),

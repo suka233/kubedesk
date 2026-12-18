@@ -206,6 +206,9 @@ impl Root {
         };
         let node = desk.core_node();
         let result: Result<Value, BridgeError> = match request {
+            Request::Support if self.remote_service_session() => {
+                Ok(json!({ "supported": false, "reason": "remoteSession" }))
+            }
             Request::Support => Ok(support_value(node.second_screen_host_support())),
             Request::PreferredSide { fingerprint } => Ok(json!(side_name(
                 node.second_screen_preference(&fingerprint).0
@@ -216,6 +219,10 @@ impl Root {
                 side,
                 code,
             } => {
+                if self.remote_service_session() {
+                    let _ = reply.send(Err(remote_near_error()));
+                    return;
+                }
                 let sessions = self.second_screen.attempts.clone();
                 let (stop, mut stopped) = watch::channel(false);
                 if sessions.borrow().contains_key(&id) {
@@ -226,7 +233,7 @@ impl Root {
                 tokio::task::spawn_local(async move {
                     let result = async {
                         let side = side.as_deref().map(parse_side).transpose()?;
-                        let sender = kd_core::cast::Sender::new(desk.core_node()).map_err(cause)?;
+                        let sender = kd_core::cast::Sender::new(desk.core_node()).map_err(start_cause)?;
                         let code = code.map(zeroize::Zeroizing::new);
                         let route = target.route(code.is_some());
                         let session = tokio::select! {
@@ -234,7 +241,7 @@ impl Root {
                             _ = stopped.wait_for(|stop| *stop) => return Err(cancelled()),
                             result = sender.start_second_screen(route, side, code.as_deref().map(String::as_str), |sas| {
                                 publish_waiting(&id, sas);
-                            }) => result.map_err(cause)?,
+                            }) => result.map_err(start_cause)?,
                         };
                         Ok(session_json(&session).to_string())
                     }.await;
@@ -594,6 +601,21 @@ fn cause(cause: kd_core::Error) -> BridgeError {
     error(core::status(&cause))
 }
 
+fn start_cause(cause: kd_core::Error) -> BridgeError {
+    use kd_core::{Error, FeatureError, cast::Status as CastStatus};
+    match cause {
+        Error::Session(FeatureError::SecondScreen(status)) => error(status),
+        Error::Session(FeatureError::Cast(
+            CastStatus::Rejected
+            | CastStatus::Busy
+            | CastStatus::Unsupported
+            | CastStatus::PolicyDenied
+            | CastStatus::AppClosed,
+        )) => error(core::status(&cause)),
+        cause => cast::start_cause(cause),
+    }
+}
+
 fn connect_cause(cause: kd_core::Error) -> BridgeError {
     if matches!(
         cause,
@@ -602,7 +624,9 @@ fn connect_cause(cause: kd_core::Error) -> BridgeError {
         return error(core::status(&cause));
     }
     match kd_sdk::Error::from(cause) {
-        kd_sdk::Error::Rejected | kd_sdk::Error::PermissionDenied => error(Status::Rejected),
+        kd_sdk::Error::Rejected => error(Status::Rejected),
+        kd_sdk::Error::PermissionDenied => error(Status::PolicyDenied),
+        kd_sdk::Error::Closed => BridgeError::new("network", "The network connection was lost"),
         cause => BridgeError::from(cause),
     }
 }

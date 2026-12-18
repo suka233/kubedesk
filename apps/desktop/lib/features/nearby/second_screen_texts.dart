@@ -56,6 +56,7 @@ String secondEndedText(AppLocalizations l, String? reason) => switch (reason) {
   KdErrorCode.disconnectedByHost ||
   KdErrorCode.hostShutdown ||
   KdErrorCode.endedByPolicy => l.secondEndedRemote,
+  KdErrorCode.network => l.sessionEndedNetwork,
   _ => l.secondEndedOther,
 };
 
@@ -85,6 +86,15 @@ class SecondErrorInfo {
 SecondErrorInfo describeSecondError(AppLocalizations l, Object error, {required String peer}) {
   final code = error is KdError ? error.code : null;
   switch (code) {
+    case KdErrorCode.remoteSession:
+      final info = describeHostSupport(l, code);
+      return SecondErrorInfo(
+        icon: info.icon,
+        tone: info.tone,
+        title: info.title,
+        body: info.body,
+        retryable: false,
+      );
     case KdErrorCode.secondScreenNoDriver:
       return SecondErrorInfo(
         icon: Icons.memory_rounded,
@@ -174,9 +184,14 @@ class HostSupportInfo {
   final bool opensSettings;
 }
 
-/// The explanation for [reason] (`noDriver`, `osTooOld`, `disabledInSettings`,
-/// `unsupportedPlatform` or `policyDenied`), and the step after it.
+/// The explanation for [reason] and the step after it.
 HostSupportInfo describeHostSupport(AppLocalizations l, String? reason) => switch (reason) {
+  KdErrorCode.remoteSession => HostSupportInfo(
+    icon: Icons.desktop_windows_outlined,
+    tone: KdTone.warning,
+    title: l.secondSupportRemoteSessionTitle,
+    body: l.secondSupportRemoteSessionBody,
+  ),
   'noDriver' => HostSupportInfo(
     icon: Icons.memory_rounded,
     tone: KdTone.warning,

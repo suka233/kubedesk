@@ -81,6 +81,14 @@
     "en": "To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.",
     "zh": "要把其他设备当副屏，这台电脑需要先装好虚拟显示驱动。它随 KubeDesk 一起安装，可以在设置里安装或修复。"
   },
+  "secondSupportRemoteSessionTitle": {
+    "en": "This is a Remote Desktop session",
+    "zh": "这是远程桌面会话"
+  },
+  "secondSupportRemoteSessionBody": {
+    "en": "Windows provides virtual displays only in the session signed in at this computer. Sign in at the computer, or disconnect Remote Desktop, and try again.",
+    "zh": "Windows 只在这台电脑本机登录的会话里提供虚拟显示器。请在电脑前登录，或断开远程桌面后再试。"
+  },
   "secondSupportOsTooOldTitle": {"en": "This system is too old", "zh": "系统版本太旧"},
   "secondSupportOsTooOldBody": {
     "en": "This version of the system can't add a virtual display. Update the system, then come back.",

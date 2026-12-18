@@ -8745,6 +8745,12 @@ abstract class AppLocalizations {
   /// **'The connection to the other device ended.'**
   String get castEndedOther;
 
+  /// No description provided for @nearRemoteSessionBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in at this computer to use this feature.'**
+  String get nearRemoteSessionBody;
+
   /// No description provided for @nearbySasTitle.
   ///
   /// In en, this message translates to:
@@ -10178,6 +10184,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.'**
   String get secondSupportNoDriverBody;
+
+  /// No description provided for @secondSupportRemoteSessionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This is a Remote Desktop session'**
+  String get secondSupportRemoteSessionTitle;
+
+  /// No description provided for @secondSupportRemoteSessionBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Windows provides virtual displays only in the session signed in at this computer. Sign in at the computer, or disconnect Remote Desktop, and try again.'**
+  String get secondSupportRemoteSessionBody;
 
   /// No description provided for @secondSupportOsTooOldTitle.
   ///

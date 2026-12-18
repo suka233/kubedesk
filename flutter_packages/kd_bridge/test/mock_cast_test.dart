@@ -133,14 +133,17 @@ void main() {
     ]);
   });
 
-  test('a peer stop and a lost connection are distinct', () {
-    expect(
-      const CastSendingState(CastSendingPhase.ended, reason: 'normal').endReason,
-      CastEndReason.remoteStop,
-    );
-    expect(
-      const CastSendingState(CastSendingPhase.ended, reason: 'network').endReason,
-      CastEndReason.network,
-    );
+  test('cast end reasons preserve the reported outcome', () {
+    const reasons = {
+      'normal': CastEndReason.remoteStop,
+      'auth_failed': CastEndReason.authenticationFailed,
+      KdErrorCode.network: CastEndReason.network,
+      KdErrorCode.castCodeWrong: CastEndReason.codeWrong,
+      KdErrorCode.castCodeExpired: CastEndReason.codeExpired,
+      KdErrorCode.castRejected: CastEndReason.rejected,
+    };
+    for (final entry in reasons.entries) {
+      expect(CastSendingState(CastSendingPhase.ended, reason: entry.key).endReason, entry.value);
+    }
   });
 }

@@ -21,7 +21,7 @@ pub use crate::platform::workspace::{icon, launch_in_user_shell};
 /// Enumerates user-facing windows available to the workspace catalog.
 pub fn list_windows() -> crate::Result<Vec<WindowInfo>> {
     #[cfg(target_os = "windows")]
-    return crate::platform::enumerate_windows(true);
+    return crate::platform::enumerate_windows(crate::platform::WindowList::Workspace);
     #[cfg(target_os = "macos")]
     crate::platform::enumerate_windows(Some(std::process::id()))
 }

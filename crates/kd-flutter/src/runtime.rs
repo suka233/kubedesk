@@ -294,6 +294,10 @@ fn command_sender() -> Result<mpsc::Sender<Command>, BridgeError> {
         })
 }
 
+fn remote_near_error() -> BridgeError {
+    BridgeError::new("remoteSession", "This is a Remote Desktop session")
+}
+
 fn dispatch(command: Command) -> Result<(), BridgeError> {
     command_sender()?
         .try_send(command)
@@ -628,6 +632,8 @@ struct Root {
     service_probe: JoinSet<WindowsServiceProbe>,
     #[cfg(any(windows, test))]
     waiting_for_service: Option<WindowsServiceAccess>,
+    #[cfg(test)]
+    current_console: Option<bool>,
     #[cfg(any(windows, test))]
     windows_host_status: Option<(bool, kd_agent::control_protocol::WindowsHostStatus)>,
     interface_addresses: Option<BTreeSet<IpAddr>>,
@@ -753,6 +759,24 @@ fn addresses_changed(
 }
 
 impl Root {
+    fn remote_service_session(&self) -> bool {
+        if !self
+            .desk
+            .as_ref()
+            .is_some_and(|desk| desk.core_node().near_service_managed())
+        {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(console) = self.current_console {
+            return !console;
+        }
+        #[cfg(windows)]
+        return !kd_core::internal::kd_capture::windows::virtual_display::current_console();
+        #[cfg(not(windows))]
+        false
+    }
+
     fn set_desk(&mut self, desk: Option<KubeDesk>) {
         self.kvm.take();
         self.kvm = desk.as_ref().and_then(|desk| {
@@ -1114,12 +1138,18 @@ impl Root {
                 ..Default::default()
             });
         }
+        if self.casting.listener.is_some() {
+            self.casting.reset().await;
+        }
         let desk = match &self.desk {
             Some(desk) if desk.data_dir() == self.service_directory.join("controller") => {
                 desk.clone()
             }
             _ => self.app_desk(true).await?,
         };
+        desk.core_node().mark_near_service_managed();
+        self.casting.bind(&desk);
+        self.casting.publish_state();
         self.start_controller_registration(desk).await
     }
 
@@ -1194,6 +1224,14 @@ impl Root {
         &mut self,
         status: Option<kd_agent::control_protocol::WindowsHostStatus>,
     ) {
+        if self.service.is_none()
+            && let Some(desk) = &self.desk
+            && let Some(status) = &status
+            && status.device_id.is_some()
+        {
+            desk.core_node()
+                .set_near_service_device_id(status.device_id.clone());
+        }
         let status = status.map(|status| (self.service.is_none(), status));
         if self.windows_host_status != status {
             emit(NativeEvent {
@@ -1344,6 +1382,7 @@ impl Root {
         }
         if let Some(desk) = self.desk.clone() {
             let node = desk.core_node();
+            node.set_near_service_device_id(snapshot.device_id.clone());
             #[cfg(windows)]
             if snapshot.display_lease_supported {
                 let backend = kd_agent::display_lease::backend(
@@ -1353,7 +1392,9 @@ impl Root {
                 .await;
                 node.set_second_screen_service_backend(Some(backend));
             }
-            if let Some(identity) = snapshot.near_identity.clone() {
+            if !self.remote_service_session()
+                && let Some(identity) = snapshot.near_identity.clone()
+            {
                 let receiving = node.cast_invite().is_some();
                 let current_screen = node.cast_screen();
                 if let Some(mut listener) = self.casting.listener.take() {
@@ -1399,7 +1440,13 @@ impl Root {
                                     }
                                 }));
                             }
-                            _ => node.set_near_service_identity(None),
+                            _ => {
+                                let _ = node.set_cast_screen(None);
+                                if let Some(mut listener) = self.casting.listener.take() {
+                                    let _ = listener.stop().await;
+                                }
+                                node.set_near_service_identity(None);
+                            }
                         }
                     }
                     Err(error) => {
@@ -1445,9 +1492,15 @@ impl Root {
     async fn service_lost(&mut self) {
         self.service = None;
         if let Some(desk) = &self.desk {
+            if self.remote_service_session() {
+                let _ = desk.core_node().set_cast_screen(None);
+            }
             desk.core_node().set_service_lan_browser(None);
             desk.core_node().set_near_service_identity(None);
             desk.core_node().set_second_screen_service_backend(None);
+            if !desk.core_node().near_service_managed() {
+                desk.core_node().set_near_service_device_id(None);
+            }
         }
         if let Some(mut listener) = self.casting.listener.take() {
             let _ = listener.stop().await;
@@ -2014,7 +2067,9 @@ impl Root {
             return;
         }
         if request.kind == "kvm" {
-            if let Some(bridge) = &self.kvm {
+            if self.remote_service_session() {
+                let _ = reply.send(Err(remote_near_error()));
+            } else if let Some(bridge) = &self.kvm {
                 let service = bridge.service();
                 tokio::task::spawn_local(async move {
                     let result = service
@@ -2538,6 +2593,9 @@ impl Root {
                 },
                 update = async { match &mut self.service { Some(service) => service.next().await, None => std::future::pending().await } } => match update {
                     Some(crate::service_host::Update::State(snapshot)) => {
+                        if let Some(desk) = &self.desk {
+                            desk.core_node().set_near_service_device_id(snapshot.device_id.clone());
+                        }
                         if self.service.as_ref().is_some_and(|service| service.near.is_some())
                             && let Some(desk) = &self.desk
                             && desk.core_node().near_desktop_identity() != snapshot.near_identity {
@@ -2965,6 +3023,9 @@ impl Root {
         let desk = self
             .app_desk(self.macos_controller || windows_controller)
             .await?;
+        if windows_controller {
+            desk.core_node().mark_near_service_managed();
+        }
         if let Some(authorization) = settings_authorization {
             desk.resume_settings_authorization(authorization)?;
         }
