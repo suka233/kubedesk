@@ -113,14 +113,16 @@ impl Backend for Native {
         #[cfg(all(windows, feature = "screen", feature = "input"))]
         {
             use kd_capture::windows::virtual_display::{self, Desktop};
-            if virtual_display::probe().is_err() {
-                Status::NoDriver
-            } else if matches!(self.desktop, Desktop::Current)
-                && !virtual_display::current_console()
-            {
-                Status::Unsupported
-            } else {
-                Status::Success
+            match virtual_display::probe() {
+                Err(CaptureError::PermissionDenied) => Status::PolicyDenied,
+                Err(_) => Status::NoDriver,
+                Ok(())
+                    if matches!(self.desktop, Desktop::Current)
+                        && !virtual_display::current_console() =>
+                {
+                    Status::Unsupported
+                }
+                Ok(()) => Status::Success,
             }
         }
         #[cfg(not(all(

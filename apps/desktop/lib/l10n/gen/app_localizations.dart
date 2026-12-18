@@ -6570,7 +6570,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsHostSecRemoteVirtualHintWindows.
   ///
   /// In en, this message translates to:
-  /// **'When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver, which is installed with KubeDesk. Off by default.'**
+  /// **'When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver; it is installed in the row below. Off by default.'**
   String get settingsHostSecRemoteVirtualHintWindows;
 
   /// No description provided for @settingsHostSecRemoteVirtualHint.
@@ -10266,7 +10266,7 @@ abstract class AppLocalizations {
   /// No description provided for @secondSupportNoDriverBody.
   ///
   /// In en, this message translates to:
-  /// **'To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.'**
+  /// **'To use another device as a second screen, this computer needs the virtual display driver. It isn’t installed with KubeDesk by default; choose Install driver to add it.'**
   String get secondSupportNoDriverBody;
 
   /// No description provided for @secondSupportRemoteSessionTitle.
@@ -10452,7 +10452,7 @@ abstract class AppLocalizations {
   /// No description provided for @secondErrorNoDriverBody.
   ///
   /// In en, this message translates to:
-  /// **'The computer that would host the screen has no virtual display driver installed.'**
+  /// **'The computer that would host the screen has no virtual display driver yet. On that computer, open Nearby devices › Second screen and install it.'**
   String get secondErrorNoDriverBody;
 
   /// No description provided for @secondErrorDisabledTitle.
@@ -15758,6 +15758,240 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'In your system settings, turn automatic sleep off or set it much longer. The switch below keeps the computer awake while someone is connected to it.'**
   String get settingsUnattendedSleepBody;
+
+  /// Windows only. Title of the dialog that explains what installing the driver does, before Windows asks for administrator permission
+  ///
+  /// In en, this message translates to:
+  /// **'Install the virtual display driver'**
+  String get vddInstallTitle;
+
+  /// No description provided for @vddInstallLead.
+  ///
+  /// In en, this message translates to:
+  /// **'This is KubeDesk’s virtual display driver. It lets this computer have extra screens, which second screens use.'**
+  String get vddInstallLead;
+
+  /// No description provided for @vddInstallCertificate.
+  ///
+  /// In en, this message translates to:
+  /// **'To install it, this computer creates a certificate that is only for this driver, and signs the driver with it. The private key is deleted right after, so the certificate can’t sign anything else.'**
+  String get vddInstallCertificate;
+
+  /// No description provided for @vddInstallTrust.
+  ///
+  /// In en, this message translates to:
+  /// **'The public part of the certificate goes into the list of certificates this computer trusts, so that Windows accepts the driver.'**
+  String get vddInstallTrust;
+
+  /// No description provided for @vddInstallRemoval.
+  ///
+  /// In en, this message translates to:
+  /// **'If you remove the driver in Settings, or uninstall KubeDesk, the driver and the certificate are deleted together.'**
+  String get vddInstallRemoval;
+
+  /// No description provided for @vddAdminNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next, Windows asks for administrator permission.'**
+  String get vddAdminNext;
+
+  /// No description provided for @vddInstallAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get vddInstallAction;
+
+  /// No description provided for @vddInstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing the virtual display driver…'**
+  String get vddInstalling;
+
+  /// No description provided for @vddInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual display driver installed'**
+  String get vddInstalled;
+
+  /// Windows only. Title of the confirmation before the driver is removed in Settings
+  ///
+  /// In en, this message translates to:
+  /// **'Remove the virtual display driver?'**
+  String get vddRemoveTitle;
+
+  /// No description provided for @vddRemoveBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The driver and the certificate made for it are deleted together. Until you install it again, second screens and virtual displays on this computer don’t work.'**
+  String get vddRemoveBody;
+
+  /// No description provided for @vddRemoveAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get vddRemoveAction;
+
+  /// No description provided for @vddRemoving.
+  ///
+  /// In en, this message translates to:
+  /// **'Removing the virtual display driver…'**
+  String get vddRemoving;
+
+  /// No description provided for @vddRemoved.
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual display driver removed'**
+  String get vddRemoved;
+
+  /// No description provided for @vddCertificateDeniedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Windows didn’t accept the certificate'**
+  String get vddCertificateDeniedTitle;
+
+  /// No description provided for @vddCertificateDeniedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'A policy of your company or organisation may not allow certificates to be added on this computer. Contact your administrator. The rest of KubeDesk is not affected.'**
+  String get vddCertificateDeniedBody;
+
+  /// No description provided for @vddInstallFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The driver wasn’t installed'**
+  String get vddInstallFailedTitle;
+
+  /// No description provided for @vddInstallFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Setup didn’t succeed. You can try again; if it keeps failing, the log file says what happened.'**
+  String get vddInstallFailedBody;
+
+  /// No description provided for @vddRemoveFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'The driver wasn’t removed'**
+  String get vddRemoveFailedTitle;
+
+  /// No description provided for @vddRemoveFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Removal didn’t succeed. You can try again; if it keeps failing, the log file says what happened.'**
+  String get vddRemoveFailedBody;
+
+  /// No description provided for @vddBusyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Another driver task is running'**
+  String get vddBusyTitle;
+
+  /// No description provided for @vddBusyBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait for it to finish, then try again.'**
+  String get vddBusyBody;
+
+  /// No description provided for @vddUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This copy of KubeDesk can’t manage the driver'**
+  String get vddUnavailableTitle;
+
+  /// No description provided for @vddUnavailableBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Install KubeDesk with its installer first. A portable copy doesn’t include the driver.'**
+  String get vddUnavailableBody;
+
+  /// No description provided for @vddUnknownBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong. Try again.'**
+  String get vddUnknownBody;
+
+  /// No description provided for @vddLogFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Log file'**
+  String get vddLogFile;
+
+  /// No description provided for @vddLogCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy path'**
+  String get vddLogCopy;
+
+  /// No description provided for @vddLogCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Path copied'**
+  String get vddLogCopied;
+
+  /// No description provided for @secondSupportInstallDriver.
+  ///
+  /// In en, this message translates to:
+  /// **'Install driver'**
+  String get secondSupportInstallDriver;
+
+  /// No description provided for @secondSupportInstallingDriver.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing…'**
+  String get secondSupportInstallingDriver;
+
+  /// No description provided for @secondSupportNoDriverUnavailableBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This copy of KubeDesk has no driver to install. It may be a portable copy, or its installation is incomplete. Install KubeDesk with its installer first, then come back here.'**
+  String get secondSupportNoDriverUnavailableBody;
+
+  /// No description provided for @secondSessionToggleNoDriver.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer has no virtual display driver yet. Install it in Nearby devices › Second screen.'**
+  String get secondSessionToggleNoDriver;
+
+  /// Windows only. Row in Settings below the virtual displays switch: whether the driver is installed, with Install and Remove
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual display driver'**
+  String get settingsVddTitle;
+
+  /// No description provided for @settingsVddHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Second screens, and controllers that add a virtual display on this computer, need it.'**
+  String get settingsVddHint;
+
+  /// No description provided for @settingsVddHintUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This copy of KubeDesk has no driver to install. Install KubeDesk with its installer first.'**
+  String get settingsVddHintUnavailable;
+
+  /// No description provided for @settingsVddInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed'**
+  String get settingsVddInstalled;
+
+  /// No description provided for @settingsVddNotInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Not installed'**
+  String get settingsVddNotInstalled;
+
+  /// No description provided for @settingsVddUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Not available'**
+  String get settingsVddUnavailable;
+
+  /// No description provided for @settingsVddBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Working…'**
+  String get settingsVddBusy;
 
   /// No description provided for @voiceTooltip.
   ///

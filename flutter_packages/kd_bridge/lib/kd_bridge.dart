@@ -35,6 +35,7 @@ export 'src/api/qr.dart';
 export 'src/api/second_screen.dart';
 export 'src/api/session.dart';
 export 'src/api/video_codec.dart';
+export 'src/api/virtual_display_driver.dart';
 export 'src/api/voice.dart';
 export 'src/api/windows_install.dart';
 export 'src/api/windows_sessions.dart';

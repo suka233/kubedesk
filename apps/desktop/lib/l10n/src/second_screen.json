@@ -78,8 +78,8 @@
     "zh": "还没有安装虚拟显示驱动"
   },
   "secondSupportNoDriverBody": {
-    "en": "To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.",
-    "zh": "要把其他设备当副屏，这台电脑需要先装好虚拟显示驱动。它随 KubeDesk 一起安装，可以在设置里安装或修复。"
+    "en": "To use another device as a second screen, this computer needs the virtual display driver. It isn’t installed with KubeDesk by default; choose Install driver to add it.",
+    "zh": "要把其他设备当副屏，这台电脑需要虚拟显示驱动。它不随 KubeDesk 默认安装，点「安装驱动」就可以装上。"
   },
   "secondSupportRemoteSessionTitle": {
     "en": "This is a Remote Desktop session",
@@ -175,8 +175,8 @@
 
   "secondErrorNoDriverTitle": {"en": "No virtual display driver", "zh": "没有虚拟显示驱动"},
   "secondErrorNoDriverBody": {
-    "en": "The computer that would host the screen has no virtual display driver installed.",
-    "zh": "要当主机的那台电脑没有安装虚拟显示驱动。"
+    "en": "The computer that would host the screen has no virtual display driver yet. On that computer, open Nearby devices › Second screen and install it.",
+    "zh": "要当主机的那台电脑还没有安装虚拟显示驱动。请在那台电脑上打开 附近设备 › 副屏，安装驱动。"
   },
   "secondErrorDisabledTitle": {"en": "Virtual displays are turned off", "zh": "虚拟显示器已关闭"},
   "secondErrorDisabledBody": {

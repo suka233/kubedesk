@@ -10,8 +10,8 @@
     "desc": "Windows only. Same switch as the macOS one, without the experimental note: the virtual display driver is a supported component"
   },
   "settingsHostSecRemoteVirtualHintWindows": {
-    "en": "When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver, which is installed with KubeDesk. Off by default.",
-    "zh": "开启后，你允许控制这台电脑的控制端可以添加虚拟显示器、让画面匹配它的窗口，其他设备也可以当这台电脑的副屏。需要虚拟显示驱动，它随 KubeDesk 一起安装。默认关闭。"
+    "en": "When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver; it is installed in the row below. Off by default.",
+    "zh": "开启后，你允许控制这台电脑的控制端可以添加虚拟显示器、让画面匹配它的窗口，其他设备也可以当这台电脑的副屏。需要虚拟显示驱动，可以在下面一行里安装。默认关闭。"
   },
   "settingsHostSecRemoteVirtualHint": {
     "en": "When on, a desktop controller you let control this computer can use virtual displays here. It can add a virtual display and work on it, or have the screen match its window: this computer then gets a virtual main screen as large as the controller's window, the windows on this computer's screen are moved onto it, and they are put back when it ends.\nIt can also pick one app of this computer and use it in a window of its own, as a remote app: that app's windows are moved to a virtual screen of their own, the menu bar and the Dock stay on this computer's screen, and the windows are put back when it ends.\nWhat happens on a virtual screen cannot be seen on this computer's screens. While one is in use, the control window says so and lets you end it at any time.\nMatching the window also needs the Accessibility permission, to move the windows. A remote app needs it as well, and Screen Recording too.\nThe same switch lets another device be a second screen of this computer: a virtual screen is added next to the main one and shown on that device.\nIt depends on a private macOS interface that Apple may change, so it can stop working after an update. Off by default.",

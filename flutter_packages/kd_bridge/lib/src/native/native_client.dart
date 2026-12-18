@@ -37,6 +37,7 @@ typedef NativeAttempt<T> = ClientAttempt<T>;
 class NativeKubeDeskClient
     implements
         KubeDeskClient,
+        VirtualDisplayDriverAccess,
         DesktopMaintenanceClient,
         DefaultServerClient,
         PhoneHostClient,
@@ -213,6 +214,12 @@ class NativeKubeDeskClient
   SecondScreenApi get secondScreen {
     _secondScreen.start();
     return _secondScreen;
+  }
+
+  @override
+  VirtualDisplayDriverApi get virtualDisplayDriver {
+    _secondScreen.start();
+    return _secondScreen.driver;
   }
 
   AndroidHostApprovals? _androidHostApprovals;
@@ -1957,6 +1964,7 @@ class _WindowsKubeDeskClient extends NativeKubeDeskClient
   Future<void> start({required String dataDir}) async {
     await super.start(dataDir: dataDir);
     await _installation.initialize(await _hostSetting('windows_install_brand'));
+    await _secondScreen.driver.refresh();
   }
 
   @override

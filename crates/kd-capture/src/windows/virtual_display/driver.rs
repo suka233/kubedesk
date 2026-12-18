@@ -3,7 +3,9 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
     Win32::{
         Devices::DeviceAndDriverInstallation::*,
-        Foundation::{ERROR_NOT_ENOUGH_QUOTA, GENERIC_READ, GENERIC_WRITE, HANDLE},
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_NOT_ENOUGH_QUOTA, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        },
         Storage::FileSystem::{
             CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, SECURITY_IDENTIFICATION,
             SECURITY_SQOS_PRESENT,
@@ -80,7 +82,13 @@ impl Driver {
                 )
             };
             open_trace::write(handle.as_ref().err().map_or(HRESULT(0), WindowsError::code));
-            let handle = handle.map_err(|error| platform_error(OPEN_OPERATION, error))?;
+            let handle = handle.map_err(|error| {
+                if error.code() == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) {
+                    CaptureError::PermissionDenied
+                } else {
+                    platform_error(OPEN_OPERATION, error)
+                }
+            })?;
             // SAFETY: A successful CreateFileW transfers ownership of the device handle.
             return Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle.0) }));
         }
@@ -151,7 +159,6 @@ fn platform_error(operation: &str, error: WindowsError) -> CaptureError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 
     #[test]
     fn open_denial_reports_the_operation_and_win32_error() {

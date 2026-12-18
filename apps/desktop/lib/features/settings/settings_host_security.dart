@@ -10,9 +10,11 @@ import '../../l10n/l10n.dart';
 import '../home/home_navigation.dart' show SettingsItem;
 import '../home/home_styles.dart';
 import '../home/host_support.dart' show isLinuxDesktop;
+import '../nearby/virtual_display_driver_texts.dart' show currentVirtualDisplayDriver;
 import 'settings_anchor.dart';
 import 'settings_errors.dart';
 import 'settings_lock.dart';
+import 'settings_virtual_display_driver.dart';
 import 'settings_widgets.dart';
 
 /// Most entries the allowlist takes.
@@ -181,6 +183,10 @@ class _HostSecuritySectionState extends State<HostSecuritySection> {
                     onChanged: (v) => _apply((s) => s.copyWith(allowRemoteVirtualDisplays: v)),
                   ),
                 ),
+              // The driver those virtual displays are made with is added by the person, here.
+              if (defaultTargetPlatform == TargetPlatform.windows)
+                if (currentVirtualDisplayDriver() case final driver?)
+                  VirtualDisplayDriverTile(driver: driver),
               if (defaultTargetPlatform == TargetPlatform.macOS) const _MatchRestoreTile(),
             ],
           );

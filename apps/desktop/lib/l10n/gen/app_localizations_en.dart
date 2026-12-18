@@ -3900,7 +3900,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsHostSecRemoteVirtualHintWindows =>
-      'When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver, which is installed with KubeDesk. Off by default.';
+      'When on, a controller you let control this computer can add virtual displays and have the screen match its window, and another device can be a second screen of this computer. Needs the virtual display driver; it is installed in the row below. Off by default.';
 
   @override
   String get settingsHostSecRemoteVirtualHint =>
@@ -6122,7 +6122,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get secondSupportNoDriverBody =>
-      'To use another device as a second screen, this computer needs the virtual display driver. It is installed with KubeDesk; install or repair KubeDesk from Settings.';
+      'To use another device as a second screen, this computer needs the virtual display driver. It isn’t installed with KubeDesk by default; choose Install driver to add it.';
 
   @override
   String get secondSupportRemoteSessionTitle => 'This is a Remote Desktop session';
@@ -6235,7 +6235,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get secondErrorNoDriverBody =>
-      'The computer that would host the screen has no virtual display driver installed.';
+      'The computer that would host the screen has no virtual display driver yet. On that computer, open Nearby devices › Second screen and install it.';
 
   @override
   String get secondErrorDisabledTitle => 'Virtual displays are turned off';
@@ -9354,6 +9354,136 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsUnattendedSleepBody =>
       'In your system settings, turn automatic sleep off or set it much longer. The switch below keeps the computer awake while someone is connected to it.';
+
+  @override
+  String get vddInstallTitle => 'Install the virtual display driver';
+
+  @override
+  String get vddInstallLead =>
+      'This is KubeDesk’s virtual display driver. It lets this computer have extra screens, which second screens use.';
+
+  @override
+  String get vddInstallCertificate =>
+      'To install it, this computer creates a certificate that is only for this driver, and signs the driver with it. The private key is deleted right after, so the certificate can’t sign anything else.';
+
+  @override
+  String get vddInstallTrust =>
+      'The public part of the certificate goes into the list of certificates this computer trusts, so that Windows accepts the driver.';
+
+  @override
+  String get vddInstallRemoval =>
+      'If you remove the driver in Settings, or uninstall KubeDesk, the driver and the certificate are deleted together.';
+
+  @override
+  String get vddAdminNext => 'Next, Windows asks for administrator permission.';
+
+  @override
+  String get vddInstallAction => 'Install';
+
+  @override
+  String get vddInstalling => 'Installing the virtual display driver…';
+
+  @override
+  String get vddInstalled => 'Virtual display driver installed';
+
+  @override
+  String get vddRemoveTitle => 'Remove the virtual display driver?';
+
+  @override
+  String get vddRemoveBody =>
+      'The driver and the certificate made for it are deleted together. Until you install it again, second screens and virtual displays on this computer don’t work.';
+
+  @override
+  String get vddRemoveAction => 'Remove';
+
+  @override
+  String get vddRemoving => 'Removing the virtual display driver…';
+
+  @override
+  String get vddRemoved => 'Virtual display driver removed';
+
+  @override
+  String get vddCertificateDeniedTitle => 'Windows didn’t accept the certificate';
+
+  @override
+  String get vddCertificateDeniedBody =>
+      'A policy of your company or organisation may not allow certificates to be added on this computer. Contact your administrator. The rest of KubeDesk is not affected.';
+
+  @override
+  String get vddInstallFailedTitle => 'The driver wasn’t installed';
+
+  @override
+  String get vddInstallFailedBody =>
+      'Setup didn’t succeed. You can try again; if it keeps failing, the log file says what happened.';
+
+  @override
+  String get vddRemoveFailedTitle => 'The driver wasn’t removed';
+
+  @override
+  String get vddRemoveFailedBody =>
+      'Removal didn’t succeed. You can try again; if it keeps failing, the log file says what happened.';
+
+  @override
+  String get vddBusyTitle => 'Another driver task is running';
+
+  @override
+  String get vddBusyBody => 'Wait for it to finish, then try again.';
+
+  @override
+  String get vddUnavailableTitle => 'This copy of KubeDesk can’t manage the driver';
+
+  @override
+  String get vddUnavailableBody =>
+      'Install KubeDesk with its installer first. A portable copy doesn’t include the driver.';
+
+  @override
+  String get vddUnknownBody => 'Something went wrong. Try again.';
+
+  @override
+  String get vddLogFile => 'Log file';
+
+  @override
+  String get vddLogCopy => 'Copy path';
+
+  @override
+  String get vddLogCopied => 'Path copied';
+
+  @override
+  String get secondSupportInstallDriver => 'Install driver';
+
+  @override
+  String get secondSupportInstallingDriver => 'Installing…';
+
+  @override
+  String get secondSupportNoDriverUnavailableBody =>
+      'This copy of KubeDesk has no driver to install. It may be a portable copy, or its installation is incomplete. Install KubeDesk with its installer first, then come back here.';
+
+  @override
+  String get secondSessionToggleNoDriver =>
+      'This computer has no virtual display driver yet. Install it in Nearby devices › Second screen.';
+
+  @override
+  String get settingsVddTitle => 'Virtual display driver';
+
+  @override
+  String get settingsVddHint =>
+      'Second screens, and controllers that add a virtual display on this computer, need it.';
+
+  @override
+  String get settingsVddHintUnavailable =>
+      'This copy of KubeDesk has no driver to install. Install KubeDesk with its installer first.';
+
+  @override
+  String get settingsVddInstalled => 'Installed';
+
+  @override
+  String get settingsVddNotInstalled => 'Not installed';
+
+  @override
+  String get settingsVddUnavailable => 'Not available';
+
+  @override
+  String get settingsVddBusy => 'Working…';
 
   @override
   String get voiceTooltip => 'Voice call';

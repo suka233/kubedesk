@@ -3623,7 +3623,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsHostSecRemoteVirtualHintWindows =>
-      '开启后，你允许控制这台电脑的控制端可以添加虚拟显示器、让画面匹配它的窗口，其他设备也可以当这台电脑的副屏。需要虚拟显示驱动，它随 KubeDesk 一起安装。默认关闭。';
+      '开启后，你允许控制这台电脑的控制端可以添加虚拟显示器、让画面匹配它的窗口，其他设备也可以当这台电脑的副屏。需要虚拟显示驱动，可以在下面一行里安装。默认关闭。';
 
   @override
   String get settingsHostSecRemoteVirtualHint =>
@@ -5690,7 +5690,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get secondSupportNoDriverTitle => '还没有安装虚拟显示驱动';
 
   @override
-  String get secondSupportNoDriverBody => '要把其他设备当副屏，这台电脑需要先装好虚拟显示驱动。它随 KubeDesk 一起安装，可以在设置里安装或修复。';
+  String get secondSupportNoDriverBody => '要把其他设备当副屏，这台电脑需要虚拟显示驱动。它不随 KubeDesk 默认安装，点「安装驱动」就可以装上。';
 
   @override
   String get secondSupportRemoteSessionTitle => '这是远程桌面会话';
@@ -5795,7 +5795,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get secondErrorNoDriverTitle => '没有虚拟显示驱动';
 
   @override
-  String get secondErrorNoDriverBody => '要当主机的那台电脑没有安装虚拟显示驱动。';
+  String get secondErrorNoDriverBody => '要当主机的那台电脑还没有安装虚拟显示驱动。请在那台电脑上打开 附近设备 › 副屏，安装驱动。';
 
   @override
   String get secondErrorDisabledTitle => '虚拟显示器已关闭';
@@ -8721,6 +8721,124 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsUnattendedSleepBody => '请在系统设置里把自动睡眠调长或关闭。开启下面的「被控期间阻止休眠」，可以避免连接过程中电脑睡着。';
+
+  @override
+  String get vddInstallTitle => '安装虚拟显示驱动';
+
+  @override
+  String get vddInstallLead => '这是 KubeDesk 的虚拟显示驱动，让这台电脑可以多出几块屏，给副屏用。';
+
+  @override
+  String get vddInstallCertificate => '安装时，这台电脑会生成一张只给这个驱动用的证书，用它给驱动签名。签完马上删掉私钥，所以这张证书没法再签别的东西。';
+
+  @override
+  String get vddInstallTrust => '证书的公开部分会放进系统的受信任列表，Windows 才会接受这个驱动。';
+
+  @override
+  String get vddInstallRemoval => '在设置里移除驱动，或卸载 KubeDesk 时，驱动和证书会一起删掉。';
+
+  @override
+  String get vddAdminNext => '接下来 Windows 会请求管理员权限。';
+
+  @override
+  String get vddInstallAction => '安装';
+
+  @override
+  String get vddInstalling => '正在安装虚拟显示驱动…';
+
+  @override
+  String get vddInstalled => '虚拟显示驱动已安装';
+
+  @override
+  String get vddRemoveTitle => '移除虚拟显示驱动？';
+
+  @override
+  String get vddRemoveBody => '驱动和为它生成的证书会一起删掉。再次安装之前，副屏和这台电脑上的虚拟显示器都用不了。';
+
+  @override
+  String get vddRemoveAction => '移除';
+
+  @override
+  String get vddRemoving => '正在移除虚拟显示驱动…';
+
+  @override
+  String get vddRemoved => '虚拟显示驱动已移除';
+
+  @override
+  String get vddCertificateDeniedTitle => 'Windows 没有接受证书';
+
+  @override
+  String get vddCertificateDeniedBody => '公司或组织的策略可能不允许在这台电脑上添加证书。请联系管理员。KubeDesk 的其他功能不受影响。';
+
+  @override
+  String get vddInstallFailedTitle => '没能安装驱动';
+
+  @override
+  String get vddInstallFailedBody => '安装没有成功。可以再试一次；一直不行的话，日志里记着发生了什么。';
+
+  @override
+  String get vddRemoveFailedTitle => '没能移除驱动';
+
+  @override
+  String get vddRemoveFailedBody => '移除没有成功。可以再试一次；一直不行的话，日志里记着发生了什么。';
+
+  @override
+  String get vddBusyTitle => '已有一项驱动操作在进行';
+
+  @override
+  String get vddBusyBody => '等它结束后再试。';
+
+  @override
+  String get vddUnavailableTitle => '这份 KubeDesk 不能管理驱动';
+
+  @override
+  String get vddUnavailableBody => '请先用安装包安装 KubeDesk。免安装版不带这个驱动。';
+
+  @override
+  String get vddUnknownBody => '出了点问题，请重试。';
+
+  @override
+  String get vddLogFile => '日志文件';
+
+  @override
+  String get vddLogCopy => '复制路径';
+
+  @override
+  String get vddLogCopied => '路径已复制';
+
+  @override
+  String get secondSupportInstallDriver => '安装驱动';
+
+  @override
+  String get secondSupportInstallingDriver => '正在安装…';
+
+  @override
+  String get secondSupportNoDriverUnavailableBody =>
+      '这份 KubeDesk 里没有可以安装的驱动，可能是免安装版，或者没有装完整。请先用安装包安装 KubeDesk，再回到这里。';
+
+  @override
+  String get secondSessionToggleNoDriver => '这台电脑还没有安装虚拟显示驱动。到 附近设备 › 副屏 里安装驱动。';
+
+  @override
+  String get settingsVddTitle => '虚拟显示驱动';
+
+  @override
+  String get settingsVddHint => '副屏，以及控制端在这台电脑上添加虚拟显示器，都要用到它。';
+
+  @override
+  String get settingsVddHintUnavailable => '这份 KubeDesk 里没有可以安装的驱动。请先用安装包安装 KubeDesk。';
+
+  @override
+  String get settingsVddInstalled => '已安装';
+
+  @override
+  String get settingsVddNotInstalled => '未安装';
+
+  @override
+  String get settingsVddUnavailable => '不可用';
+
+  @override
+  String get settingsVddBusy => '处理中…';
 
   @override
   String get voiceTooltip => '语音通话';

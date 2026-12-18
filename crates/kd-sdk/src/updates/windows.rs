@@ -32,12 +32,42 @@ pub(super) fn handoff_registered(installer: &Path, version: &str) -> crate::Resu
     )
 }
 
-pub(super) fn registered_directory() -> io::Result<Option<PathBuf>> {
+pub(crate) fn registered_directory() -> io::Result<Option<PathBuf>> {
     match registered_path(&registration_key(), "InstallLocation") {
         Ok(path) => Ok(Some(path)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(feature = "unstable-internal")]
+pub(crate) fn registered_executable() -> io::Result<PathBuf> {
+    registered_path(&registration_key(), "DesktopExecutable")
+}
+
+#[cfg(feature = "unstable-internal")]
+pub(crate) fn registration_complete() -> bool {
+    use windows_sys::Win32::{
+        Foundation::ERROR_FILE_NOT_FOUND, System::Registry::RRF_RT_REG_DWORD,
+    };
+
+    let key = registration_key();
+    let mut complete = 0u32;
+    let mut bytes = size_of::<u32>() as u32;
+    // SAFETY: The key and value name are NUL-terminated and complete is writable.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            windows_sys::w!("InstallComplete"),
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            null_mut(),
+            (&mut complete as *mut u32).cast(),
+            &mut bytes,
+        )
+    };
+    // Older installers do not write InstallComplete.
+    status == ERROR_FILE_NOT_FOUND || (status == ERROR_SUCCESS && complete != 0)
 }
 
 fn registration_key() -> Vec<u16> {

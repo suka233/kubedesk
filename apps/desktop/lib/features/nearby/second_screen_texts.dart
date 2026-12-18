@@ -187,6 +187,7 @@ class HostSupportInfo {
     required this.body,
     this.opensSettings = false,
     this.settingsItem,
+    this.installsDriver = false,
   });
 
   final IconData icon;
@@ -199,23 +200,45 @@ class HostSupportInfo {
 
   /// The setting that is the step, when it is one: Settings open at it.
   final SettingsItem? settingsItem;
+
+  /// What to do is to install the virtual display driver, so the card offers to.
+  final bool installsDriver;
 }
 
-/// The explanation for [reason] and the step after it.
-HostSupportInfo describeHostSupport(AppLocalizations l, String? reason) => switch (reason) {
+/// The explanation for [reason] and the step after it. For a missing driver, [driver] says
+/// whether there is one to install: with none (a portable copy, or a setup that is not whole)
+/// the step is to install KubeDesk first.
+HostSupportInfo describeHostSupport(
+  AppLocalizations l,
+  String? reason, {
+  VirtualDisplayDriverState? driver,
+}) => switch (reason) {
   KdErrorCode.remoteSession => HostSupportInfo(
     icon: Icons.desktop_windows_outlined,
     tone: KdTone.warning,
     title: l.secondSupportRemoteSessionTitle,
     body: l.secondSupportRemoteSessionBody,
   ),
-  'noDriver' => HostSupportInfo(
-    icon: Icons.memory_rounded,
-    tone: KdTone.warning,
-    title: l.secondSupportNoDriverTitle,
-    body: l.secondSupportNoDriverBody,
-    opensSettings: true,
-  ),
+  'noDriver' => switch (driver) {
+    // The driver is not there as far as second screens can tell, and it can be installed. A
+    // state that says installed is a moment behind the support (or the other way round), and
+    // the next poll settles it.
+    VirtualDisplayDriverState.notInstalled ||
+    VirtualDisplayDriverState.installed ||
+    VirtualDisplayDriverState.busy => HostSupportInfo(
+      icon: Icons.memory_rounded,
+      tone: KdTone.warning,
+      title: l.secondSupportNoDriverTitle,
+      body: l.secondSupportNoDriverBody,
+      installsDriver: true,
+    ),
+    null || VirtualDisplayDriverState.unavailable => HostSupportInfo(
+      icon: Icons.memory_rounded,
+      tone: KdTone.warning,
+      title: l.secondSupportNoDriverTitle,
+      body: l.secondSupportNoDriverUnavailableBody,
+    ),
+  },
   'osTooOld' => HostSupportInfo(
     icon: Icons.system_update_alt_rounded,
     tone: KdTone.warning,

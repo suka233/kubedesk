@@ -17,7 +17,7 @@ use driver::Driver;
 use layout::Config;
 use model::{Arrangement, Endpoint, SLOT_COUNT, Target};
 
-pub use install::install_device;
+pub use install::{adapter_installed, install_device, verify_package_signature};
 pub use model::{Mode, Placement};
 
 static PRIMARY_LEASED: Mutex<bool> = Mutex::new(false);

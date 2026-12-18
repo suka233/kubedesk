@@ -47,14 +47,18 @@ class _PeerSecondScreenMenuState extends State<PeerSecondScreenMenu> {
     final done = widget.onDone;
     final messenger = ScaffoldMessenger.maybeOf(context);
     final failed = l.secondSessionToggleFailed;
+    final noDriver = l.secondSessionToggleNoDriver;
     Future<void> apply(bool on, {SecondScreenSide? side}) async {
       if (side != null) _chosenSide[session] = side;
       try {
         await session.setPeerAlsoSecondScreen(on, side: side ?? _chosenSide[session]);
-      } on Object {
+      } on Object catch (error) {
+        // Without the virtual display driver this computer cannot host the screen; the way
+        // to get it is in Nearby devices, not here.
+        final missing = error is KdError && error.code == KdErrorCode.secondScreenNoDriver;
         messenger
           ?..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(failed)));
+          ..showSnackBar(SnackBar(content: Text(missing ? noDriver : failed)));
       } finally {
         done?.call();
       }

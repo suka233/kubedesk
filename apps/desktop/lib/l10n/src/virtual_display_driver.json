@@ -1,0 +1,108 @@
+{
+  "vddInstallTitle": {
+    "en": "Install the virtual display driver",
+    "zh": "安装虚拟显示驱动",
+    "desc": "Windows only. Title of the dialog that explains what installing the driver does, before Windows asks for administrator permission"
+  },
+  "vddInstallLead": {
+    "en": "This is KubeDesk’s virtual display driver. It lets this computer have extra screens, which second screens use.",
+    "zh": "这是 KubeDesk 的虚拟显示驱动，让这台电脑可以多出几块屏，给副屏用。"
+  },
+  "vddInstallCertificate": {
+    "en": "To install it, this computer creates a certificate that is only for this driver, and signs the driver with it. The private key is deleted right after, so the certificate can’t sign anything else.",
+    "zh": "安装时，这台电脑会生成一张只给这个驱动用的证书，用它给驱动签名。签完马上删掉私钥，所以这张证书没法再签别的东西。"
+  },
+  "vddInstallTrust": {
+    "en": "The public part of the certificate goes into the list of certificates this computer trusts, so that Windows accepts the driver.",
+    "zh": "证书的公开部分会放进系统的受信任列表，Windows 才会接受这个驱动。"
+  },
+  "vddInstallRemoval": {
+    "en": "If you remove the driver in Settings, or uninstall KubeDesk, the driver and the certificate are deleted together.",
+    "zh": "在设置里移除驱动，或卸载 KubeDesk 时，驱动和证书会一起删掉。"
+  },
+  "vddAdminNext": {
+    "en": "Next, Windows asks for administrator permission.",
+    "zh": "接下来 Windows 会请求管理员权限。"
+  },
+  "vddInstallAction": {"en": "Install", "zh": "安装"},
+  "vddInstalling": {"en": "Installing the virtual display driver…", "zh": "正在安装虚拟显示驱动…"},
+  "vddInstalled": {"en": "Virtual display driver installed", "zh": "虚拟显示驱动已安装"},
+
+  "vddRemoveTitle": {
+    "en": "Remove the virtual display driver?",
+    "zh": "移除虚拟显示驱动？",
+    "desc": "Windows only. Title of the confirmation before the driver is removed in Settings"
+  },
+  "vddRemoveBody": {
+    "en": "The driver and the certificate made for it are deleted together. Until you install it again, second screens and virtual displays on this computer don’t work.",
+    "zh": "驱动和为它生成的证书会一起删掉。再次安装之前，副屏和这台电脑上的虚拟显示器都用不了。"
+  },
+  "vddRemoveAction": {"en": "Remove", "zh": "移除"},
+  "vddRemoving": {"en": "Removing the virtual display driver…", "zh": "正在移除虚拟显示驱动…"},
+  "vddRemoved": {"en": "Virtual display driver removed", "zh": "虚拟显示驱动已移除"},
+
+  "vddCertificateDeniedTitle": {
+    "en": "Windows didn’t accept the certificate",
+    "zh": "Windows 没有接受证书"
+  },
+  "vddCertificateDeniedBody": {
+    "en": "A policy of your company or organisation may not allow certificates to be added on this computer. Contact your administrator. The rest of KubeDesk is not affected.",
+    "zh": "公司或组织的策略可能不允许在这台电脑上添加证书。请联系管理员。KubeDesk 的其他功能不受影响。"
+  },
+  "vddInstallFailedTitle": {"en": "The driver wasn’t installed", "zh": "没能安装驱动"},
+  "vddInstallFailedBody": {
+    "en": "Setup didn’t succeed. You can try again; if it keeps failing, the log file says what happened.",
+    "zh": "安装没有成功。可以再试一次；一直不行的话，日志里记着发生了什么。"
+  },
+  "vddRemoveFailedTitle": {"en": "The driver wasn’t removed", "zh": "没能移除驱动"},
+  "vddRemoveFailedBody": {
+    "en": "Removal didn’t succeed. You can try again; if it keeps failing, the log file says what happened.",
+    "zh": "移除没有成功。可以再试一次；一直不行的话，日志里记着发生了什么。"
+  },
+  "vddBusyTitle": {"en": "Another driver task is running", "zh": "已有一项驱动操作在进行"},
+  "vddBusyBody": {
+    "en": "Wait for it to finish, then try again.",
+    "zh": "等它结束后再试。"
+  },
+  "vddUnavailableTitle": {
+    "en": "This copy of KubeDesk can’t manage the driver",
+    "zh": "这份 KubeDesk 不能管理驱动"
+  },
+  "vddUnavailableBody": {
+    "en": "Install KubeDesk with its installer first. A portable copy doesn’t include the driver.",
+    "zh": "请先用安装包安装 KubeDesk。免安装版不带这个驱动。"
+  },
+  "vddUnknownBody": {"en": "Something went wrong. Try again.", "zh": "出了点问题，请重试。"},
+  "vddLogFile": {"en": "Log file", "zh": "日志文件"},
+  "vddLogCopy": {"en": "Copy path", "zh": "复制路径"},
+  "vddLogCopied": {"en": "Path copied", "zh": "路径已复制"},
+
+  "secondSupportInstallDriver": {"en": "Install driver", "zh": "安装驱动"},
+  "secondSupportInstallingDriver": {"en": "Installing…", "zh": "正在安装…"},
+  "secondSupportNoDriverUnavailableBody": {
+    "en": "This copy of KubeDesk has no driver to install. It may be a portable copy, or its installation is incomplete. Install KubeDesk with its installer first, then come back here.",
+    "zh": "这份 KubeDesk 里没有可以安装的驱动，可能是免安装版，或者没有装完整。请先用安装包安装 KubeDesk，再回到这里。"
+  },
+  "secondSessionToggleNoDriver": {
+    "en": "This computer has no virtual display driver yet. Install it in Nearby devices › Second screen.",
+    "zh": "这台电脑还没有安装虚拟显示驱动。到 附近设备 › 副屏 里安装驱动。"
+  },
+
+  "settingsVddTitle": {
+    "en": "Virtual display driver",
+    "zh": "虚拟显示驱动",
+    "desc": "Windows only. Row in Settings below the virtual displays switch: whether the driver is installed, with Install and Remove"
+  },
+  "settingsVddHint": {
+    "en": "Second screens, and controllers that add a virtual display on this computer, need it.",
+    "zh": "副屏，以及控制端在这台电脑上添加虚拟显示器，都要用到它。"
+  },
+  "settingsVddHintUnavailable": {
+    "en": "This copy of KubeDesk has no driver to install. Install KubeDesk with its installer first.",
+    "zh": "这份 KubeDesk 里没有可以安装的驱动。请先用安装包安装 KubeDesk。"
+  },
+  "settingsVddInstalled": {"en": "Installed", "zh": "已安装"},
+  "settingsVddNotInstalled": {"en": "Not installed", "zh": "未安装"},
+  "settingsVddUnavailable": {"en": "Not available", "zh": "不可用"},
+  "settingsVddBusy": {"en": "Working…", "zh": "处理中…"}
+}
