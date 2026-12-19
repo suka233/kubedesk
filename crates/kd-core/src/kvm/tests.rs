@@ -29,6 +29,22 @@ struct Fake {
     displays: [DisplayGeometry; 1],
 }
 
+impl Fake {
+    fn new(inputs: Arc<Mutex<Inputs>>) -> Self {
+        Self {
+            inputs,
+            displays: [DisplayGeometry {
+                id: 1,
+                origin_x: 0.0,
+                origin_y: 0.0,
+                pixel_width: 100,
+                pixel_height: 100,
+                scale_factor: 1.0,
+            }],
+        }
+    }
+}
+
 impl Desktop for Fake {
     fn advertise_lan(&self) -> bool {
         false
@@ -180,17 +196,7 @@ impl Device {
             point: Some(capture::Point { x: 50.0, y: 40.0 }),
             ..Default::default()
         }));
-        let fake = Fake {
-            inputs: input.clone(),
-            displays: [DisplayGeometry {
-                id: 1,
-                origin_x: 0.0,
-                origin_y: 0.0,
-                pixel_width: 100,
-                pixel_height: 100,
-                scale_factor: 1.0,
-            }],
-        };
+        let fake = Fake::new(input.clone());
         let make_desktop = move || -> Box<dyn Desktop> { Box::new(fake) };
         let service = if installed {
             node.route_near_to_desktop();
@@ -215,16 +221,21 @@ impl Device {
         self.service.call(&json.to_string()).await
     }
 
+    fn lan_hint(&self) -> LanDevice {
+        LanDevice {
+            id: self.node.session_id(),
+            name: self.node.name(),
+            fingerprint: self.node.fingerprint(),
+            addresses: vec![self.node.local_addr().unwrap()],
+        }
+    }
+
     async fn see(&self, peer: &Device) {
-        let hint = LanDevice {
-            id: peer.node.session_id(),
-            name: peer.node.name(),
-            fingerprint: peer.node.fingerprint(),
-            addresses: vec![peer.node.local_addr().unwrap()],
-        };
         self.service
             .commands
-            .send(Command::Network(Box::new(Network::Discovered(vec![hint]))))
+            .send(Command::Network(Box::new(Network::Discovered(vec![
+                peer.lan_hint(),
+            ]))))
             .await
             .unwrap();
         self.wait(|snapshot| {
@@ -300,6 +311,178 @@ impl Device {
         self.role("sending").await;
         peer.role("receiving").await;
     }
+}
+
+#[tokio::test]
+async fn kvm_failed_hello_closes_the_session_and_backs_off_until_a_reset() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let a = Device::new("Desk A").await;
+            let b = Device::new("Desk B").await;
+            Device::paired(&a, &b).await;
+            for device in [&a, &b] {
+                device
+                    .call(json!({"kind": "setEnabled", "on": false}))
+                    .await
+                    .unwrap();
+            }
+            let saved = std::fs::read(a.node.data_dir().join("input-sharing.json")).unwrap();
+            let prefs = serde_json::from_slice(&saved).unwrap();
+            let group = a.saved_group();
+            let local = layout::member(&group, &a.node.public_key())
+                .unwrap()
+                .clone();
+            let mut actor = Actor::new(
+                Arc::downgrade(&a.node),
+                a.node.data_dir().join("test-sharing.json"),
+                Preferences {
+                    enabled: true,
+                    ..prefs
+                },
+                local,
+                Box::new(Fake::new(a.input.clone())),
+                Arc::new(AtomicBool::new(true)),
+                watch::channel(String::new()).0,
+            );
+            let mut events = actor.net_in.take().unwrap();
+            let (route, mut links) = mpsc::channel(8);
+            *b.node.routes.kvm.lock().unwrap() = Some(route);
+            actor.lan = vec![b.lan_hint()];
+            let key = b.node.public_key();
+            let mut now = Instant::now();
+            let failed = async |actor: &mut Actor,
+                                events: &mut mpsc::Receiver<Network>,
+                                links: &mut mpsc::Receiver<QuicLink>| {
+                let (event, ()) =
+                    tokio::join!(next_network(events), reject_kvm_hello(&b.node, links));
+                let Network::Failed { error, .. } = &event else {
+                    panic!("expected the dial to fail during hello");
+                };
+                assert!(matches!(error, Error::Unsupported), "{error:?}");
+                actor.network(event);
+            };
+
+            // Steer the scheduler clock while exchanging real messages on loopback.
+            for seconds in [5, 10, 20, 40, 80, 160, 300, 300] {
+                actor.discover(now);
+                failed(&mut actor, &mut events, &mut links).await;
+                now += Duration::from_secs(seconds);
+                actor.discover(now - Duration::from_millis(1));
+                assert!(
+                    actor.connecting.is_empty(),
+                    "redial before {seconds} seconds"
+                );
+            }
+
+            actor.network(Network::Discovered(vec![b.lan_hint()]));
+            assert!(actor.connecting.is_empty());
+            actor.network(Network::Discovered(Vec::new()));
+            actor.network(Network::Discovered(vec![b.lan_hint()]));
+            failed(&mut actor, &mut events, &mut links).await;
+
+            assert!(actor.redials.contains_key(&key));
+            actor.set_enabled(true).unwrap();
+            assert!(actor.redials.is_empty());
+            actor.discover(now);
+            failed(&mut actor, &mut events, &mut links).await;
+
+            let mut invite_hint = b.lan_hint();
+            invite_hint.id = "another-device".into();
+            actor.lan.push(invite_hint);
+            let (reply, invited) = oneshot::channel();
+            actor.invite("another-device".into(), reply);
+            assert!(actor.redials.is_empty());
+            failed(&mut actor, &mut events, &mut links).await;
+            assert!(matches!(invited.await.unwrap(), Err(Error::Unsupported)));
+
+            actor.discover(now);
+            let (event, session) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(next_network(&mut events), async {
+                    let session = link::accept_address(&b.node, links.recv().await.unwrap())
+                        .await
+                        .unwrap();
+                    link::exchange_hello(&b.node, session, None)
+                        .await
+                        .unwrap()
+                        .0
+                })
+            })
+            .await
+            .unwrap();
+            actor.network(event);
+            assert!(actor.redials.contains_key(&key));
+            let profile = layout::member(&group, &key).unwrap().clone();
+            for action in [
+                wire::kvm_packet::Action::Pair(wire::KvmPair {
+                    member: Some(profile),
+                    ..Default::default()
+                }),
+                wire::kvm_packet::Action::Group(group),
+            ] {
+                session
+                    .control_sender()
+                    .send_wait(crate::race::message(Payload::Kvm(link::packet(0, action))))
+                    .await
+                    .unwrap();
+                actor.network(next_network(&mut events).await);
+            }
+            assert!(actor.transfer_peer(key).is_some());
+            assert!(!actor.redials.contains_key(&key));
+            link::close(&session).await;
+            actor.network(next_network(&mut events).await);
+
+            actor.discover(now);
+            failed(&mut actor, &mut events, &mut links).await;
+            assert!(actor.redials.contains_key(&key));
+            let edits = actor
+                .group
+                .as_ref()
+                .unwrap()
+                .members
+                .iter()
+                .flat_map(|member| {
+                    member.screens.iter().map(|screen| ScreenEdit {
+                        device_id: member.device_id.clone(),
+                        display_id: screen.display_id.to_string(),
+                        width: screen.width,
+                        height: screen.height,
+                        x: screen.x + 1.0,
+                        y: screen.y,
+                    })
+                })
+                .collect();
+            actor.set_layout(edits).unwrap();
+            assert!(actor.redials.contains_key(&key));
+            actor.remove(key).unwrap();
+            assert!(actor.redials.is_empty());
+        })
+        .await;
+}
+
+async fn next_network(events: &mut mpsc::Receiver<Network>) -> Network {
+    tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn reject_kvm_hello(node: &Node, links: &mut mpsc::Receiver<QuicLink>) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let session = link::accept_address(node, links.recv().await.unwrap()).await.unwrap();
+        let hello = session.recv_control().await.unwrap().payload;
+        assert!(matches!(hello, Some(Payload::Hello(hello)) if hello.kvm));
+        session.control_sender().send_wait(crate::race::message(Payload::Hello(wire::Hello {
+            protocol_version: kd_proto::PROTOCOL_VERSION,
+            capabilities: Some(wire::Capabilities {
+                channels: vec![wire::ChannelKind::Control as i32],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))).await.unwrap();
+        let close = session.recv_control().await.unwrap().payload;
+        assert!(matches!(close, Some(Payload::Close(close)) if close.reason() == wire::CloseReason::Normal));
+        session.shutdown().await;
+    }).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1077,6 +1260,101 @@ async fn kvm_registered_pairing_uses_the_direct_path_and_owned_device_consent() 
 #[tokio::test]
 async fn service_kvm_pairs_without_a_panel_and_requires_consent_for_panel_hints() {
     registered_pairing(true).await;
+}
+
+#[tokio::test]
+async fn kvm_registered_hello_failure_ends_the_server_session() {
+    use axum::{
+        body::{Body, to_bytes},
+        extract::ConnectInfo,
+        http::Request,
+    };
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "example-platform-token";
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::task::LocalSet::new().run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let token = directory.path().join("platform-token");
+            std::fs::write(&token, TOKEN).unwrap();
+            let server = kd_server::start(kd_server::Config {
+                data_dir: directory.path().join("server"),
+                http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+                public_url: "http://127.0.0.1:0".into(),
+                platform_token_file: Some(token),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let open = |path| {
+                Node::new(crate::NodeConfig {
+                    data_dir: Some(path),
+                    listen: "127.0.0.1:0".parse().unwrap(),
+                    server: Some(format!("http://{}", server.http_addr)),
+                    server_key: Some(server.public_key().to_bytes()),
+                    ..Default::default()
+                })
+                .unwrap()
+            };
+            let host_node = open(directory.path().join("host"));
+            let mut host = host_node
+                .host(crate::HostConfig {
+                    id: Some("desk-host".into()),
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            // The host accepts registered direct sessions but has no running KVM service.
+            let controller_dir = tempfile::tempdir().unwrap();
+            let controller_node = open(controller_dir.path().to_owned());
+            let controller = Device::with_node(controller_dir, controller_node).await;
+            controller
+                .service
+                .set_account_devices(vec![AccountCandidate {
+                    id: host_node.session_id(),
+                    name: host_node.name(),
+                    platform: "macos".into(),
+                    online: true,
+                    same_account: false,
+                }])
+                .await;
+            let result = controller
+                .call(json!({"kind": "invite", "deviceId": host_node.session_id()}))
+                .await;
+            assert!(matches!(result, Err(Error::Unsupported)), "{result:?}");
+
+            let router = server.router();
+            loop {
+                let mut request = Request::builder()
+                    .uri("/api/platform/sessions?active=false")
+                    .header("Authorization", format!("Bearer {TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap();
+                request.extensions_mut().insert(ConnectInfo(
+                    "127.0.0.1:12345".parse::<std::net::SocketAddr>().unwrap(),
+                ));
+                let response = router.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), 200);
+                let body = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+                let sessions: Value = serde_json::from_slice(&body).unwrap();
+                if let Some(session) = sessions["items"].as_array().unwrap().first() {
+                    assert_eq!(session["confirmed"], true);
+                    assert_eq!(session["device_id"], host_node.session_id());
+                    assert_eq!(session["path"], "direct");
+                    assert!(!session["ended_at"].is_null());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            host.stop().await.unwrap();
+            server.shutdown().await.unwrap();
+        }),
+    )
+    .await
+    .unwrap();
 }
 
 async fn registered_pairing(service_owned: bool) {

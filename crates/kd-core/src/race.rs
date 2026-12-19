@@ -1,5 +1,6 @@
 use std::{
     net::{IpAddr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 
@@ -45,7 +46,7 @@ pub(crate) struct Attempt<'a> {
     pub peer_id: &'a str,
     pub candidates: &'a [AddressCandidate],
     pub interfaces: &'a [InterfaceAddress],
-    pub control: &'a ControlConnection,
+    pub control: &'a Arc<ControlConnection>,
     pub path: ConnectionPath,
     pub scope: &'a str,
     pub session_id: &'a str,
@@ -213,6 +214,19 @@ async fn race_inner(node: &Node, mut attempt: Attempt<'_>, kvm: bool) -> Result<
     // are dropped as well. Only the controller elects, so both sides retain one link.
     drop(jobs);
     drop(relay);
+    #[cfg(feature = "assist")]
+    if let Ok(candidate) = &result
+        && attempt.role == Role::Device
+        && candidate.kvm
+        && !attempt.session_id.is_empty()
+    {
+        crate::kvm::report_registered(
+            node,
+            &candidate.session,
+            attempt.session_id,
+            attempt.control.clone(),
+        );
+    }
     result.map(|mut candidate| {
         candidate.probes = probes;
         candidate.mode = attempt.path;
@@ -246,7 +260,8 @@ async fn finish_candidate(
     tracing::debug!(role = ?attempt.role, path = ?candidate.path, "candidate handshake completed");
     if attempt.role == Role::Device {
         receive_selection(&mut candidate).await?;
-        if !attempt.session_id.is_empty() {
+        // Registered KVM links report only once the device has elected a candidate.
+        if !candidate.kvm && !attempt.session_id.is_empty() {
             tracing::debug!(path = ?candidate.path, "reporting selected candidate");
             let report = attempt.control.report_session(kd_proto::v1::SessionReport {
                 session_id: attempt.session_id.into(),
@@ -622,6 +637,7 @@ pub(crate) async fn await_selection(candidate: &mut Candidate) -> Result<()> {
 async fn receive_selection(candidate: &mut Candidate) -> Result<()> {
     loop {
         match candidate.session.recv_control().await?.payload {
+            #[cfg(feature = "assist")]
             Some(Payload::Kvm(open))
                 if open.transfer_id == 0
                     && matches!(&open.action, Some(kd_proto::v1::kvm_packet::Action::Open(ack)) if ack.accepted) =>

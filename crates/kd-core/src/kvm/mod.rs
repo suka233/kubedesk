@@ -7,6 +7,7 @@ mod group;
 mod layout;
 mod link;
 pub use link::Target;
+pub(crate) use link::report_registered;
 mod switching;
 #[cfg(test)]
 mod tests;
@@ -375,6 +376,11 @@ impl Service {
                     &runtime,
                     actor.run(command_in, panel_in, session_in, quic_in),
                 );
+                // Release the desktop before letting the close exchanges drain.
+                drop(actor);
+                runtime.block_on(async {
+                    let _ = tokio::time::timeout(link::CONNECT_TIMEOUT, local_tasks).await;
+                });
             })?;
         *node.routes.kvm.lock().expect("KVM route poisoned") = Some(route);
         Ok(Self {
@@ -405,16 +411,17 @@ impl Slot {
         session: SecureSession,
         via_server: bool,
     ) -> crate::Result<()> {
-        let service = self
-            .service
-            .lock()
-            .expect("KVM service poisoned")
-            .clone()
-            .ok_or(crate::Error::Closed)?;
-        service
-            .incoming
-            .try_send((session, via_server))
-            .map_err(|_| crate::Error::Closed)
+        let service = self.service.lock().expect("KVM service poisoned").clone();
+        let session = if let Some(service) = service {
+            match service.incoming.try_send((session, via_server)) {
+                Ok(()) => return Ok(()),
+                Err(error) => error.into_inner().0,
+            }
+        } else {
+            session
+        };
+        link::close(&session).await;
+        Err(crate::Error::Closed)
     }
 }
 
@@ -490,6 +497,7 @@ struct Actor {
     advertisement_id: Option<String>,
     peers: BTreeMap<u64, Peer>,
     connecting: BTreeMap<String, Instant>,
+    redials: BTreeMap<Key, group::Redial>,
     last_paths: BTreeMap<Key, std::net::SocketAddr>,
     accepting: Arc<tokio::sync::Semaphore>,
     next_serial: u64,
@@ -551,6 +559,7 @@ impl Actor {
             advertisement_id: None,
             peers: BTreeMap::new(),
             connecting: BTreeMap::new(),
+            redials: BTreeMap::new(),
             last_paths: BTreeMap::new(),
             accepting: Arc::new(tokio::sync::Semaphore::new(LINK_LIMIT)),
             next_serial: 0,
@@ -621,6 +630,7 @@ impl Actor {
             tokio::select! {
                 Some((session, via_server)) = sessions.recv() => {
                     if self.enabled() { self.accept_session(session, via_server); }
+                    else { link::retire(session); }
                 }
                 Some(link) = links.recv() => {
                     if self.enabled() { self.accept_link(link); }
@@ -669,6 +679,16 @@ impl Actor {
         }
         self.end_transfer("service_stopped", None);
         self.clear_peers(wire::KvmPairFailure::Unavailable);
+        sessions.close();
+        network.close();
+        while let Ok((session, _)) = sessions.try_recv() {
+            link::retire(session);
+        }
+        while let Ok(event) = network.try_recv() {
+            if let Network::Connected { session, .. } = event {
+                link::retire(*session);
+            }
+        }
         if let Some(node) = self.node.upgrade() {
             node.set_service_kvm_ready(false);
         }
@@ -778,6 +798,7 @@ impl Actor {
         }
         self.configure(|prefs| prefs.enabled = on)?;
         if on {
+            self.redials.clear();
             self.status = self.desktop.status();
             if matches!(
                 self.status.permission,
@@ -827,7 +848,7 @@ impl Actor {
             }
             if now >= self.discovery_at {
                 self.discovery_at = now + Duration::from_secs(5);
-                self.discover();
+                self.discover(now);
             }
             self.expire_peers(now);
         }

@@ -7,6 +7,54 @@ use std::{
 };
 use wire::{KvmAdmission, KvmGroup, KvmPair, KvmPairFailure, kvm_packet::Action};
 
+const FIRST_REDIAL: Duration = Duration::from_secs(5);
+const MAX_REDIAL: Duration = Duration::from_secs(300);
+
+pub(super) struct Redial {
+    delay: Duration,
+    next: Instant,
+}
+
+fn membership(group: &KvmGroup) -> (&[u8], BTreeSet<(&[u8], &str)>) {
+    (
+        &group.id,
+        group
+            .members
+            .iter()
+            .map(|member| (member.public_key.as_slice(), member.device_id.as_str()))
+            .collect(),
+    )
+}
+
+async fn send_connection(network: &mpsc::Sender<Network>, event: Network) {
+    if let Err(mpsc::error::SendError(Network::Connected { session, .. })) =
+        network.send(event).await
+    {
+        link::close(&session).await;
+    }
+}
+
+async fn receive_connection(
+    node: &Node,
+    network: &mpsc::Sender<Network>,
+    session: SecureSession,
+    via_server: bool,
+) {
+    if let Ok((session, remote)) = link::exchange_hello(node, session, None).await {
+        send_connection(
+            network,
+            Network::Connected {
+                session: Box::new(session),
+                remote,
+                invitation: None,
+                via_server,
+                target: None,
+            },
+        )
+        .await;
+    }
+}
+
 fn pair_failure(error: &Error) -> KvmPairFailure {
     match error {
         Error::InvitationDeclined | Error::InvitationExpired => KvmPairFailure::Unspecified,
@@ -224,9 +272,9 @@ impl Actor {
         }
     }
 
-    pub(super) fn discover(&mut self) {
+    pub(super) fn discover(&mut self, now: Instant) {
         if !self.desktop.advertise_lan() {
-            self.redial();
+            self.redial(now);
             return;
         }
         let Some(node) = self.node.upgrade() else {
@@ -256,7 +304,7 @@ impl Actor {
                 let _ = network.send(Network::Discovered(devices)).await;
             }
         });
-        self.redial();
+        self.redial(now);
     }
 
     fn target(&self, id: &str, key: Option<Key>) -> Option<link::Target> {
@@ -289,23 +337,41 @@ impl Actor {
         })
     }
 
-    fn redial(&mut self) {
+    fn redial(&mut self, now: Instant) {
         let peers = self
             .group
             .iter()
             .flat_map(|group| &group.members)
             .filter_map(|member| {
                 let key = Key::try_from(member.public_key.as_slice()).ok()?;
-                if key == self.key || self.peers.values().any(|peer| peer.remote.key == key) {
+                if key == self.key
+                    || self.connecting.contains_key(&member.device_id)
+                    || self.peers.values().any(|peer| peer.remote.key == key)
+                    || self
+                        .redials
+                        .get(&key)
+                        .is_some_and(|redial| now < redial.next)
+                {
                     return None;
                 }
                 self.target(&member.device_id, Some(key))
+                    .map(|target| (key, target))
             })
             .collect::<Vec<_>>();
-        for target in peers {
-            if !self.connecting.contains_key(&target.id) {
-                self.dial(target, None);
-            }
+        for (key, target) in peers {
+            // Keep the retry deadline until the peer has rejoined the roster.
+            let delay = self
+                .redials
+                .get(&key)
+                .map_or(FIRST_REDIAL, |redial| (redial.delay * 2).min(MAX_REDIAL));
+            self.redials.insert(
+                key,
+                Redial {
+                    delay,
+                    next: now + delay,
+                },
+            );
+            self.dial(target, None);
         }
     }
 
@@ -319,13 +385,7 @@ impl Actor {
         tokio::task::spawn_local(async move {
             let result = async {
                 let session = target.connect(&node).await?;
-                let remote = link::hello(&node, &session).await?;
-                if target.key.is_some_and(|key| key != remote.key)
-                    || target.key.is_none() && target.id != remote.id
-                {
-                    return Err(Error::Rejected);
-                }
-                Ok((session, remote))
+                link::exchange_hello(&node, session, Some(&target)).await
             }
             .await;
             let event = match result {
@@ -342,7 +402,7 @@ impl Actor {
                     error,
                 },
             };
-            let _ = network.send(event).await;
+            send_connection(&network, event).await;
         });
     }
 
@@ -380,14 +440,17 @@ impl Actor {
             Ok((target, group_id))
         })();
         match result {
-            Ok((target, group_id)) => self.dial(
-                target,
-                Some(Invite {
-                    group_id,
-                    target: device_id,
-                    reply,
-                }),
-            ),
+            Ok((target, group_id)) => {
+                self.redials.clear();
+                self.dial(
+                    target,
+                    Some(Invite {
+                        group_id,
+                        target: device_id,
+                        reply,
+                    }),
+                );
+            }
             Err(error) => {
                 tracing::info!(peer_id = %device_id, %error, "KVM invitation failed");
                 let _ = reply.send(Err(error));
@@ -397,25 +460,17 @@ impl Actor {
 
     pub(super) fn accept_session(&self, session: SecureSession, via_server: bool) {
         let Ok(permit) = self.accepting.clone().try_acquire_owned() else {
+            link::retire(session);
             return;
         };
         let network = self.network.clone();
         let Some(node) = self.node.upgrade() else {
+            link::retire(session);
             return;
         };
         tokio::task::spawn_local(async move {
             let _permit = permit;
-            if let Ok(remote) = link::hello(&node, &session).await {
-                let _ = network
-                    .send(Network::Connected {
-                        session: Box::new(session),
-                        remote,
-                        invitation: None,
-                        via_server,
-                        target: None,
-                    })
-                    .await;
-            }
+            receive_connection(&node, &network, session, via_server).await;
         });
     }
 
@@ -432,22 +487,10 @@ impl Actor {
         let network = self.network.clone();
         tokio::task::spawn_local(async move {
             let _permit = permit;
-            if let Ok(Ok(session)) = tokio::time::timeout(
-                link::CONNECT_TIMEOUT,
-                super::link::accept_address(&node, link),
-            )
-            .await
-                && let Ok(remote) = super::link::hello(&node, &session).await
+            if let Ok(Ok(session)) =
+                tokio::time::timeout(link::CONNECT_TIMEOUT, link::accept_address(&node, link)).await
             {
-                let _ = network
-                    .send(Network::Connected {
-                        session: Box::new(session),
-                        remote,
-                        invitation: None,
-                        via_server: false,
-                        target: None,
-                    })
-                    .await;
+                receive_connection(&node, &network, session, false).await;
             }
         });
     }
@@ -466,12 +509,30 @@ impl Actor {
             }
             Network::Discovered(devices) => {
                 let own = self.node.upgrade().map(|node| node.fingerprint());
-                self.lan = devices
+                let devices = devices
                     .into_iter()
                     .filter(|device| Some(&device.fingerprint) != own.as_ref())
-                    .collect();
+                    .collect::<Vec<_>>();
+                for member in self.group.iter().flat_map(|group| &group.members) {
+                    if devices
+                        .iter()
+                        .filter(|device| device.id == member.device_id)
+                        .any(|device| {
+                            device.addresses.iter().any(|address| {
+                                !self.lan.iter().any(|hint| {
+                                    hint.id == device.id
+                                        && hint.fingerprint == device.fingerprint
+                                        && hint.addresses.contains(address)
+                                })
+                            })
+                        })
+                    {
+                        self.redials.remove(member.public_key.as_slice());
+                    }
+                }
+                self.lan = devices;
                 if self.enabled() {
-                    self.redial();
+                    self.redial(Instant::now());
                 }
             }
             Network::Connected {
@@ -526,6 +587,7 @@ impl Actor {
                 };
                 invite.finish(Err(error));
             }
+            link::retire(session);
             return;
         }
         let preferred =
@@ -547,6 +609,7 @@ impl Actor {
                 if let Some(invite) = invitation {
                     invite.finish(Err(Error::JoinUnavailable));
                 }
+                link::retire(session);
                 return;
             }
             self.disconnect(serial);
@@ -574,6 +637,7 @@ impl Actor {
                     if let Some(invite) = invitation {
                         invite.finish(Err(error));
                     }
+                    link::retire(session);
                     return;
                 }
             }
@@ -1002,6 +1066,9 @@ impl Actor {
         if let Some(peer) = self.peers.get_mut(&serial) {
             peer.authorized = layout::member(&incoming, &key).is_some();
             peer.approved_group = None;
+            if peer.authorized {
+                self.redials.remove(&key);
+            }
         }
         if echo {
             self.send(serial, link::packet(0, Action::Group(incoming.clone())));
@@ -1034,6 +1101,9 @@ impl Actor {
         }
         prefs.group = encoded.to_vec();
         self.put_preferences(prefs)?;
+        if self.group.as_ref().map(membership) != group.as_ref().map(membership) {
+            self.redials.clear();
+        }
         if let Some(member) = group
             .as_ref()
             .and_then(|group| layout::member(group, &self.key))

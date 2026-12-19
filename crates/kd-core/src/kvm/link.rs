@@ -3,6 +3,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use kd_crypto::PublicIdentity;
 use kd_proto::v1::{self as wire, kvm_packet::Action, session_message::Payload};
+use kd_rendezvous::ControlConnection;
 use kd_session::{Role, SecureSession, runtime::SessionEnd};
 use kd_transport::{Link, quic::QuicLink};
 use tokio::sync::mpsc;
@@ -205,7 +206,31 @@ pub(super) struct Remote {
     pub files: bool,
 }
 
-pub(super) async fn hello(node: &Node, session: &SecureSession) -> Result<Remote> {
+pub(super) async fn exchange_hello(
+    node: &Node,
+    session: SecureSession,
+    target: Option<&Target>,
+) -> Result<(SecureSession, Remote)> {
+    let remote = hello(node, &session).await.and_then(|remote| {
+        if target.is_some_and(|target| {
+            target
+                .key
+                .map_or_else(|| target.id != remote.id, |key| key != remote.key)
+        }) {
+            return Err(Error::Rejected);
+        }
+        Ok(remote)
+    });
+    match remote {
+        Ok(remote) => Ok((session, remote)),
+        Err(error) => {
+            close(&session).await;
+            Err(error)
+        }
+    }
+}
+
+async fn hello(node: &Node, session: &SecureSession) -> Result<Remote> {
     let info = session.info();
     let mut channels = vec![wire::ChannelKind::Control as i32];
     if cfg!(feature = "clipboard") {
@@ -235,68 +260,75 @@ pub(super) async fn hello(node: &Node, session: &SecureSession) -> Result<Remote
         }),
         ..Default::default()
     };
-    tokio::time::timeout(HELLO_TIMEOUT, async {
+    let payload = tokio::time::timeout(HELLO_TIMEOUT, async {
         session
             .control_sender()
             .send(race::message(Payload::Hello(hello)))
             .await?;
-        let payload = session.recv_control().await?.payload;
-        let Some(Payload::Hello(hello)) = payload else {
-            return Err(Error::Unsupported);
-        };
-        kd_session::core::validate_hello(&hello)?;
-        match hello
-            .near
-            .as_ref()
-            .map_or(wire::NearStatus::Unspecified, |near| near.status())
-        {
-            wire::NearStatus::AppClosed => return Err(Error::AppClosed),
-            wire::NearStatus::PolicyDenied => return Err(Error::PolicyDenied),
-            wire::NearStatus::Unspecified => {}
-        }
-        if !hello.kvm || !hello.requested_permissions.is_empty() {
-            return Err(Error::Unsupported);
-        }
-        #[cfg(feature = "clipboard")]
-        let supports = |kind: wire::ChannelKind| {
-            hello
-                .capabilities
-                .as_ref()
-                .is_some_and(|caps| caps.channels.contains(&(kind as i32)))
-        };
-        let key = match &hello.near {
-            None => info.peer_identity.to_bytes(),
-            Some(near) => {
-                let key: Key = near
-                    .signing_key
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| Error::Rejected)?;
-                PublicIdentity::from_bytes(key).map_err(|_| Error::Rejected)?;
-                let signature =
-                    Signature::from_slice(&near.signing_proof).map_err(|_| Error::Rejected)?;
-                VerifyingKey::from_bytes(&key)
-                    .map_err(|_| Error::Rejected)?
-                    .verify_strict(&signing_context(info, false), &signature)
-                    .map_err(|_| Error::Rejected)?;
-                key
-            }
-        };
-        Ok(Remote {
-            key,
-            id: info.peer.id.clone(),
-            name: info.peer.name.clone(),
-            fingerprint: info.peer_identity.fingerprint(),
-            sas: info.sas.clone(),
-            platform: hello.platform(),
-            #[cfg(feature = "clipboard")]
-            clipboard: supports(wire::ChannelKind::Clipboard),
-            #[cfg(feature = "clipboard")]
-            files: cfg!(feature = "files") && supports(wire::ChannelKind::File),
-        })
+        session.recv_control().await
     })
     .await
-    .unwrap_or(Err(Error::Unsupported))
+    .map_err(|_| Error::Unsupported)??
+    .payload;
+    let hello = match payload {
+        Some(Payload::Hello(hello)) => hello,
+        Some(Payload::Close(_)) => {
+            // Give the automatic Close acknowledgement time to drain.
+            session.shutdown().await;
+            return Err(Error::Unsupported);
+        }
+        _ => return Err(Error::Unsupported),
+    };
+    kd_session::core::validate_hello(&hello)?;
+    match hello
+        .near
+        .as_ref()
+        .map_or(wire::NearStatus::Unspecified, |near| near.status())
+    {
+        wire::NearStatus::AppClosed => return Err(Error::AppClosed),
+        wire::NearStatus::PolicyDenied => return Err(Error::PolicyDenied),
+        wire::NearStatus::Unspecified => {}
+    }
+    if !hello.kvm || !hello.requested_permissions.is_empty() {
+        return Err(Error::Unsupported);
+    }
+    #[cfg(feature = "clipboard")]
+    let supports = |kind: wire::ChannelKind| {
+        hello
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.channels.contains(&(kind as i32)))
+    };
+    let key = match &hello.near {
+        None => info.peer_identity.to_bytes(),
+        Some(near) => {
+            let key: Key = near
+                .signing_key
+                .as_slice()
+                .try_into()
+                .map_err(|_| Error::Rejected)?;
+            PublicIdentity::from_bytes(key).map_err(|_| Error::Rejected)?;
+            let signature =
+                Signature::from_slice(&near.signing_proof).map_err(|_| Error::Rejected)?;
+            VerifyingKey::from_bytes(&key)
+                .map_err(|_| Error::Rejected)?
+                .verify_strict(&signing_context(info, false), &signature)
+                .map_err(|_| Error::Rejected)?;
+            key
+        }
+    };
+    Ok(Remote {
+        key,
+        id: info.peer.id.clone(),
+        name: info.peer.name.clone(),
+        fingerprint: info.peer_identity.fingerprint(),
+        sas: info.sas.clone(),
+        platform: hello.platform(),
+        #[cfg(feature = "clipboard")]
+        clipboard: supports(wire::ChannelKind::Clipboard),
+        #[cfg(feature = "clipboard")]
+        files: cfg!(feature = "files") && supports(wire::ChannelKind::File),
+    })
 }
 
 fn signing_context(info: &kd_session::runtime::SessionInfo, local: bool) -> Vec<u8> {
@@ -319,6 +351,55 @@ pub(super) fn packet(id: u64, action: Action) -> wire::KvmPacket {
     }
 }
 
+pub(super) async fn close(session: &SecureSession) {
+    if session.end() == SessionEnd::Open {
+        let _ = session.close(wire::CloseReason::Normal).await;
+    }
+    session.shutdown().await;
+}
+
+pub(super) fn retire(session: SecureSession) {
+    tokio::task::spawn_local(async move { close(&session).await });
+}
+
+/// Reports the selected registered KVM link through its controlled device.
+pub(crate) fn report_registered(
+    node: &Node,
+    session: &SecureSession,
+    session_id: &str,
+    control: Arc<ControlConnection>,
+) {
+    let mut end = session.ended();
+    let traffic = session.traffic();
+    let session_id = session_id.to_owned();
+    let hosted = node.track_hosted_session(Some(session_id.clone()));
+    tokio::spawn(async move {
+        let mut report = wire::SessionReport {
+            session_id,
+            path: "direct".into(),
+            bytes: traffic.total_bytes().min(i64::MAX as u64),
+            ..Default::default()
+        };
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                control.report_session(report.clone())
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            tracing::debug!(session_id = %report.session_id, "KVM session start report unavailable");
+        }
+        let _ = end.wait_for(|state| *state != SessionEnd::Open).await;
+        drop(hosted);
+        report.ended = true;
+        report.bytes = traffic.total_bytes().min(i64::MAX as u64);
+        if let Err(error) = control.report_session(report).await {
+            tracing::debug!(%error, "KVM session end report unavailable");
+        }
+    });
+}
+
 pub(super) async fn drive(
     session: Arc<SecureSession>,
     mut outgoing: mpsc::Receiver<wire::KvmPacket>,
@@ -328,40 +409,51 @@ pub(super) async fn drive(
 ) {
     let sender = session.control_sender();
     let mut end = session.ended();
-    while *end.borrow() == SessionEnd::Open {
+    let close_locally = loop {
+        if *end.borrow() != SessionEnd::Open {
+            break false;
+        }
         tokio::select! {
             message = session.recv_control() => match message {
                 Ok(wire::SessionMessage { payload: Some(Payload::Kvm(packet)) }) => {
-                    if events.try_send(super::Network::Packet(serial, packet)).is_err() { break }
+                    if events.try_send(super::Network::Packet(serial, packet)).is_err() { break true }
                 }
                 Ok(wire::SessionMessage { payload: None }) => {}
-                _ => break,
+                Ok(wire::SessionMessage { payload: Some(Payload::Close(_)) }) => break false,
+                _ => break true,
             },
             packet = outgoing.recv() => {
                 let Some(packet) = packet else {
-                    // Drain any final roster or rejection before retiring the link.
-                    let _ = tokio::time::timeout(Duration::from_millis(500), session.close(wire::CloseReason::Normal)).await;
-                    break;
+                    break true;
                 };
+                // Drain any final roster or rejection before retiring the link.
                 let flush = packet.transfer_id == 0;
                 let message = race::message(Payload::Kvm(packet));
                 if flush {
-                    if !matches!(tokio::time::timeout(Duration::from_millis(200), sender.send_wait(message)).await, Ok(Ok(()))) { break }
-                } else if sender.try_send(message).is_err() { break }
+                    if !matches!(tokio::time::timeout(Duration::from_millis(200), sender.send_wait(message)).await, Ok(Ok(()))) { break true }
+                } else if sender.try_send(message).is_err() { break true }
             },
             channel = session.accept_channel() => {
-                let Ok(channel) = channel else { break };
+                let Ok(channel) = channel else { break true };
                 #[cfg(feature = "clipboard")]
                 clipboard.channel(channel, events.clone(), serial);
                 #[cfg(not(feature = "clipboard"))]
                 drop(channel);
             },
-            _ = end.changed() => break,
-            _ = session.physical_link_closed() => break,
-            else => break,
+            _ = end.changed() => break false,
+            _ = session.physical_link_closed() => break false,
         }
-    }
-    tokio::join!(session.shutdown(), async {
-        let _ = events.send(super::Network::Disconnected(serial)).await;
-    });
+    };
+    tokio::join!(
+        async {
+            if close_locally {
+                close(&session).await;
+            } else {
+                session.shutdown().await;
+            }
+        },
+        async {
+            let _ = events.send(super::Network::Disconnected(serial)).await;
+        },
+    );
 }
