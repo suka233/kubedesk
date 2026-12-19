@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use kd_crypto::PublicIdentity;
 use kd_proto::v1::{PeerRole, RelayBind, RelayBound, rendezvous_message::Payload};
 use kd_transport::{BoxRecvStream, BoxSendStream, Link};
@@ -459,7 +459,11 @@ async fn forward(
     limiter: Arc<SessionBudget>,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<()> {
-    let mut streams: JoinSet<Result<()>> = JoinSet::new();
+    let mut bridges = Bridges {
+        legs: [a.clone(), b.clone()],
+        streams: JoinSet::new(),
+    };
+    let streams = &mut bridges.streams;
     let mut datagrams = JoinSet::new();
     datagrams.spawn(pump_datagrams(a.clone(), b.clone(), limiter.clone()));
     datagrams.spawn(pump_datagrams(b.clone(), a.clone(), limiter.clone()));
@@ -469,22 +473,34 @@ async fn forward(
             _ = b.closed() => return Ok(()),
             _ = shutdown.changed() => return Ok(()),
             stream = a.accept_stream(), if streams.len() < 256 => {
-                let stream = stream?;
-                let peer = b.clone();
-                let limiter = limiter.clone();
-                streams.spawn(async move { bridge(stream, peer, limiter).await });
+                streams.spawn(bridge(stream?, a.clone(), b.clone(), limiter.clone()));
             }
             stream = b.accept_stream(), if streams.len() < 256 => {
-                let stream = stream?;
-                let peer = a.clone();
-                let limiter = limiter.clone();
-                streams.spawn(async move { bridge(stream, peer, limiter).await });
+                streams.spawn(bridge(stream?, b.clone(), a.clone(), limiter.clone()));
             }
             result = datagrams.join_next() => return result.context("datagram worker ended")??,
             result = streams.join_next(), if !streams.is_empty() => {
                 if let Some(Err(error)) = result { return Err(error.into()); }
                 // A stream reset affects that stream; link closure is handled above.
             }
+        }
+    }
+}
+
+/// Bridged streams of one relay pair.
+///
+/// Dropping it, also when shutdown cancels the pair, closes both legs before
+/// the streams. Each peer then sees a lost link, which it can recover, instead
+/// of stream resets, which end its logical streams.
+struct Bridges {
+    legs: [Arc<dyn Link>; 2],
+    streams: JoinSet<Result<()>>,
+}
+
+impl Drop for Bridges {
+    fn drop(&mut self) {
+        for leg in &self.legs {
+            leg.close("relay pair ended");
         }
     }
 }
@@ -514,21 +530,33 @@ async fn send_datagram(link: &Arc<dyn Link>, data: bytes::Bytes) -> Result<bool>
 }
 
 async fn bridge(
-    (a_send, a_recv): (BoxSendStream, BoxRecvStream),
+    (mut a_send, mut a_recv): (BoxSendStream, BoxRecvStream),
+    source: Arc<dyn Link>,
     peer: Arc<dyn Link>,
     limiter: Arc<SessionBudget>,
 ) -> Result<()> {
-    let (b_send, b_recv) = peer.open_stream().await?;
-    tokio::try_join!(
-        copy(a_recv, b_send, &limiter),
-        copy(b_recv, a_send, &limiter)
-    )?;
-    Ok(())
+    let mut opened = None;
+    let result: Result<()> = async {
+        let (b_send, b_recv) = opened.insert(peer.open_stream().await?);
+        tokio::try_join!(
+            copy(&mut a_recv, b_send, &limiter),
+            copy(b_recv, &mut a_send, &limiter)
+        )?;
+        Ok(())
+    }
+    .await;
+    // Every stream half outlives this check. When a leg is gone, end the pair
+    // first, so the other leg sees its link close rather than a stream reset.
+    if source.closed().now_or_never().is_some() || peer.closed().now_or_never().is_some() {
+        source.close("relay pair ended");
+        peer.close("relay pair ended");
+    }
+    result
 }
 
 async fn copy(
-    mut reader: BoxRecvStream,
-    mut writer: BoxSendStream,
+    reader: &mut BoxRecvStream,
+    writer: &mut BoxSendStream,
     limiter: &SessionBudget,
 ) -> Result<()> {
     let mut buffer = vec![0; limiter.quantum()];

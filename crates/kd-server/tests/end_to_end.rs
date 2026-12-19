@@ -377,6 +377,82 @@ async fn rate_limited_datagrams_do_not_delay_link_shutdown() {
     .unwrap();
 }
 
+/// A peer can recover a lost relay link, but a stream reset ends its logical
+/// stream. When a leg or the whole server goes away, every bridged stream must
+/// fail only once its link has closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_closes_surviving_legs_before_their_streams() {
+    use futures::FutureExt;
+
+    // The old ordering only sometimes let a reset win, so repeat both cases.
+    for server_shutdown in [false, true, false, true, false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = kd_server::start(config(&dir)).await.unwrap();
+        let info = info(&server).await;
+        let a_key = Arc::new(DeviceIdentity::generate().unwrap());
+        let b_key = Arc::new(DeviceIdentity::generate().unwrap());
+        let a = ControlConnection::connect(info.clone(), a_key, Transports::websocket_only())
+            .await
+            .unwrap();
+        let id = a
+            .register(None, "Device", Platform::Linux, vec![])
+            .await
+            .unwrap();
+        let b = ControlConnection::connect(info, b_key, Transports::websocket_only())
+            .await
+            .unwrap();
+        let plan = b.connect_request(id, vec![]).await.unwrap();
+        let (a_link, b_link) = tokio::join!(
+            a.relay_bind(&plan.token, PeerRole::Device),
+            b.relay_bind(&plan.token, PeerRole::Controller)
+        );
+        let (a_link, b_link): (Arc<dyn Link>, Arc<dyn Link>) =
+            (a_link.unwrap().into(), b_link.unwrap().into());
+        let mut streams = Vec::new();
+        for _ in 0..8 {
+            let (mut b_send, b_recv) = b_link.open_stream().await.unwrap();
+            b_send.write_all(b"x").await.unwrap();
+            b_send.flush().await.unwrap();
+            let (a_send, mut a_recv) = a_link.accept_stream().await.unwrap();
+            a_recv.read_exact(&mut [0]).await.unwrap();
+            streams.push(((a_send, a_recv), (b_send, b_recv)));
+        }
+        let mut failures = tokio::task::JoinSet::new();
+        let mut lost = Vec::new();
+        for ((a_send, mut a_recv), (b_send, mut b_recv)) in streams {
+            let link = a_link.clone();
+            failures.spawn(async move {
+                let _keep = a_send;
+                let failed = a_recv.read(&mut [0]).await;
+                (failed.is_err(), link.closed().now_or_never().is_some())
+            });
+            if server_shutdown {
+                let link = b_link.clone();
+                failures.spawn(async move {
+                    let _keep = b_send;
+                    let failed = b_recv.read(&mut [0]).await;
+                    (failed.is_err(), link.closed().now_or_never().is_some())
+                });
+            } else {
+                // Dropping these first would reset the streams on purpose.
+                lost.push((b_send, b_recv));
+            }
+        }
+        if server_shutdown {
+            server.shutdown().await.unwrap();
+        } else {
+            b_link.close("test leg lost");
+        }
+        let outcomes = tokio::time::timeout(Duration::from_secs(5), failures.join_all())
+            .await
+            .unwrap();
+        assert!(
+            outcomes.iter().all(|&outcome| outcome == (true, true)),
+            "shutdown={server_shutdown}: (read failed, link closed) {outcomes:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn discovery_pin_fallback_and_connection_errors() {
     let dir = tempfile::tempdir().unwrap();
