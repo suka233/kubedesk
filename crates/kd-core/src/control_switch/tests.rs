@@ -471,10 +471,8 @@ async fn registered_reverse_session_can_be_handed_off_without_the_service_privat
             responder
                 .connected(session, id, Ok(next.session_id().into()))
                 .unwrap();
-            assert!(matches!(
-                switch_event(&mut events).await.state,
-                SwitchState::Completed { .. }
-            ));
+            let state = switch_event(&mut events).await.state;
+            assert!(matches!(state, SwitchState::Completed { .. }), "{state:?}");
             (next, relay)
         });
         result.unwrap();

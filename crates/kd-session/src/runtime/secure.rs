@@ -1045,6 +1045,7 @@ struct PendingPing<'a> {
 async fn drive_control(
     stream: &mut MessageReceiver,
     control: &mpsc::Sender<Result<SessionMessage>>,
+    switch: Option<mpsc::Sender<ControlSwitch>>,
     rtt: watch::Sender<Option<RttSample>>,
 ) -> Result<()> {
     let lifetime = stream.lifetime.clone();
@@ -1129,6 +1130,11 @@ async fn drive_control(
                         }
                     }
                     Some(Payload::VideoClockReply(_)) => {}
+                    // Queue a switch message before a Close read after it ends the
+                    // session. The switch receiver drains its queue before the end.
+                    Some(Payload::ControlSwitch(value)) if switch.is_some() => {
+                        let _ = switch.as_ref().expect("negotiated switch").try_send(value);
+                    }
                     _ => {
                         let closing = matches!(envelope.payload, Some(Payload::Close(_)));
                         tokio::select! {
@@ -1710,8 +1716,9 @@ impl SecureSession {
         let ControlReceive::Direct(mut stream) = std::mem::replace(&mut *receiver, running) else {
             unreachable!("control receiver was already checked");
         };
+        let switch = self.switch.as_ref().map(|(incoming, _)| incoming.clone());
         self.tasks.spawn(async move {
-            if let Err(error) = drive_control(&mut stream, &control, rtt).await {
+            if let Err(error) = drive_control(&mut stream, &control, switch, rtt).await {
                 let _ = control.send(Err(error)).await;
             }
             drop(control);

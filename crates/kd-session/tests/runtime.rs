@@ -648,6 +648,54 @@ async fn input_the_host_cannot_apply_is_dropped_without_ending_the_session() {
     assert_eq!(viewer.unwrap(), SessionEnd::Closed(CloseReason::Normal));
 }
 
+#[tokio::test]
+async fn switch_message_sent_right_before_close_reaches_the_peer() {
+    use kd_session::runtime::{RegistryEncoderFactory, host_hello, viewer_hello};
+
+    let mut pair = pair(MemoryOptions::default()).await;
+    let (host_ui, viewer_ui) = (HostUi::default(), ViewerUi::default());
+    let with_switch = |mut hello: wire::Hello| {
+        let features = &mut hello.capabilities.as_mut().unwrap().features;
+        features.push(wire::Feature::ControlSwitch as i32);
+        hello
+    };
+    let (host_auth, viewer_auth) = tokio::join!(
+        pair.host.authenticate_host(
+            with_switch(host_hello(&RegistryEncoderFactory)),
+            policy(true),
+            &host_ui
+        ),
+        pair.viewer.authenticate_viewer(
+            with_switch(viewer_hello(&[Permission::View])),
+            &viewer_ui,
+            &mut pair.viewer_cache
+        ),
+    );
+    host_auth.unwrap();
+    viewer_auth.unwrap();
+    pair.host.start_keepalive().await;
+    pair.viewer.start_keepalive().await;
+    let outcome = wire::ControlSwitch {
+        request_id: 1,
+        payload: Some(wire::control_switch::Payload::Outcome(
+            wire::SwitchOutcome {
+                session_id: "replacement".into(),
+                failure: wire::SwitchFailure::Unspecified as i32,
+            },
+        )),
+    };
+    // Nothing reads the host's other Control messages, as when its session
+    // driver is busy. The final switch message must still be delivered.
+    let sender = pair.viewer.switch_channel().unwrap();
+    sender.send(outcome.clone()).await.unwrap();
+    pair.viewer.close(CloseReason::Normal).await.unwrap();
+    let receiver = pair.host.switch_channel().unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .unwrap();
+    assert_eq!(received.unwrap(), outcome);
+}
+
 #[cfg(all(
     feature = "screen",
     feature = "input",
