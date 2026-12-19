@@ -28,9 +28,11 @@ fn options() -> HostConfig {
 async fn elapse(seconds: u64) {
     for _ in 0..seconds {
         tokio::time::advance(Duration::from_secs(1)).await;
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
+        // Let heartbeat replies cross the loopback in real time. Otherwise the paused clock can
+        // outrun them on a busy machine and end the session as a network failure.
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::pause();
     }
 }
 
