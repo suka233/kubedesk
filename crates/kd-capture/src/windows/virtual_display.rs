@@ -294,8 +294,11 @@ impl Drop for LocalDisplay {
 fn attach(endpoint: Endpoint, options: Options, previous: &Arrangement<Target>) -> Result<()> {
     layout::attach(endpoint, previous, options.placement, options.primary)?;
     let deadline = Instant::now() + Duration::from_secs(4);
+    let mut applied = Instant::now();
+    let mut reapplied = 0;
     loop {
-        if Config::active().is_ok_and(|config| config.mode_is_active(endpoint))
+        let active = Config::active().is_ok_and(|config| config.mode_is_active(endpoint));
+        if active
             && let Ok(id) = layout::monitor_id(endpoint.target)
             && let Ok(displays) = super::enumerate()
             && displays.into_iter().any(|display| {
@@ -312,6 +315,17 @@ fn attach(endpoint: Endpoint, options: Options, previous: &Arrangement<Target>) 
             return Err(CaptureError::Timeout(
                 "waiting for the Windows virtual display in DXGI",
             ));
+        }
+        // The configuration is session-local, so when a resize announces the monitor again
+        // Windows can bring back the mode it saved for it. Apply ours again once that settles.
+        if !active && reapplied < 3 && applied.elapsed() >= Duration::from_millis(500) {
+            if let Err(error) =
+                layout::attach(endpoint, previous, options.placement, options.primary)
+            {
+                tracing::debug!(%error, "could not reapply the Windows virtual display mode");
+            }
+            applied = Instant::now();
+            reapplied += 1;
         }
         std::thread::sleep(Duration::from_millis(80));
     }
