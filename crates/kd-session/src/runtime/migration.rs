@@ -1230,7 +1230,10 @@ async fn flow_driver(inner: Arc<Inner>, flow: Arc<Flow>, mut bindings: mpsc::Rec
         let Some(binding) = binding else {
             continue;
         };
-        if binding.generation != inner.path.borrow().generation {
+        // A peer's binding can arrive before this driver has seen the path that
+        // carries it. Mark that path seen, so its notification cannot abandon it.
+        let path = changed.borrow_and_update().clone();
+        if binding.generation != path.generation {
             continue;
         }
         let generation = binding.generation;
