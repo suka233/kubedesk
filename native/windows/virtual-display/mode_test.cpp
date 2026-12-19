@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
             for (uint32_t slot = 1; slot <= slot_count; ++slot) {
                 auto edid = make_edid({slot, mode});
                 assert(edid.bytes[10] == slot && edid.bytes[12] == slot);
-                assert(edid.size == (clock(mode) > 655350000 ? 256 : 128));
+                assert(edid.size == (clock(mode) > 655350000 ? 256u : 128u));
                 Mode parsed = {};
                 assert(read_edid(edid.bytes, edid.size, parsed));
                 assert(parsed.width == mode.width && parsed.height == mode.height && parsed.hz == hz);

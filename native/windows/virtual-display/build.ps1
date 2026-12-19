@@ -63,8 +63,10 @@ $flags = $common + @(
     '/DUNICODE', '/D_UNICODE', '/DWIN32_LEAN_AND_MEAN', '/DWINVER=0x0a00', '/D_WIN32_WINNT=0x0a00',
     '/DUMDF_USING_NTSTATUS', '/DUMDF_VERSION_MAJOR=2', '/DUMDF_VERSION_MINOR=31',
     '/DIDDCX_VERSION_MAJOR=1', '/DIDDCX_VERSION_MINOR=4', '/DNTDDI_VERSION=0x0a000008',
-    "/I$WdkContentRoot/Include/$kit/shared", "/I$WdkContentRoot/Include/wdf/umdf/$umdf",
-    "/I$WdkContentRoot/Include/$kit/um/iddcx/$iddcx"
+    # Treat WDK headers as system headers, as build-cross.sh does with /imsvc. Newer MSVC
+    # releases warn about padding inside wdfrequest.h, and /WX would turn that into an error.
+    '/external:W0', "/external:I$WdkContentRoot/Include/$kit/shared",
+    "/external:I$WdkContentRoot/Include/wdf/umdf/$umdf", "/external:I$WdkContentRoot/Include/$kit/um/iddcx/$iddcx"
 )
 Invoke-Checked cl.exe ($flags + @("/Fo$driverObject", (Join-Path $PSScriptRoot 'driver.cpp')))
 Invoke-Checked cl.exe ($common + @("/Fo$modeObject", (Join-Path $PSScriptRoot 'mode.cpp')))
