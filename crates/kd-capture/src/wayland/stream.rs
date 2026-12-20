@@ -129,6 +129,8 @@ fn capture(
     stopped: &AtomicBool,
     ready: &mut Option<mpsc::SyncSender<Result<()>>>,
 ) -> Result<()> {
+    use libspa_sys as spa_sys;
+
     let node = display.monitor.node_id;
     let cursor_metadata = session.cursor_metadata();
     let fd = session.open_pipewire().map_err(platform)?;
@@ -140,11 +142,11 @@ fn capture(
     let mut stream = Stream::new(
         &core,
         "Desktop capture",
-        pw::properties! {
-            *pw::keys::MEDIA_TYPE => "Video",
-            *pw::keys::MEDIA_CATEGORY => "Capture",
-            *pw::keys::MEDIA_ROLE => "Screen",
-        },
+        pw::Properties::from_dict(&pw::spa::static_dict! {
+            "media.type" => "Video",
+            "media.category" => "Capture",
+            "media.role" => "Screen",
+        }),
     )
     .map_err(platform)?;
     let state = Rc::new(RefCell::new(State::default()));

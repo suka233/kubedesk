@@ -212,9 +212,9 @@ def record_ldd(app, artifacts):
             result = run('ldd', path, capture_output=True, text=True).stdout
             output.write(f'\n{path.name}\n{result}')
             assert 'not found' not in result, f'Missing runtime library for {path.name}'
+            assert 'libpipewire-' not in result, result
             if path.name == 'libkd_flutter.so':
                 assert not re.search(r'lib(vpx|dav1d|opus)\.so', result), result
-                assert 'libpipewire-0.3.so.0' in result, result
 
 
 def pattern_box(image):
@@ -250,8 +250,8 @@ def read_events(path):
 
 def settings_screens(screen, window, artifacts):
     geometry = screen.geometry(window)
-    _, y = screen.label('Sign in', bottom=170)
-    screen.click((geometry['X'] + geometry['Width'] - 38, y))
+    x, y = screen.label('Nearby devices', bottom=170)
+    screen.click((x + 90, y))
     screen.label('Settings', bottom=180)
     remaining = {'security of this device': 'settings-security.png',
                  'check for updates automatically': 'settings-system.png'}
@@ -262,8 +262,8 @@ def settings_screens(screen, window, artifacts):
         visible = run('tesseract', 'stdin', 'stdout', '--psm', '11',
                       env=os.environ | {'OMP_THREAD_LIMIT': '1'},
                       input=buffer.getvalue(), capture_output=True).stdout.decode().casefold()
-        for unsupported in ('run in the background', 'unattended access'):
-            assert unsupported not in visible, visible
+        labels = {line.strip() for line in visible.splitlines()}
+        assert labels.isdisjoint({'run in the background', 'unattended access'}), visible
         for heading, name in list(remaining.items()):
             if heading in visible:
                 frame.save(artifacts / name)
@@ -339,14 +339,13 @@ def controller(scope, screen, app, key, artifacts, index, wayland=None):
         modal_image(screen, home).save(artifacts / 'login.png')
         screen.keys('Escape')
         screen.label('Connect to a remote device')
-        home = screen.image()
         launcher = [app]
         if app == Path('/usr/bin/kubedesk-desktop'):
             launcher = ['gio', 'launch', f'/usr/share/applications/{APP_ID}.desktop']
         run(*launcher, 'kubedesk://guest?id=example', env=screen.env | {'KD_DATA_DIR': str(data)})
-        modal_image(screen, home)
+        close_guest = screen.label('Close tab')
         assert screen.apps() == [window], 'A second instance opened another main window'
-        screen.keys('Escape')
+        screen.click(close_guest)
         screen.label('Connect to a remote device')
         settings_screens(screen, window, artifacts)
     elif index == 'wayland':
@@ -416,7 +415,8 @@ def controller(scope, screen, app, key, artifacts, index, wayland=None):
         screen.keys('alt+F4')
         screen.label(f'Quit {APP_NAME}')
         screen.keys('Return')
-    assert process.wait(timeout=12) == 0, read(log)
+    status = process.wait(timeout=12)
+    assert status == 0, f'Desktop exited with status {status}\n{read(log)}'
 
 
 def prepare_password(scope, data, env):

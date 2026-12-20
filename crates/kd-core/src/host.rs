@@ -3387,6 +3387,10 @@ async fn run_host(
             None if portal_host && ceiling.iter().any(|permission| matches!(permission, Permission::View | Permission::Input | Permission::Annotation)) => {
                 use kd_capture::portal::{PortalError, PortalSession};
                 use kd_proto::v1::CloseReason;
+                if let Err(error) = kd_capture::PortalCapturer::check_available() {
+                    let _ = candidate.session.close(CloseReason::InternalError).await;
+                    return Err(kd_session::Error::from(error).into());
+                }
                 let mut ended = candidate.session.ended();
                 let acquired = tokio::select! {
                     result = PortalSession::acquire(node.data_dir()) => result,

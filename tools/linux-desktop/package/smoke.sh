@@ -26,6 +26,7 @@ esac
 if [[ $# == 0 ]]; then
     set -- ubuntu:22.04 ubuntu:24.04 debian:12
     if [[ $platform == amd64 ]]; then set -- "$@" linuxdeepin/deepin:25; fi
+    set -- "$@" --clean-appimage
 fi
 (cd "$packages" && shasum -a 256 -c "${deb##*/}.sha256" "${appimage##*/}.sha256")
 
@@ -43,6 +44,12 @@ fi
 
 for distribution in "$@"; do
     label=${distribution//[:\/]/-}
+    clean_appimage=false
+    if [[ $distribution == --clean-appimage ]]; then
+        distribution=ubuntu:22.04
+        label=ubuntu-22.04-clean
+        clean_appimage=true
+    fi
     dest="$evidence/$label"
     mkdir -p "$dest"
     (
@@ -55,6 +62,34 @@ for distribution in "$@"; do
         }
         trap cleanup EXIT
         docker start "$container" > /dev/null
+        if $clean_appimage; then
+            docker exec "$container" sh -eu -c '
+                export DEBIAN_FRONTEND=noninteractive
+                mkdir /tmp/evidence
+                apt-get update
+                apt-get install -y --no-install-recommends libgtk-3-0 libasound2 \
+                    libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri \
+                    dbus-x11 fonts-dejavu-core imagemagick openbox tesseract-ocr \
+                    tesseract-ocr-eng x11-utils xauth xdotool xvfb
+                useradd -m smoke
+                chown smoke /tmp/evidence
+                if ldconfig -p | grep -F libpipewire-0.3.so.0; then
+                    echo "The clean AppImage test requires a system without PipeWire" >&2
+                    exit 1
+                fi
+                echo "PASS libpipewire-0.3.so.0 is absent"
+            '
+            # Read the expected desktop ID from the matching package archive.
+            entry=$(docker exec "$container" dpkg-deb --contents "$deb" |
+                awk '$NF ~ "/usr/share/applications/[^/]+[.]desktop$" {print $NF}')
+            id=$(basename "$entry" .desktop)
+            docker network disconnect bridge "$container"
+            docker exec --user smoke --env LANG=C --env LC_ALL=C --env KD_SMOKE_CLEAN_APPIMAGE=1 \
+                "$container" dbus-run-session -- xvfb-run -a -s '-screen 0 1280x850x24' \
+                sh /scripts/smoke-window.sh "$id" appimage "$arch" \
+                "$appimage" "${launch[@]}" --appimage-extract-and-run
+            exit 0
+        fi
         docker exec "$container" sh -eu -c '
             export DEBIAN_FRONTEND=noninteractive
             mkdir /tmp/evidence

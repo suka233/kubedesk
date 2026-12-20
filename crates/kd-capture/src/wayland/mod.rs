@@ -21,8 +21,14 @@ pub struct PortalCapturer {
 }
 
 impl PortalCapturer {
+    /// Loads the PipeWire client library before requesting a Wayland capture session.
+    pub fn check_available() -> Result<()> {
+        crate::pipewire_support::ensure_loaded()
+    }
+
     /// Negotiates the pixel dimensions of the shared streams before publishing their layout.
     pub fn new(session: PortalSession) -> Result<Self> {
+        Self::check_available()?;
         let displays: Vec<_> = session
             .monitors()
             .iter()

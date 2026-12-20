@@ -1,8 +1,9 @@
 use std::{
     cell::RefCell,
+    ffi::{CStr, c_char},
     io::Cursor,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -10,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use libspa_sys as sys;
+use libspa_sys as spa_sys;
 use pipewire::{
     self as pw,
     prelude::ListenerBuilderT,
@@ -29,6 +30,28 @@ const START_TIMEOUT: Duration = Duration::from_secs(2);
 const LOOP_INTERVAL: Duration = Duration::from_millis(50);
 const STEREO_FRAME_BYTES: usize = 2 * size_of::<f32>();
 
+unsafe extern "C" {
+    fn kd_pipewire_load() -> *const c_char;
+}
+
+pub(crate) fn ensure_loaded() -> Result<()> {
+    static LOADED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+    LOADED
+        .get_or_init(|| {
+            // SAFETY: OnceLock serializes the initialization. On error the
+            // shim returns a static string or the current thread's dlerror.
+            let error = unsafe { kd_pipewire_load() };
+            if error.is_null() {
+                return Ok(());
+            }
+            let error = unsafe { CStr::from_ptr(error) }.to_string_lossy();
+            Err(format!("PipeWire unavailable: {error}"))
+        })
+        .as_ref()
+        .copied()
+        .map_err(|error| CaptureError::Platform(error.clone()))
+}
+
 /// PipeWire capture of the default output's monitor.
 pub struct OutputMonitor {
     stop: Arc<AtomicBool>,
@@ -38,6 +61,7 @@ pub struct OutputMonitor {
 impl OutputMonitor {
     /// Opens native 48 kHz, stereo float capture. Blocks until the monitor is streaming.
     pub fn start(samples: impl FnMut(&[f32]) + Send + 'static) -> Result<Self> {
+        ensure_loaded()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let (ready, started) = mpsc::sync_channel(1);
@@ -89,11 +113,11 @@ fn capture(
     let mut stream = Stream::new(
         &core,
         "Desktop audio",
-        pw::properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Capture",
+        pw::Properties::from_dict(&pw::spa::static_dict! {
+            "media.type" => "Audio",
+            "media.category" => "Capture",
             "stream.capture.sink" => "true",
-        },
+        }),
     )
     .map_err(platform)?;
     let samples = RefCell::new(samples);
@@ -170,28 +194,28 @@ fn read_samples(data: &[u8], offset: usize, size: usize, pcm: &mut Vec<f32>) {
 
 fn audio_format() -> Object {
     Object {
-        type_: sys::SPA_TYPE_OBJECT_Format,
-        id: sys::SPA_PARAM_EnumFormat,
+        type_: spa_sys::SPA_TYPE_OBJECT_Format,
+        id: spa_sys::SPA_PARAM_EnumFormat,
         properties: vec![
             property(
-                sys::SPA_FORMAT_mediaType,
-                Value::Id(Id(sys::SPA_MEDIA_TYPE_audio)),
+                spa_sys::SPA_FORMAT_mediaType,
+                Value::Id(Id(spa_sys::SPA_MEDIA_TYPE_audio)),
             ),
             property(
-                sys::SPA_FORMAT_mediaSubtype,
-                Value::Id(Id(sys::SPA_MEDIA_SUBTYPE_raw)),
+                spa_sys::SPA_FORMAT_mediaSubtype,
+                Value::Id(Id(spa_sys::SPA_MEDIA_SUBTYPE_raw)),
             ),
             property(
-                sys::SPA_FORMAT_AUDIO_format,
-                Value::Id(Id(sys::SPA_AUDIO_FORMAT_F32_LE)),
+                spa_sys::SPA_FORMAT_AUDIO_format,
+                Value::Id(Id(spa_sys::SPA_AUDIO_FORMAT_F32_LE)),
             ),
-            property(sys::SPA_FORMAT_AUDIO_rate, Value::Int(48_000)),
-            property(sys::SPA_FORMAT_AUDIO_channels, Value::Int(2)),
+            property(spa_sys::SPA_FORMAT_AUDIO_rate, Value::Int(48_000)),
+            property(spa_sys::SPA_FORMAT_AUDIO_channels, Value::Int(2)),
             property(
-                sys::SPA_FORMAT_AUDIO_position,
+                spa_sys::SPA_FORMAT_AUDIO_position,
                 Value::ValueArray(ValueArray::Id(vec![
-                    Id(sys::SPA_AUDIO_CHANNEL_FL),
-                    Id(sys::SPA_AUDIO_CHANNEL_FR),
+                    Id(spa_sys::SPA_AUDIO_CHANNEL_FL),
+                    Id(spa_sys::SPA_AUDIO_CHANNEL_FR),
                 ])),
             ),
         ],

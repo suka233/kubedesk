@@ -51,16 +51,27 @@ def desktop_files(directory, brand):
     return entry
 
 
+def verify_no_pipewire(path):
+    dynamic = run("readelf", "-d", path, capture_output=True).stdout
+    if any("(NEEDED)" in line and "libpipewire-" in line for line in dynamic.splitlines()):
+        raise SystemExit(f"{path} links to PipeWire")
+    return dynamic
+
+
 def verify_bundle(bundle, brand):
     sdk = bundle / "lib/libkd_flutter.so"
-    dynamic = run("readelf", "-d", sdk, capture_output=True).stdout
+    dynamic = verify_no_pipewire(sdk)
     print(dynamic, end="", flush=True)
     linked = run("ldd", sdk, capture_output=True).stdout
     print(linked, end="", flush=True)
     if "not found" in linked or any(
-        name in dynamic + linked for name in ("libvpx.so", "libdav1d.so", "libopus.so")
+        name in dynamic + linked
+        for name in ("libvpx.so", "libdav1d.so", "libopus.so", "libpipewire-")
     ):
         raise SystemExit("Unexpected SDK library dependency")
+    for path in [bundle / "kubedesk-desktop", *sorted((bundle / "lib").glob("*.so*"))]:
+        if path != sdk:
+            verify_no_pipewire(path)
     for key in ("default_server", "server_public_key", "update_channel_url", "update_public_key"):
         value = brand.get(key)
         if value:
@@ -89,7 +100,9 @@ def build_deb(scratch, bundle, brand, codec_prefix, arch, engine_arch, version, 
     payload = stage / "opt/kubedesk"
     shutil.copytree(bundle, payload, symlinks=True)
     for name in ("kubedesk-agent", "kubedesk-approval"):
-        install(Path(os.environ["CARGO_TARGET_DIR"]) / "release" / name, payload / name)
+        binary = Path(os.environ["CARGO_TARGET_DIR"]) / "release" / name
+        verify_no_pipewire(binary)
+        install(binary, payload / name)
         (payload / name).chmod(0o755)
     run("strip", "--strip-unneeded", payload / "kubedesk-approval")
     unit = "kubedesk-agent.service"
@@ -148,12 +161,13 @@ def build_deb(scratch, bundle, brand, codec_prefix, arch, engine_arch, version, 
         f"Package: kubedesk\nVersion: {version}\nSection: net\nPriority: optional\n"
         f"Architecture: {arch}\nMaintainer: {MAINTAINER}\nInstalled-Size: {size}\n"
         f"Depends: {depends}\n"
+        "Recommends: libpipewire-0.3-0\n"
         "Description: Desktop remote control client\n"
         " KubeDesk connects to remote devices for screen sharing, remote control,\n"
         " file transfer and chat.\n"
     )
     run("dpkg-deb", "--build", "--root-owner-group", stage, output)
-    run("dpkg-deb", "-f", output, "Depends")
+    run("dpkg-deb", "-f", output, "Depends", "Recommends")
     run("lintian", "--allow-root", "--fail-on", "error", output)
 
 

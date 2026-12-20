@@ -21,16 +21,17 @@ launcher as `kubedesk-desktop`, the agent under `/opt/kubedesk`, and
 `kubedesk-agent.service` under `/usr/lib/systemd/system`. Installation starts
 and enables the unit on a running systemd system. Removal stops and disables it,
 and purging removes the service identity and settings in `/var/lib/kubedesk`.
-The deb declares its PipeWire dependency automatically.
+The deb recommends `libpipewire-0.3-0`.
 
 The AppImage packages the portable desktop application. It extracts its payload
-to a temporary directory at launch and uses the system desktop libraries,
-including `libpipewire-0.3.so.0`. On Ubuntu 22.04, install `libpipewire-0.3-0`
-if the AppImage host does not already have it. Wayland hosting also needs a
-working desktop portal and PipeWire session in the signed-in desktop.
+to a temporary directory at launch and uses the system desktop libraries.
+Wayland screen sharing needs `libpipewire-0.3.so.0`, a working desktop portal,
+and a PipeWire session in the signed-in desktop. On Ubuntu 22.04, install
+`libpipewire-0.3-0` to enable PipeWire capture.
 
 Run the installation, launch and purge checks on either package architecture.
-The test picks the Docker platform from the package filename.
+The test picks the Docker platform from the package filename and also launches
+the AppImage in a fresh Ubuntu 22.04 container without PipeWire using the C locale.
 
 ```sh
 bash tools/linux-desktop/package/smoke.sh /tmp/kubedesk-packages /tmp/kubedesk-smoke

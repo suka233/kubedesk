@@ -168,7 +168,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang cmake pkg-config libasound2-dev libdav1d-dev libpipewire-0.3-dev libvpx-dev
       - name: Build the native CLI
-        run: cargo build --locked --release -p kd-cli --bin kubedesk
+        run: |
+          cargo build --locked --release -p kd-cli --bin kubedesk
+          dynamic=$(readelf -d target/release/kubedesk)
+          if grep -E '\(NEEDED\).*libpipewire-' <<< "$dynamic"; then
+            echo "kubedesk links to PipeWire" >&2
+            exit 1
+          fi
       - name: Package the binary and checksum
         env:
           VERSION: ${{ needs.metadata.outputs.version }}

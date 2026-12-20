@@ -46,6 +46,7 @@ pub(crate) fn portal_error(error: PortalError) -> crate::Error {
 
 #[cfg(all(target_os = "linux", any(feature = "screen", feature = "input")))]
 pub(crate) fn native_wayland_resources(data_dir: &std::path::Path) -> Result<HostResources> {
+    kd_capture::PortalCapturer::check_available().map_err(kd_session::Error::from)?;
     let session = PortalSession::acquire_blocking(data_dir.to_owned()).map_err(portal_error)?;
     let capture =
         kd_capture::PortalCapturer::new(session.clone()).map_err(kd_session::Error::from)?;

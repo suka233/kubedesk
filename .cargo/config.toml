@@ -1,0 +1,4 @@
+[env]
+# Both PipeWire sys crates need the headers, but kd-capture resolves the
+# library's symbols at runtime.
+SYSTEM_DEPS_LIBPIPEWIRE_LIB = { value = "", force = true }
