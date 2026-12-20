@@ -69,7 +69,8 @@ class _KdAppState extends State<KdApp> {
             for (final l in supported) {
               if (l.languageCode == locale?.languageCode) return l;
             }
-            return const Locale('zh');
+            // English for every other language, and where the system names none.
+            return const Locale('en');
           },
           builder: (context, child) {
             // Status bar icons follow the theme, not the system setting.

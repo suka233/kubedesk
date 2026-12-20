@@ -61,7 +61,8 @@ class KdApp extends StatelessWidget {
             for (final l in supported) {
               if (l.languageCode == locale?.languageCode) return l;
             }
-            return const Locale('zh');
+            // English for every other language, and where the system names none.
+            return const Locale('en');
           },
           home: home,
         );
