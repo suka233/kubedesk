@@ -2825,6 +2825,7 @@ dependencies = [
 name = "kd-assist"
 version = "0.3.2"
 dependencies = [
+ "alsa",
  "async-trait",
  "block2 0.6.2",
  "cc",

@@ -4,6 +4,16 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+#[cfg(kd_alsa_trampolines)]
+#[path = "alsa_loader.rs"]
+mod alsa_loader;
+
+pub(super) fn ensure_playback_available() -> Result<()> {
+    #[cfg(kd_alsa_trampolines)]
+    alsa_loader::ensure_loaded()?;
+    Ok(())
+}
+
 pub(super) struct Session(Child);
 impl Drop for Session {
     fn drop(&mut self) {

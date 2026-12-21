@@ -201,6 +201,9 @@ impl AudioBackend for NativeAudio {
         })
     }
     fn playback(&self) -> Result<Box<dyn Playback>> {
+        #[cfg(target_os = "linux")]
+        linux::ensure_playback_available()?;
+
         let queue = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let input = queue.clone();
         let (worker, ()) = worker(move || {

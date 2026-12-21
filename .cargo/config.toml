@@ -2,3 +2,11 @@
 # Both PipeWire sys crates need the headers, but kd-capture resolves the
 # library's symbols at runtime.
 SYSTEM_DEPS_LIBPIPEWIRE_LIB = { value = "", force = true }
+
+# kd-assist resolves ALSA at runtime on these targets. Skip alsa-sys's
+# pkg-config build script and its native link directive.
+[target.x86_64-unknown-linux-gnu.alsa]
+rustc-link-lib = []
+
+[target.aarch64-unknown-linux-gnu.alsa]
+rustc-link-lib = []

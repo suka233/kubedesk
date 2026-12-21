@@ -67,17 +67,19 @@ for distribution in "$@"; do
                 export DEBIAN_FRONTEND=noninteractive
                 mkdir /tmp/evidence
                 apt-get update
-                apt-get install -y --no-install-recommends libgtk-3-0 libasound2 \
+                apt-get install -y --no-install-recommends libgtk-3-0 \
                     libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri \
                     dbus-x11 fonts-dejavu-core imagemagick openbox tesseract-ocr \
                     tesseract-ocr-eng x11-utils xauth xdotool xvfb
                 useradd -m smoke
                 chown smoke /tmp/evidence
-                if ldconfig -p | grep -F libpipewire-0.3.so.0; then
-                    echo "The clean AppImage test requires a system without PipeWire" >&2
-                    exit 1
-                fi
-                echo "PASS libpipewire-0.3.so.0 is absent"
+                for library in libpipewire-0.3.so.0 libasound.so.2; do
+                    if ldconfig -p | grep -F "$library"; then
+                        echo "The clean AppImage test requires a system without $library" >&2
+                        exit 1
+                    fi
+                    echo "PASS $library is absent"
+                done
             '
             # Read the expected desktop ID from the matching package archive.
             entry=$(docker exec "$container" dpkg-deb --contents "$deb" |

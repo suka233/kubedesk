@@ -3,6 +3,29 @@ fn main() {}
 
 #[cfg(feature = "audio")]
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(kd_alsa_trampolines)");
+    // Match the targets whose alsa-sys link directives Cargo overrides.
+    if matches!(
+        std::env::var("TARGET").as_deref(),
+        Ok("x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu")
+    ) {
+        println!("cargo:rustc-cfg=kd_alsa_trampolines");
+        for source in [
+            "src/alsa_loader.c",
+            "src/alsa_trampolines.S",
+            "src/alsa_symbols.h",
+        ] {
+            println!("cargo:rerun-if-changed={source}");
+        }
+        cc::Build::new()
+            .files(["src/alsa_loader.c", "src/alsa_trampolines.S"])
+            // Keep the stubs available for references emitted by ThinLTO
+            // when linking the SDK shared library.
+            .link_lib_modifier("+whole-archive")
+            .compile("kd_alsa_loader");
+        println!("cargo:rustc-link-lib=dl");
+    }
+
     println!("cargo:rerun-if-env-changed=KD_OPUS_LIB_DIR");
     if matches!(
         std::env::var("CARGO_CFG_TARGET_OS").as_deref(),

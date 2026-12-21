@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 ARCHITECTURES = {"amd64": ("x86_64", "x64"), "arm64": ("aarch64", "arm64")}
 MAINTAINER = "KubeDesk <noreply@usekube.com>"
 GREP_ENV = {**os.environ, "LC_ALL": "C"}
+OPTIONAL_LIBRARIES = ("libpipewire-", "libasound.so")
 
 
 def run(*args, **kwargs):
@@ -51,27 +52,33 @@ def desktop_files(directory, brand):
     return entry
 
 
-def verify_no_pipewire(path):
+def verify_optional_libraries(path):
     dynamic = run("readelf", "-d", path, capture_output=True).stdout
-    if any("(NEEDED)" in line and "libpipewire-" in line for line in dynamic.splitlines()):
-        raise SystemExit(f"{path} links to PipeWire")
+    for line in dynamic.splitlines():
+        if "(NEEDED)" in line and any(name in line for name in OPTIONAL_LIBRARIES):
+            raise SystemExit(f"{path} has an optional library dependency: {line.strip()}")
     return dynamic
 
 
 def verify_bundle(bundle, brand):
     sdk = bundle / "lib/libkd_flutter.so"
-    dynamic = verify_no_pipewire(sdk)
+    dynamic = verify_optional_libraries(sdk)
     print(dynamic, end="", flush=True)
+    symbols = run("readelf", "--dyn-syms", "--wide", sdk, capture_output=True).stdout
+    for line in symbols.splitlines():
+        fields = line.split()
+        if len(fields) >= 8 and fields[6] == "UND" and fields[7].startswith(("snd_", "pw_")):
+            raise SystemExit(f"{sdk} has an undefined dynamic symbol: {fields[7]}")
     linked = run("ldd", sdk, capture_output=True).stdout
     print(linked, end="", flush=True)
     if "not found" in linked or any(
         name in dynamic + linked
-        for name in ("libvpx.so", "libdav1d.so", "libopus.so", "libpipewire-")
+        for name in ("libvpx.so", "libdav1d.so", "libopus.so", *OPTIONAL_LIBRARIES)
     ):
         raise SystemExit("Unexpected SDK library dependency")
     for path in [bundle / "kubedesk-desktop", *sorted((bundle / "lib").glob("*.so*"))]:
         if path != sdk:
-            verify_no_pipewire(path)
+            verify_optional_libraries(path)
     for key in ("default_server", "server_public_key", "update_channel_url", "update_public_key"):
         value = brand.get(key)
         if value:
@@ -101,7 +108,7 @@ def build_deb(scratch, bundle, brand, codec_prefix, arch, engine_arch, version, 
     shutil.copytree(bundle, payload, symlinks=True)
     for name in ("kubedesk-agent", "kubedesk-approval"):
         binary = Path(os.environ["CARGO_TARGET_DIR"]) / "release" / name
-        verify_no_pipewire(binary)
+        verify_optional_libraries(binary)
         install(binary, payload / name)
         (payload / name).chmod(0o755)
     run("strip", "--strip-unneeded", payload / "kubedesk-approval")
@@ -161,7 +168,7 @@ def build_deb(scratch, bundle, brand, codec_prefix, arch, engine_arch, version, 
         f"Package: kubedesk\nVersion: {version}\nSection: net\nPriority: optional\n"
         f"Architecture: {arch}\nMaintainer: {MAINTAINER}\nInstalled-Size: {size}\n"
         f"Depends: {depends}\n"
-        "Recommends: libpipewire-0.3-0\n"
+        "Recommends: libpipewire-0.3-0, libasound2\n"
         "Description: Desktop remote control client\n"
         " KubeDesk connects to remote devices for screen sharing, remote control,\n"
         " file transfer and chat.\n"
