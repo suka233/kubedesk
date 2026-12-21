@@ -68,6 +68,20 @@ Future<void> _go(WidgetTester tester) async {
 
 void main() {
   group('suggestions', () {
+    testWidgets(
+      'Android can compose a Chinese alias without learning IDs',
+      (tester) async {
+        final client = await _pumpHome(tester);
+        await _type(tester, '家里的电脑');
+        final config = tester.testTextInput.setClientArgs!;
+        expect(config['enableSuggestions'], isTrue);
+        expect(config['enableIMEPersonalizedLearning'], isFalse);
+        expect(config['autocorrect'], isFalse);
+        expect(client.calls, contains('家里的电脑'));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+
     testWidgets('appear while typing, with name, ID, source and presence', (tester) async {
       await _pumpHome(tester);
       expect(find.byKey(const ValueKey('candidate-list')), findsNothing);

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 
 import 'hid_keys.dart';
@@ -42,11 +43,13 @@ class RemoteTextInput with TextInputClient {
     }
     _connection = TextInput.attach(
       this,
-      const TextInputConfiguration(
+      TextInputConfiguration(
         inputType: TextInputType.multiline,
         inputAction: TextInputAction.newline,
         autocorrect: false,
-        enableSuggestions: false,
+        // Flutter marks Android fields with suggestions disabled as visible
+        // passwords. That makes some IMEs send raw letters instead of pinyin.
+        enableSuggestions: defaultTargetPlatform == TargetPlatform.android,
         enableIMEPersonalizedLearning: false,
         smartDashesType: SmartDashesType.disabled,
         smartQuotesType: SmartQuotesType.disabled,

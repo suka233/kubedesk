@@ -271,6 +271,21 @@ void main() {
   });
 
   group('keyboard', () {
+    testWidgets(
+      'Android allows IME candidates without autocorrection or learning',
+      (tester) async {
+        await pumpSession(tester);
+        await tester.tap(find.byTooltip('Show keyboard'));
+        await tester.pump();
+        final config = tester.testTextInput.setClientArgs!;
+        expect(config['enableSuggestions'], isTrue);
+        expect(config['obscureText'], isFalse);
+        expect(config['autocorrect'], isFalse);
+        expect(config['enableIMEPersonalizedLearning'], isFalse);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+
     testWidgets('typing sends text; backspace and enter are keys', (tester) async {
       final s = await pumpSession(tester);
       await tester.tap(find.byTooltip('Show keyboard'));

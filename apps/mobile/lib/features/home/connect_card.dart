@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kd_bridge/kd_bridge.dart';
@@ -193,7 +194,10 @@ class _ConnectCardState extends State<ConnectCard> {
                 keyboardType: TextInputType.text,
                 textInputAction: TextInputAction.go,
                 autocorrect: false,
-                enableSuggestions: false,
+                // Device names and aliases can be Chinese. On Android disabling
+                // suggestions marks this as a visible password field.
+                enableSuggestions: defaultTargetPlatform == TargetPlatform.android,
+                enableIMEPersonalizedLearning: false,
                 textCapitalization: TextCapitalization.none,
                 // Keep the keyboard when "go" only asks which device is meant.
                 onEditingComplete: () {},
