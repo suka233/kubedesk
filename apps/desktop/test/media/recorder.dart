@@ -121,6 +121,10 @@ class MediaRecorder {
   /// Called before a frame is painted to refresh content driven by this clock.
   VoidCallback? beforeFrame;
 
+  /// Paints over every frame after the camera, in logical pixels of the recording, so that
+  /// words keep their size and place in a close-up. Needs [MediaSpec.fixedPointerSize].
+  void Function(Canvas canvas, Size size)? foreground;
+
   /// Runs once the scene's widgets are gone, for timers that the scene's content left
   /// running: they have to run out before the test ends.
   Future<void> Function()? afterDispose;

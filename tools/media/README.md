@@ -47,6 +47,10 @@ python3 tools/media/build.py --only web-connect
 | `collaboration-short` | `collaboration-short` | The same in 8 seconds, as a README WebP |
 | `cast` | `cast` | 16:10 video at 30 fps on a split stage, a Windows laptop on the left and a Mac screen in a meeting room on the right: the screen shows its cast code, the laptop picks it under Nearby devices, chooses the slides window and types the code, the screen goes full screen with that window, and a page turned on the laptop turns on the screen |
 | `cast-short` | `cast-short` | The same in 8 seconds, with the page of Nearby devices already open: pick the screen, type the code, the window fills the screen, turn a page, as a README WebP; it also makes the GIF for sharing |
+| `window-bar` | `window-bar` | 16:10 video at 30 fps on a stage: the window of a Mac app on a Windows desktop has the capsule over its title, the thin bar is chosen in its real menu and the title is clear, the bar changes with a weak network and comes out with the buttons under the pointer, then the camera goes to the app's own window, where the system title bar and the tabs of earlier versions become one bar |
+| `window-bar-short` | `window-bar-short` | The same in 9 seconds without the network and the app's own window, as a README WebP |
+| `system-rdp` | `system-rdp` | 16:10 video at 30 fps on a stage, your computer on the left and a Windows PC with no public address on the right: the PC is opened with the system's Remote Desktop from its real device menu, a tunnel grows between the two, the account of the PC is typed into a generic client window, and an entry is changed on its desktop while its own screen is locked |
+| `system-rdp-short` | `system-rdp-short` | The same in 9 seconds, as a README WebP |
 | `admin-qr` | `admin-qr` | 16:10 video at 30 fps on a stage: the console opened from outside the network shows only a code, the phone scans it, asks twice, and the browser enters |
 | `admin-qr-short` | `admin-qr-short` | The same in 8 seconds, as a README WebP |
 | `admin-login` | — | Browser captures of the sign-in views that `admin-qr` reads |

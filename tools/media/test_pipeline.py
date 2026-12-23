@@ -127,15 +127,27 @@ class EncodingTest(unittest.TestCase):
         args = list(webp_frame_args(frames, 15))
         self.assertEqual((len(args[1::3]), sum(map(int, args[1::3]))), (113, 7500))
 
-    @patch("encode.WEBP_LIMIT", 1)
     @patch("encode.probe", return_value=(1, 1, None))
     @patch("encode.subprocess.run")
     def test_webp_does_not_return_an_oversized_file(self, command, _probe):
         output = self.directory / "demo.webp"
         command.side_effect = lambda *args, **kwargs: output.write_bytes(b"large")
         with self.assertRaisesRegex(ValueError, "cannot meet"):
-            encode_webp(Frames(self.directory, fps=1, count=1), output, WebpSettings(45))
+            encode_webp(Frames(self.directory, fps=1, count=1), output, WebpSettings(45, max_bytes=1))
         self.assertFalse(output.exists())
+
+    @patch("encode.probe", return_value=(1, 1, None))
+    @patch("encode.subprocess.run")
+    def test_webp_stores_key_frames_only_when_asked(self, command, _probe):
+        output = self.directory / "demo.webp"
+        command.side_effect = lambda *args, **kwargs: output.write_bytes(b"small")
+        frames = Frames(self.directory, fps=1, count=1)
+        encode_webp(frames, output, WebpSettings())
+        self.assertIn("-min_size", command.call_args.args[0])
+        encode_webp(frames, output, WebpSettings(keyframes=15))
+        args = command.call_args.args[0]
+        self.assertNotIn("-min_size", args)
+        self.assertEqual(args[args.index("-kmin"):][:4], ["-kmin", "14", "-kmax", "15"])
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "img2webp", "webpmux")),
@@ -399,6 +411,12 @@ class SceneTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "README WebP limits"):
             export_media(scenes, self.source, self.site, self.repo)
         self.assertEqual((self.repo / "docs/media/hero.en.webp").read_bytes(), b"animated")
+        self.declare(
+            "sample", formats=["png", "webp"], readme=["webp"], variants=[["en", "light"]],
+            webp={"max_bytes": WEBP_LIMIT + 1},
+        )
+        export_media(discover_scenes(self.scenes, self.root).values(), self.source, self.site, self.repo)
+        self.assertEqual((self.repo / "docs/media/hero.en.webp").stat().st_size, WEBP_LIMIT + 1)
 
     def test_duplicate_exports_fail_before_copying(self):
         self.declare("one")
