@@ -661,6 +661,36 @@ void main() {
       sessions.all.toList().forEach(sessions.close);
     });
 
+    testWidgets('lets go of the page, also from the window workspace', (tester) async {
+      await _pumpHome(tester);
+      final session = MockRemoteSession(
+        options: const MockOptions.test(
+          platform: DevicePlatform.android,
+          workspaceSupported: true,
+        ),
+        sessionId: 'windows-1',
+        peerId: 'office-pc',
+        peerName: 'Office PC',
+      );
+      unawaited(AppRoutes.openSession(tester.element(find.byType(HomePage)), session));
+      await settle(tester);
+      final open = OpenSessions.instance.all.single;
+      unawaited(open.workspace!.enter());
+      await settle(tester);
+      expect(open.inWorkspace, isTrue);
+
+      session.simulateReopening();
+      await settle(tester);
+      expect(find.text('Restoring the connection…'), findsOneWidget);
+      await _back(tester);
+      expect(_page, findsNothing);
+      expect(OpenSessions.instance.all.single, open);
+      expect((session.background, session.currentState.isClosed), (true, false));
+      session.simulateReopened();
+      await settle(tester);
+      await _letNotesGo(tester);
+    });
+
     test('has the whole screen on the phone again', () async {
       final session = MockRemoteSession(
         options: const MockOptions.test(

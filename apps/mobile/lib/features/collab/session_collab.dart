@@ -533,8 +533,8 @@ class SessionCollab extends ChangeNotifier {
       _run(() => access.answerRequest(participantId, accept: accept));
 
   /// Ends the sessions of [people]. The buttons wait until they are gone, which is when
-  /// their windows and displays are back.
-  Future<void> disconnect(List<CollaborationParticipant> people) => _run(() async {
+  /// their windows and displays are back. Completes with what went wrong, if anything.
+  Future<Object?> disconnect(List<CollaborationParticipant> people) => _run(() async {
     final ids = {for (final p in people) p.id};
     bool gone(CollaborationState state) => !state.participants.any((p) => ids.contains(p.id));
     for (final id in ids.where((id) => person(id) != null)) {
@@ -545,14 +545,16 @@ class SessionCollab extends ChangeNotifier {
     }
   });
 
-  Future<void> _run(Future<void> Function() command) async {
-    if (_busy) return;
+  Future<Object?> _run(Future<void> Function() command) async {
+    if (_busy) return null;
     _busy = true;
     _changed();
     try {
       await command();
-    } on Object {
+      return null;
+    } on Object catch (e) {
       if (!_disposed) _addToast(CollabToastKind.failed, life: noteLife);
+      return e;
     } finally {
       _busy = false;
       _changed();

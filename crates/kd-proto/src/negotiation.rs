@@ -29,6 +29,8 @@ pub struct NegotiatedCapabilities {
     pub app_view_stage: bool,
     /// Whether both peers can address multiple application views.
     pub app_view_multi: bool,
+    /// Whether the controller shows an application view on its only display.
+    pub app_view_single_display: bool,
     /// The controller requested video timing and the device supports it.
     pub video_timing: bool,
     /// Both peers support frame-rate adaptation from viewer decode feedback.
@@ -91,6 +93,7 @@ pub fn negotiate_capabilities(
         app_view_window_choice: false,
         app_view_stage: false,
         app_view_multi: false,
+        app_view_single_display: false,
         video_timing: false,
         video_decode_feedback: false,
         video_pause: false,
@@ -137,6 +140,7 @@ mod tests {
                 app_view_window_choice: false,
                 app_view_stage: false,
                 app_view_multi: false,
+                app_view_single_display: false,
                 video_timing: false,
                 video_decode_feedback: false,
                 video_pause: false,
@@ -181,6 +185,7 @@ mod tests {
                 app_view_window_choice: false,
                 app_view_stage: false,
                 app_view_multi: false,
+                app_view_single_display: false,
                 video_timing: false,
                 video_decode_feedback: false,
                 video_pause: false,

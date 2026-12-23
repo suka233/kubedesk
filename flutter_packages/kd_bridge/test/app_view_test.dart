@@ -287,6 +287,44 @@ void main() {
       expect(older.appViewAccess!.appViewState.supported, isFalse);
     });
 
+    test('a phone chooses among the windows of an application', () async {
+      MockRemoteSession phone([Map<int, List<AppViewWindowChoice>>? windowChoices]) {
+        final session = viewer(
+          MockOptions.test(
+            platform: DevicePlatform.android,
+            remoteVirtualDisplays: true,
+            appView: MockAppViewOptions(windowChoices: windowChoices),
+          ),
+        );
+        addTearDown(session.close);
+        return session;
+      }
+
+      expect(phone().appViewAccess!.appViewState.supported, isFalse);
+      final session = phone(const {
+        1: [
+          AppViewWindowChoice(windowId: 11, title: 'Report'),
+          AppViewWindowChoice(windowId: 12, title: 'Notes'),
+        ],
+      });
+      final access = session.appViewAccess!;
+      expect(access.appViewState.windowChoiceSupported, isTrue);
+      expect(access.appViewState.windowsSupported, isFalse);
+      final shown = await access.startAppViewSelected(
+        1,
+        size,
+        AppViewWindowSelection.windows([12]),
+      );
+      expect((await access.listAppViewChoices(1)).windows.map((window) => window.windowId), [
+        12,
+        11,
+      ]);
+      await access.openAppViewWindows(shown.appViewId, const AppViewWindowSelection.newWindow());
+      expect((await access.listAppViewChoices(1)).windows.first.windowId, 13);
+      await session.operateAppViewWindow(0, AppViewWindowAction.quitApplication);
+      expect(access.appViewState.endReason, AppViewEndReason.appExited);
+    });
+
     test('an occupied screen can be taken over, and the one who had it is told', () async {
       final client = MockKubeDeskClient(
         options: const MockOptions.test(

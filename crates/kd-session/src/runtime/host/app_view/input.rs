@@ -308,8 +308,12 @@ impl NoticeState {
 
 impl HostSession {
     fn app_view_mapping_applies(&self) -> bool {
+        // Phones offer the Mac modifiers directly, so their shortcuts arrive as intended.
         cfg!(target_os = "macos")
-            && self.session.ready().expect("authenticated").peer_platform != wire::Platform::Macos
+            && matches!(
+                self.session.ready().expect("authenticated").peer_platform,
+                wire::Platform::Windows | wire::Platform::Linux
+            )
     }
 
     pub(super) fn app_view_key_mapping(&self, id: u64) -> Option<wire::AppViewKeyMapping> {

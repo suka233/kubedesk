@@ -249,7 +249,7 @@ class AppViewState {
   /// The host can list and open individual top-level windows.
   final bool windowChoiceSupported;
 
-  /// The host accepts a normal quit request for a seamless application.
+  /// The host accepts a normal quit request for the application on the screen.
   final bool quitApplicationSupported;
 
   /// Multiple views can use this connection concurrently.

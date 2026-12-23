@@ -18,8 +18,8 @@ enum TouchMode {
 }
 
 /// Preferences that only exist on the phone: touch behaviour, haptics, the
-/// devices the user switched clipboard sync off for and the video codec picked
-/// for each device.
+/// devices the user switched clipboard sync off for, the video codec picked for
+/// each device and the applications last used on it.
 /// They are kept on the device and are not part of the shared settings.
 class MobilePrefs extends ChangeNotifier {
   MobilePrefs([this._store]);
@@ -43,6 +43,7 @@ class MobilePrefs extends ChangeNotifier {
   static const _kKeptNote = 'kd.keptNoteSeen';
   static const _kClipboardOff = 'kd.clipboardOff';
   static const _kVideoCodecs = 'kd.videoCodecs';
+  static const _kRecentApps = 'kd.recentApps';
 
   /// Smallest and largest pointer speed multiplier.
   static const double minSpeed = 0.5;
@@ -59,6 +60,7 @@ class MobilePrefs extends ChangeNotifier {
   final Set<TouchMode> _coachSeen = {};
   final Set<String> _clipboardOff = {};
   final Map<String, VideoCodec> _videoCodecs = {};
+  final Map<String, List<String>> _recentApps = {};
 
   /// Mode used when a session opens. A choice saved earlier is kept; without
   /// one the touchpad mode is used.
@@ -126,6 +128,18 @@ class MobilePrefs extends ChangeNotifier {
     }
   }
 
+  /// The applications last used on [peerId] on their own, the latest first.
+  List<String> recentAppsOf(String peerId) => _recentApps[_deviceKey(peerId)] ?? const [];
+
+  Future<void> rememberApp(String peerId, String app) async {
+    final key = _deviceKey(peerId);
+    _recentApps[key] = [
+      app,
+      ...recentAppsOf(peerId).where((other) => other != app),
+    ].take(6).toList();
+    await _store?.setString(_kRecentApps, jsonEncode(_recentApps));
+  }
+
   void _read() {
     final s = _store;
     if (s == null) return;
@@ -151,6 +165,20 @@ class MobilePrefs extends ChangeNotifier {
     _haptics = s.getBool(_kHaptics) ?? _haptics;
     _clipboardOff.addAll(s.getStringList(_kClipboardOff) ?? const []);
     _readVideoCodecs(s.getString(_kVideoCodecs));
+    _readRecentApps(s.getString(_kRecentApps));
+  }
+
+  void _readRecentApps(String? text) {
+    if (text == null) return;
+    try {
+      final json = jsonDecode(text);
+      if (json is! Map<String, dynamic>) return;
+      for (final MapEntry(:key, :value) in json.entries) {
+        if (value is List) _recentApps[key] = [...value.whereType<String>()];
+      }
+    } on FormatException {
+      // Not what this app wrote: start without them.
+    }
   }
 
   void _readVideoCodecs(String? text) {

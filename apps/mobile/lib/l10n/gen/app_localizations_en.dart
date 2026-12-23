@@ -3211,6 +3211,259 @@ class AppLocalizationsEn extends AppLocalizations {
   String get powerCountChanged => 'The number of people connected changed. Please confirm again';
 
   @override
+  String get remoteAppsTitle => 'Apps';
+
+  @override
+  String get remoteAppsOpen => 'Open app';
+
+  @override
+  String get remoteAppsSearch => 'Search apps';
+
+  @override
+  String get remoteAppsCurrent => 'On this phone';
+
+  @override
+  String get remoteAppsRecent => 'Recently used';
+
+  @override
+  String get remoteAppsRunning => 'Running';
+
+  @override
+  String get remoteAppsOthers => 'Other apps';
+
+  @override
+  String get remoteAppsNotLaunchable => 'Not running, and cannot be started from here';
+
+  @override
+  String get remoteAppsUntitled => 'Untitled window';
+
+  @override
+  String get remoteAppsNewWindow => 'New window';
+
+  @override
+  String get remoteAppsDesktop => 'Full desktop';
+
+  @override
+  String get remoteAppsDesktopHint => 'The app keeps running on the computer';
+
+  @override
+  String remoteAppsQuit(String app) {
+    return 'Quit $app';
+  }
+
+  @override
+  String remoteAppsQuitTitle(String app) {
+    return 'Quit $app?';
+  }
+
+  @override
+  String get remoteAppsQuitBody =>
+      'It closes on the computer. If something is not saved, the app may ask about it on the screen.';
+
+  @override
+  String get remoteAppsQuitConfirm => 'Quit';
+
+  @override
+  String get remoteAppsEmpty => 'No apps to open';
+
+  @override
+  String remoteAppsNoMatch(String query) {
+    return 'No app is called “$query”';
+  }
+
+  @override
+  String get remoteAppsFailed => 'Could not read the app list';
+
+  @override
+  String get remoteAppsUnavailable => 'Apps cannot be opened now';
+
+  @override
+  String remoteAppsOccupied(String name) {
+    return '$name is using a remote app';
+  }
+
+  @override
+  String get remoteAppsOccupiedUnknown => 'Another connection is using a remote app';
+
+  @override
+  String get remoteAppsOccupiedHint => 'You can open one here once that is over.';
+
+  @override
+  String get remoteAppsOccupiedTakeOver =>
+      'Choose an app to take over and open it here. That disconnects them.';
+
+  @override
+  String get remoteAppsTakeOver => 'Take over and open';
+
+  @override
+  String remoteAppsTakeOverTitle(String app) {
+    return 'Take over and open $app?';
+  }
+
+  @override
+  String remoteAppsTakeOverBody(String name) {
+    return '$name is disconnected right away and does not reconnect automatically. This computer’s windows and displays go back.';
+  }
+
+  @override
+  String remoteAppsTakingOver(String name) {
+    return 'Disconnecting $name…';
+  }
+
+  @override
+  String remoteAppsTakeOverFailed(String name, String reason) {
+    return 'Could not take over from $name: $reason';
+  }
+
+  @override
+  String remoteAppOpening(String app) {
+    return 'Opening $app…';
+  }
+
+  @override
+  String get remoteAppOpeningHint =>
+      'The computer is getting its windows ready. This can take a few seconds.';
+
+  @override
+  String remoteAppUnsupported(String reason) {
+    return 'Single apps cannot be opened: $reason';
+  }
+
+  @override
+  String remoteAppOpenFailed(String app, String reason) {
+    return '$app could not be opened: $reason';
+  }
+
+  @override
+  String remoteAppWindowFailed(String reason) {
+    return 'Could not switch windows: $reason';
+  }
+
+  @override
+  String remoteAppLeaveFailed(String reason) {
+    return 'Could not go back to the desktop: $reason';
+  }
+
+  @override
+  String remoteAppQuitFailed(String reason) {
+    return 'Could not quit the app: $reason';
+  }
+
+  @override
+  String get remoteAppWhyUnsupported =>
+      'the other computer cannot do it yet (it needs macOS 14 or later and the latest KubeDesk)';
+
+  @override
+  String get remoteAppWhyDisabled =>
+      'the other computer has not allowed virtual displays (turn on “Allow controllers to use virtual displays” in its Settings › Host security)';
+
+  @override
+  String get remoteAppWhyViewDenied => 'this connection may not view the other computer\'s screen';
+
+  @override
+  String get remoteAppWhyInputDenied => 'this connection may not control the other computer';
+
+  @override
+  String get remoteAppWhyScreenRecording =>
+      'the other computer has not given KubeDesk the Screen Recording permission (System Settings › Privacy & Security)';
+
+  @override
+  String get remoteAppWhyAccessibility =>
+      'the other computer has not given KubeDesk the Accessibility permission, so it cannot move the app\'s windows';
+
+  @override
+  String get remoteAppWhyOccupied => 'another connection is using a remote app';
+
+  @override
+  String get remoteAppWhyControl => 'you do not have control, take control first';
+
+  @override
+  String get remoteAppWhyAppNotFound => 'the app is no longer on the other computer\'s list';
+
+  @override
+  String get remoteAppWhyLaunch => 'the other computer could not open the app';
+
+  @override
+  String get remoteAppWhyNoWindow => 'the app did not open a window in time';
+
+  @override
+  String get remoteAppWhyWindowGone => 'the window is closed already';
+
+  @override
+  String get remoteAppWhyBusy =>
+      'the app\'s windows are in use by another feature of the other computer, or are still being put back; try again in a moment';
+
+  @override
+  String get remoteAppWhyCreation => 'the other computer could not create the screen';
+
+  @override
+  String get remoteAppWhyMove => 'the other computer could not move the app\'s windows';
+
+  @override
+  String get remoteAppWhyCapture => 'the other computer could not capture the app';
+
+  @override
+  String get remoteAppWhyNotActive => 'no remote app is open any more';
+
+  @override
+  String get remoteAppWhyNotAllowed => 'this connection is not allowed to do that';
+
+  @override
+  String get remoteAppWhyTimeout => 'the other computer did not finish in time, try again';
+
+  @override
+  String get remoteAppWhyOther => 'something went wrong';
+
+  @override
+  String get remoteAppNoticeBlocked => 'That tap was not on this app, so it was not sent';
+
+  @override
+  String remoteAppNoticeBlockedBy(String owner) {
+    return 'That tap landed on “$owner”, so it was not sent';
+  }
+
+  @override
+  String remoteAppNoticeForeground(String name) {
+    return '“$name” came to the front on the other computer, so keys cannot reach this app for now';
+  }
+
+  @override
+  String get remoteAppNoticeForegroundUnknown =>
+      'Another app came to the front on the other computer, so keys cannot reach this app for now';
+
+  @override
+  String remoteAppNoticeSystem(String name) {
+    return 'The other computer shows a “$name” dialog that cannot be seen here. Go back to the full desktop to see it.';
+  }
+
+  @override
+  String get remoteAppNoticeSystemUnknown =>
+      'The other computer shows a system dialog that cannot be seen here. Go back to the full desktop to see it.';
+
+  @override
+  String remoteAppEndedExited(String app) {
+    return '$app has quit on the other computer';
+  }
+
+  @override
+  String remoteAppEndedTakenOver(String name) {
+    return '$name took over the remote app';
+  }
+
+  @override
+  String get remoteAppEndedTakenOverUnknown => 'Another connection took over the remote app';
+
+  @override
+  String get remoteAppEndedHost => 'The other computer ended the remote app';
+
+  @override
+  String get remoteAppEndedDisconnected =>
+      'The connection was interrupted, so the app went back to the computer';
+
+  @override
+  String get remoteAppEndedFailed => 'The remote app stopped because of an error';
+
+  @override
   String get scanTitleAny => 'Scan QR code';
 
   @override
@@ -4612,11 +4865,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionClipHow =>
-      'This phone’s clipboard is sent when you come back to the app, when you tap the clipboard button, and before a paste shortcut. The system may show a notice when the app reads it.';
+      'This phone’s clipboard is sent when you come back to the app, when you tap Send clipboard, and before a paste shortcut. The system may show a notice when the app reads it.';
 
   @override
   String get sessionClipHowManual =>
-      'This phone’s clipboard is sent when you tap the clipboard button and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.';
+      'This phone’s clipboard is sent when you tap Send clipboard and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.';
 
   @override
   String get sessionClipImage => 'Image';

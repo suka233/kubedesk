@@ -5433,6 +5433,414 @@ abstract class AppLocalizations {
   /// **'The number of people connected changed. Please confirm again'**
   String get powerCountChanged;
 
+  /// Title of the page that lists the apps of the other computer, and the toolbar button that opens it
+  ///
+  /// In en, this message translates to:
+  /// **'Apps'**
+  String get remoteAppsTitle;
+
+  /// Entry in the menu of a device: connect and pick an app to use on the phone
+  ///
+  /// In en, this message translates to:
+  /// **'Open app'**
+  String get remoteAppsOpen;
+
+  /// No description provided for @remoteAppsSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search apps'**
+  String get remoteAppsSearch;
+
+  /// No description provided for @remoteAppsCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'On this phone'**
+  String get remoteAppsCurrent;
+
+  /// No description provided for @remoteAppsRecent.
+  ///
+  /// In en, this message translates to:
+  /// **'Recently used'**
+  String get remoteAppsRecent;
+
+  /// No description provided for @remoteAppsRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get remoteAppsRunning;
+
+  /// No description provided for @remoteAppsOthers.
+  ///
+  /// In en, this message translates to:
+  /// **'Other apps'**
+  String get remoteAppsOthers;
+
+  /// No description provided for @remoteAppsNotLaunchable.
+  ///
+  /// In en, this message translates to:
+  /// **'Not running, and cannot be started from here'**
+  String get remoteAppsNotLaunchable;
+
+  /// No description provided for @remoteAppsUntitled.
+  ///
+  /// In en, this message translates to:
+  /// **'Untitled window'**
+  String get remoteAppsUntitled;
+
+  /// No description provided for @remoteAppsNewWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'New window'**
+  String get remoteAppsNewWindow;
+
+  /// No description provided for @remoteAppsDesktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Full desktop'**
+  String get remoteAppsDesktop;
+
+  /// No description provided for @remoteAppsDesktopHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The app keeps running on the computer'**
+  String get remoteAppsDesktopHint;
+
+  /// No description provided for @remoteAppsQuit.
+  ///
+  /// In en, this message translates to:
+  /// **'Quit {app}'**
+  String remoteAppsQuit(String app);
+
+  /// No description provided for @remoteAppsQuitTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Quit {app}?'**
+  String remoteAppsQuitTitle(String app);
+
+  /// No description provided for @remoteAppsQuitBody.
+  ///
+  /// In en, this message translates to:
+  /// **'It closes on the computer. If something is not saved, the app may ask about it on the screen.'**
+  String get remoteAppsQuitBody;
+
+  /// No description provided for @remoteAppsQuitConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Quit'**
+  String get remoteAppsQuitConfirm;
+
+  /// No description provided for @remoteAppsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No apps to open'**
+  String get remoteAppsEmpty;
+
+  /// No description provided for @remoteAppsNoMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'No app is called “{query}”'**
+  String remoteAppsNoMatch(String query);
+
+  /// No description provided for @remoteAppsFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the app list'**
+  String get remoteAppsFailed;
+
+  /// No description provided for @remoteAppsUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Apps cannot be opened now'**
+  String get remoteAppsUnavailable;
+
+  /// No description provided for @remoteAppsOccupied.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is using a remote app'**
+  String remoteAppsOccupied(String name);
+
+  /// No description provided for @remoteAppsOccupiedUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Another connection is using a remote app'**
+  String get remoteAppsOccupiedUnknown;
+
+  /// No description provided for @remoteAppsOccupiedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'You can open one here once that is over.'**
+  String get remoteAppsOccupiedHint;
+
+  /// No description provided for @remoteAppsOccupiedTakeOver.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose an app to take over and open it here. That disconnects them.'**
+  String get remoteAppsOccupiedTakeOver;
+
+  /// No description provided for @remoteAppsTakeOver.
+  ///
+  /// In en, this message translates to:
+  /// **'Take over and open'**
+  String get remoteAppsTakeOver;
+
+  /// No description provided for @remoteAppsTakeOverTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Take over and open {app}?'**
+  String remoteAppsTakeOverTitle(String app);
+
+  /// No description provided for @remoteAppsTakeOverBody.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is disconnected right away and does not reconnect automatically. This computer’s windows and displays go back.'**
+  String remoteAppsTakeOverBody(String name);
+
+  /// No description provided for @remoteAppsTakingOver.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnecting {name}…'**
+  String remoteAppsTakingOver(String name);
+
+  /// No description provided for @remoteAppsTakeOverFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not take over from {name}: {reason}'**
+  String remoteAppsTakeOverFailed(String name, String reason);
+
+  /// No description provided for @remoteAppOpening.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening {app}…'**
+  String remoteAppOpening(String app);
+
+  /// No description provided for @remoteAppOpeningHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The computer is getting its windows ready. This can take a few seconds.'**
+  String get remoteAppOpeningHint;
+
+  /// No description provided for @remoteAppUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Single apps cannot be opened: {reason}'**
+  String remoteAppUnsupported(String reason);
+
+  /// No description provided for @remoteAppOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'{app} could not be opened: {reason}'**
+  String remoteAppOpenFailed(String app, String reason);
+
+  /// No description provided for @remoteAppWindowFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not switch windows: {reason}'**
+  String remoteAppWindowFailed(String reason);
+
+  /// No description provided for @remoteAppLeaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not go back to the desktop: {reason}'**
+  String remoteAppLeaveFailed(String reason);
+
+  /// No description provided for @remoteAppQuitFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not quit the app: {reason}'**
+  String remoteAppQuitFailed(String reason);
+
+  /// No description provided for @remoteAppWhyUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer cannot do it yet (it needs macOS 14 or later and the latest KubeDesk)'**
+  String get remoteAppWhyUnsupported;
+
+  /// No description provided for @remoteAppWhyDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer has not allowed virtual displays (turn on “Allow controllers to use virtual displays” in its Settings › Host security)'**
+  String get remoteAppWhyDisabled;
+
+  /// No description provided for @remoteAppWhyViewDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'this connection may not view the other computer\'s screen'**
+  String get remoteAppWhyViewDenied;
+
+  /// No description provided for @remoteAppWhyInputDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'this connection may not control the other computer'**
+  String get remoteAppWhyInputDenied;
+
+  /// No description provided for @remoteAppWhyScreenRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer has not given KubeDesk the Screen Recording permission (System Settings › Privacy & Security)'**
+  String get remoteAppWhyScreenRecording;
+
+  /// No description provided for @remoteAppWhyAccessibility.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer has not given KubeDesk the Accessibility permission, so it cannot move the app\'s windows'**
+  String get remoteAppWhyAccessibility;
+
+  /// No description provided for @remoteAppWhyOccupied.
+  ///
+  /// In en, this message translates to:
+  /// **'another connection is using a remote app'**
+  String get remoteAppWhyOccupied;
+
+  /// No description provided for @remoteAppWhyControl.
+  ///
+  /// In en, this message translates to:
+  /// **'you do not have control, take control first'**
+  String get remoteAppWhyControl;
+
+  /// No description provided for @remoteAppWhyAppNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'the app is no longer on the other computer\'s list'**
+  String get remoteAppWhyAppNotFound;
+
+  /// No description provided for @remoteAppWhyLaunch.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer could not open the app'**
+  String get remoteAppWhyLaunch;
+
+  /// No description provided for @remoteAppWhyNoWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'the app did not open a window in time'**
+  String get remoteAppWhyNoWindow;
+
+  /// No description provided for @remoteAppWhyWindowGone.
+  ///
+  /// In en, this message translates to:
+  /// **'the window is closed already'**
+  String get remoteAppWhyWindowGone;
+
+  /// No description provided for @remoteAppWhyBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'the app\'s windows are in use by another feature of the other computer, or are still being put back; try again in a moment'**
+  String get remoteAppWhyBusy;
+
+  /// No description provided for @remoteAppWhyCreation.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer could not create the screen'**
+  String get remoteAppWhyCreation;
+
+  /// No description provided for @remoteAppWhyMove.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer could not move the app\'s windows'**
+  String get remoteAppWhyMove;
+
+  /// No description provided for @remoteAppWhyCapture.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer could not capture the app'**
+  String get remoteAppWhyCapture;
+
+  /// No description provided for @remoteAppWhyNotActive.
+  ///
+  /// In en, this message translates to:
+  /// **'no remote app is open any more'**
+  String get remoteAppWhyNotActive;
+
+  /// No description provided for @remoteAppWhyNotAllowed.
+  ///
+  /// In en, this message translates to:
+  /// **'this connection is not allowed to do that'**
+  String get remoteAppWhyNotAllowed;
+
+  /// No description provided for @remoteAppWhyTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'the other computer did not finish in time, try again'**
+  String get remoteAppWhyTimeout;
+
+  /// No description provided for @remoteAppWhyOther.
+  ///
+  /// In en, this message translates to:
+  /// **'something went wrong'**
+  String get remoteAppWhyOther;
+
+  /// No description provided for @remoteAppNoticeBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'That tap was not on this app, so it was not sent'**
+  String get remoteAppNoticeBlocked;
+
+  /// No description provided for @remoteAppNoticeBlockedBy.
+  ///
+  /// In en, this message translates to:
+  /// **'That tap landed on “{owner}”, so it was not sent'**
+  String remoteAppNoticeBlockedBy(String owner);
+
+  /// No description provided for @remoteAppNoticeForeground.
+  ///
+  /// In en, this message translates to:
+  /// **'“{name}” came to the front on the other computer, so keys cannot reach this app for now'**
+  String remoteAppNoticeForeground(String name);
+
+  /// No description provided for @remoteAppNoticeForegroundUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Another app came to the front on the other computer, so keys cannot reach this app for now'**
+  String get remoteAppNoticeForegroundUnknown;
+
+  /// No description provided for @remoteAppNoticeSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer shows a “{name}” dialog that cannot be seen here. Go back to the full desktop to see it.'**
+  String remoteAppNoticeSystem(String name);
+
+  /// No description provided for @remoteAppNoticeSystemUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer shows a system dialog that cannot be seen here. Go back to the full desktop to see it.'**
+  String get remoteAppNoticeSystemUnknown;
+
+  /// No description provided for @remoteAppEndedExited.
+  ///
+  /// In en, this message translates to:
+  /// **'{app} has quit on the other computer'**
+  String remoteAppEndedExited(String app);
+
+  /// No description provided for @remoteAppEndedTakenOver.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} took over the remote app'**
+  String remoteAppEndedTakenOver(String name);
+
+  /// No description provided for @remoteAppEndedTakenOverUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Another connection took over the remote app'**
+  String get remoteAppEndedTakenOverUnknown;
+
+  /// No description provided for @remoteAppEndedHost.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer ended the remote app'**
+  String get remoteAppEndedHost;
+
+  /// No description provided for @remoteAppEndedDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection was interrupted, so the app went back to the computer'**
+  String get remoteAppEndedDisconnected;
+
+  /// No description provided for @remoteAppEndedFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The remote app stopped because of an error'**
+  String get remoteAppEndedFailed;
+
   /// Title of the scanner page when no camera preview is shown.
   ///
   /// In en, this message translates to:
@@ -7902,13 +8310,13 @@ abstract class AppLocalizations {
   /// No description provided for @sessionClipHow.
   ///
   /// In en, this message translates to:
-  /// **'This phone’s clipboard is sent when you come back to the app, when you tap the clipboard button, and before a paste shortcut. The system may show a notice when the app reads it.'**
+  /// **'This phone’s clipboard is sent when you come back to the app, when you tap Send clipboard, and before a paste shortcut. The system may show a notice when the app reads it.'**
   String get sessionClipHow;
 
   /// No description provided for @sessionClipHowManual.
   ///
   /// In en, this message translates to:
-  /// **'This phone’s clipboard is sent when you tap the clipboard button and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.'**
+  /// **'This phone’s clipboard is sent when you tap Send clipboard and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.'**
   String get sessionClipHowManual;
 
   /// No description provided for @sessionClipImage.

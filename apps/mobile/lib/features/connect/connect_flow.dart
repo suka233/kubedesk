@@ -38,15 +38,19 @@ abstract final class ConnectFlow {
   ///
   /// With [replaceCurrentRoute] the session page replaces the route [context]
   /// belongs to (used by the scanner, so going back from the session returns
-  /// to where the scanner was opened from).
+  /// to where the scanner was opened from). With [openApps] the session starts with the list
+  /// of applications.
   static Future<void> run(
     BuildContext context,
     ConnectRequest request, {
     bool replaceCurrentRoute = false,
+    bool openApps = false,
   }) async {
     final open = OpenSessions.instance.of(request.peerId);
     if (open != null && !running.value) {
-      unawaited(AppRoutes.showSession(context, open, replace: replaceCurrentRoute));
+      unawaited(
+        AppRoutes.showSession(context, open, replace: replaceCurrentRoute, openApps: openApps),
+      );
       return;
     }
     await _drive(
@@ -55,6 +59,7 @@ abstract final class ConnectFlow {
       KubeDeskClient.instance.beginConnect,
       replaceCurrentRoute: replaceCurrentRoute,
       byDeviceId: true,
+      openApps: openApps,
     );
   }
 
@@ -106,6 +111,7 @@ abstract final class ConnectFlow {
     bool replaceCurrentRoute = false,
     bool byDeviceId = false,
     OpenSession? replaces,
+    bool openApps = false,
   }) async {
     if (running.value) return;
     running.value = true;
@@ -152,6 +158,7 @@ abstract final class ConnectFlow {
                 session,
                 request: byDeviceId ? _repeatable(request) : null,
                 replace: replaceCurrentRoute,
+                openApps: openApps,
               ),
             );
           }

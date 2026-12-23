@@ -32,12 +32,17 @@ class MyDevicesSection extends StatefulWidget {
   const MyDevicesSection({
     super.key,
     required this.onConnect,
+    this.onOpenApp,
     this.gap = KdTokens.s24,
     this.now,
   });
 
   /// Starts a connection to the device with this ID.
   final ValueChanged<String> onConnect;
+
+  /// Connects to the device with this ID to pick an application to use on the phone; null
+  /// leaves the entry out.
+  final ValueChanged<String>? onOpenApp;
 
   /// Space below the section, drawn only while the section shows something.
   final double gap;
@@ -364,6 +369,12 @@ class _MyDevicesSectionState extends State<MyDevicesSection> {
             now: clock,
             canRemove: _owns(d),
             onTap: () => widget.onConnect(d.id),
+            onOpenApp:
+                widget.onOpenApp == null ||
+                    d.isLocal ||
+                    devicePlatformFromName(d.platform) != DevicePlatform.macos
+                ? null
+                : () => widget.onOpenApp!(d.id),
             onRemove: (name) => unawaited(_remove(d, name)),
           ),
         if (capped)
@@ -472,7 +483,7 @@ class _ErrorBanner extends StatelessWidget {
 }
 
 /// What the "..." sheet of a device can do.
-enum _DeviceAction { forgetPassword, remove }
+enum _DeviceAction { openApp, forgetPassword, remove }
 
 class _DeviceRow extends StatelessWidget {
   const _DeviceRow({
@@ -481,6 +492,7 @@ class _DeviceRow extends StatelessWidget {
     required this.now,
     required this.canRemove,
     required this.onTap,
+    required this.onOpenApp,
     required this.onRemove,
   });
 
@@ -490,6 +502,9 @@ class _DeviceRow extends StatelessWidget {
   /// The user owns the device, so it can be taken out of the list.
   final bool canRemove;
   final VoidCallback onTap;
+
+  /// Null when the device cannot show single applications.
+  final VoidCallback? onOpenApp;
 
   /// Takes the device out of the list; gets the name the row shows.
   final ValueChanged<String> onRemove;
@@ -579,6 +594,7 @@ class _DeviceRow extends StatelessWidget {
         _DeviceMenuButton(
           peerId: device.id,
           name: title,
+          onOpenApp: onOpenApp,
           onRemove: canRemove ? () => onRemove(title) : null,
         ),
         if (connectable)
@@ -642,14 +658,22 @@ class _LocalTag extends StatelessWidget {
   }
 }
 
-/// The "..." button of a device. It shows when there is something to do: take the device out of
-/// My devices (the user owns it), or forget the password saved for it. Looks again whenever
-/// [SavedPasswords.changes] fires.
+/// The "..." button of a device. It shows when there is something to do: open an application of
+/// it, take the device out of My devices (the user owns it), or forget the password saved for
+/// it. Looks again whenever [SavedPasswords.changes] fires.
 class _DeviceMenuButton extends StatefulWidget {
-  const _DeviceMenuButton({required this.peerId, required this.name, required this.onRemove});
+  const _DeviceMenuButton({
+    required this.peerId,
+    required this.name,
+    required this.onOpenApp,
+    required this.onRemove,
+  });
 
   final String peerId;
   final String name;
+
+  /// Null when the device cannot show single applications.
+  final VoidCallback? onOpenApp;
 
   /// Null when the user does not own the device.
   final VoidCallback? onRemove;
@@ -689,6 +713,13 @@ class _DeviceMenuButtonState extends State<_DeviceMenuButton> {
         padding: const EdgeInsets.fromLTRB(KdTokens.s16, 0, KdTokens.s16, KdTokens.s16),
         child: KdListGroup(
           children: [
+            if (widget.onOpenApp != null)
+              KdNavRow(
+                key: const ValueKey('action-open-app'),
+                icon: Icons.web_asset_rounded,
+                title: l.remoteAppsOpen,
+                onTap: () => Navigator.pop(sheet, _DeviceAction.openApp),
+              ),
             if (_saved)
               KdNavRow(
                 key: const ValueKey('action-forget-password'),
@@ -711,6 +742,8 @@ class _DeviceMenuButtonState extends State<_DeviceMenuButton> {
     );
     if (!mounted) return;
     switch (action) {
+      case _DeviceAction.openApp:
+        widget.onOpenApp?.call();
       case _DeviceAction.forgetPassword:
         await forgetSavedPassword(context, peerId: widget.peerId, name: widget.name);
       case _DeviceAction.remove:
@@ -722,7 +755,9 @@ class _DeviceMenuButtonState extends State<_DeviceMenuButton> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_saved && widget.onRemove == null) return const SizedBox.shrink();
+    if (!_saved && widget.onOpenApp == null && widget.onRemove == null) {
+      return const SizedBox.shrink();
+    }
     return KdIconButton(
       key: const ValueKey('device-more'),
       icon: Icons.more_horiz_rounded,

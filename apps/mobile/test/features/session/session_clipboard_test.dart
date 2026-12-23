@@ -559,26 +559,20 @@ void main() {
       await _letNotesGo(tester);
     });
 
-    testWidgets('the whole bar still fits a narrow phone with every button', (tester) async {
-      _Phone(tester);
+    testWidgets('a narrow phone has it in the options sheet', (tester) async {
+      _Phone(tester).copyText('hello desk');
       final s = _session();
+      final events = _record(s);
       await _pump(tester, s, size: kSmallPhone);
-      // Zoom the picture so that its reset button joins the others.
-      final a = await tester.startGesture(const Offset(130, 300), pointer: 1);
-      final b = await tester.startGesture(const Offset(190, 300), pointer: 2);
-      for (var i = 0; i < 8; i++) {
-        await a.moveBy(const Offset(-10, 0));
-        await b.moveBy(const Offset(10, 0));
-      }
-      await a.up();
-      await b.up();
-      await tester.pump();
-      expect(find.byTooltip('Fit to screen'), findsOneWidget);
-      expect(_sendButton, findsOneWidget);
-      expect(tester.takeException(), isNull);
-      final bar = tester.getRect(find.byKey(const ValueKey('expanded')));
-      expect(bar.left, greaterThanOrEqualTo(0));
-      expect(bar.right, lessThanOrEqualTo(kSmallPhone.width));
+      expect(_sendButton, findsNothing);
+      await _openMore(tester);
+      final row = find.byKey(const ValueKey('session-send-clipboard'));
+      await _scrollTo(tester, row);
+      await tester.tap(row);
+      await _settle(tester);
+      expect(_sent(events).map((e) => e.summary), ['hello desk']);
+      expect(find.text('Clipboard sent to the computer'), findsOneWidget);
+      await _letNotesGo(tester);
     });
   });
 
@@ -1061,7 +1055,7 @@ void main() {
         await _openMore(tester);
         await _scrollTo(tester, find.byKey(const ValueKey('session-clipboard-how')));
         expect(find.textContaining('come back to the app'), findsNothing);
-        expect(find.textContaining('when you tap the clipboard button'), findsOneWidget);
+        expect(find.textContaining('when you tap Send clipboard'), findsOneWidget);
         expect(find.textContaining('iOS asks you to allow'), findsOneWidget);
       } finally {
         debugDefaultTargetPlatformOverride = null;

@@ -62,21 +62,30 @@ abstract final class AppRoutes {
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const HostEntryPage()));
 
   /// Adds [session] to the open sessions and shows its remote screen; [request] is how to
-  /// connect to it again. Completes when the session page is left.
+  /// connect to it again. Completes when the session page is left. [openApps] starts with the
+  /// list of applications.
   static Future<void> openSession(
     BuildContext context,
     RemoteSession session, {
     ConnectRequest? request,
     bool replace = false,
+    bool openApps = false,
   }) {
     final open = OpenSessions.instance.add(session, request: request);
-    return showSession(context, open, replace: replace);
+    return showSession(context, open, replace: replace, openApps: openApps);
   }
 
   /// Shows the remote screen of [open]: in the session page that is there already, else in a
-  /// new one, which takes the place of the current route with [replace].
-  static Future<void> showSession(BuildContext context, OpenSession open, {bool replace = false}) {
+  /// new one, which takes the place of the current route with [replace]. A new page starts with
+  /// the list of applications with [openApps].
+  static Future<void> showSession(
+    BuildContext context,
+    OpenSession open, {
+    bool replace = false,
+    bool openApps = false,
+  }) {
     final navigator = Navigator.of(context);
+    open.appsWanted = openApps;
     OpenSessions.instance.show(open);
     final there = _sessionRoute;
     if (there != null && there.isActive) {

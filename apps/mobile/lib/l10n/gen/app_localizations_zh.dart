@@ -3021,6 +3021,248 @@ class AppLocalizationsZh extends AppLocalizations {
   String get powerCountChanged => '连接的人数有变化，请再确认一次';
 
   @override
+  String get remoteAppsTitle => '应用';
+
+  @override
+  String get remoteAppsOpen => '打开应用';
+
+  @override
+  String get remoteAppsSearch => '搜索应用';
+
+  @override
+  String get remoteAppsCurrent => '正在手机上使用';
+
+  @override
+  String get remoteAppsRecent => '最近用过';
+
+  @override
+  String get remoteAppsRunning => '正在运行';
+
+  @override
+  String get remoteAppsOthers => '其他应用';
+
+  @override
+  String get remoteAppsNotLaunchable => '没在运行，也不能从这里启动';
+
+  @override
+  String get remoteAppsUntitled => '无标题窗口';
+
+  @override
+  String get remoteAppsNewWindow => '新建窗口';
+
+  @override
+  String get remoteAppsDesktop => '回到完整桌面';
+
+  @override
+  String get remoteAppsDesktopHint => '应用会继续在电脑上运行';
+
+  @override
+  String remoteAppsQuit(String app) {
+    return '退出 $app';
+  }
+
+  @override
+  String remoteAppsQuitTitle(String app) {
+    return '退出 $app？';
+  }
+
+  @override
+  String get remoteAppsQuitBody => '电脑上的这个应用会关闭。有没保存的内容时，它可能会在画面里询问。';
+
+  @override
+  String get remoteAppsQuitConfirm => '退出';
+
+  @override
+  String get remoteAppsEmpty => '没有可以打开的应用';
+
+  @override
+  String remoteAppsNoMatch(String query) {
+    return '没有叫「$query」的应用';
+  }
+
+  @override
+  String get remoteAppsFailed => '没能读取应用清单';
+
+  @override
+  String get remoteAppsUnavailable => '现在不能打开应用';
+
+  @override
+  String remoteAppsOccupied(String name) {
+    return '$name 正在使用远程应用';
+  }
+
+  @override
+  String get remoteAppsOccupiedUnknown => '另一个连接正在使用远程应用';
+
+  @override
+  String get remoteAppsOccupiedHint => '等对方用完，才能在这里打开应用。';
+
+  @override
+  String get remoteAppsOccupiedTakeOver => '点一个应用，就能接管并在手机上打开，对方会断开。';
+
+  @override
+  String get remoteAppsTakeOver => '接管并打开';
+
+  @override
+  String remoteAppsTakeOverTitle(String app) {
+    return '接管并打开 $app？';
+  }
+
+  @override
+  String remoteAppsTakeOverBody(String name) {
+    return '$name 会立刻断开，也不会自动重连。这台电脑的窗口和显示器会恢复原样。';
+  }
+
+  @override
+  String remoteAppsTakingOver(String name) {
+    return '正在断开 $name…';
+  }
+
+  @override
+  String remoteAppsTakeOverFailed(String name, String reason) {
+    return '没能从 $name 接管：$reason';
+  }
+
+  @override
+  String remoteAppOpening(String app) {
+    return '正在打开 $app…';
+  }
+
+  @override
+  String get remoteAppOpeningHint => '电脑正在准备它的窗口，可能要几秒。';
+
+  @override
+  String remoteAppUnsupported(String reason) {
+    return '不能单独打开应用：$reason';
+  }
+
+  @override
+  String remoteAppOpenFailed(String app, String reason) {
+    return '没能打开 $app：$reason';
+  }
+
+  @override
+  String remoteAppWindowFailed(String reason) {
+    return '没能切换窗口：$reason';
+  }
+
+  @override
+  String remoteAppLeaveFailed(String reason) {
+    return '没能回到完整桌面：$reason';
+  }
+
+  @override
+  String remoteAppQuitFailed(String reason) {
+    return '没能退出应用：$reason';
+  }
+
+  @override
+  String get remoteAppWhyUnsupported => '对方电脑还不支持（需要 macOS 14 或更高版本，并更新 KubeDesk）';
+
+  @override
+  String get remoteAppWhyDisabled => '对方没有允许使用虚拟显示器（请在对方的「设置 › 被控端安全」里打开「允许控制端使用虚拟显示器」）';
+
+  @override
+  String get remoteAppWhyViewDenied => '这个连接没有查看对方屏幕的权限';
+
+  @override
+  String get remoteAppWhyInputDenied => '这个连接没有操控对方电脑的权限';
+
+  @override
+  String get remoteAppWhyScreenRecording => '对方电脑没有给 KubeDesk「屏幕录制」权限（系统设置 › 隐私与安全性）';
+
+  @override
+  String get remoteAppWhyAccessibility => '对方电脑没有给 KubeDesk「辅助功能」权限，没法移动应用的窗口';
+
+  @override
+  String get remoteAppWhyOccupied => '另一个连接正在使用远程应用';
+
+  @override
+  String get remoteAppWhyControl => '你没有控制权，请先接手控制';
+
+  @override
+  String get remoteAppWhyAppNotFound => '这个应用已经不在对方的应用清单里了';
+
+  @override
+  String get remoteAppWhyLaunch => '对方电脑没能打开这个应用';
+
+  @override
+  String get remoteAppWhyNoWindow => '应用没有及时打开窗口';
+
+  @override
+  String get remoteAppWhyWindowGone => '这个窗口已经关闭了';
+
+  @override
+  String get remoteAppWhyBusy => '这个应用的窗口正被对方电脑上的别的功能占用，或还在还原，请稍后再试';
+
+  @override
+  String get remoteAppWhyCreation => '对方电脑没能创建虚拟屏';
+
+  @override
+  String get remoteAppWhyMove => '对方电脑没能移动应用的窗口';
+
+  @override
+  String get remoteAppWhyCapture => '对方电脑没能采集应用的画面';
+
+  @override
+  String get remoteAppWhyNotActive => '已经没有在用的远程应用了';
+
+  @override
+  String get remoteAppWhyNotAllowed => '这个连接没有这个权限';
+
+  @override
+  String get remoteAppWhyTimeout => '对方电脑没有及时完成，请再试一次';
+
+  @override
+  String get remoteAppWhyOther => '出了点问题';
+
+  @override
+  String get remoteAppNoticeBlocked => '点到了不属于这个应用的地方，没有发出去';
+
+  @override
+  String remoteAppNoticeBlockedBy(String owner) {
+    return '点到了「$owner」的窗口，没有发出去';
+  }
+
+  @override
+  String remoteAppNoticeForeground(String name) {
+    return '对方电脑上「$name」跑到了前台，键盘输入暂时发不到这个应用';
+  }
+
+  @override
+  String get remoteAppNoticeForegroundUnknown => '对方电脑上有别的应用跑到了前台，键盘输入暂时发不到这个应用';
+
+  @override
+  String remoteAppNoticeSystem(String name) {
+    return '对方电脑弹出了「$name」对话框，在这里看不到，回到完整桌面可以处理';
+  }
+
+  @override
+  String get remoteAppNoticeSystemUnknown => '对方电脑弹出了系统对话框，在这里看不到，回到完整桌面可以处理';
+
+  @override
+  String remoteAppEndedExited(String app) {
+    return '对方电脑上的 $app 已退出';
+  }
+
+  @override
+  String remoteAppEndedTakenOver(String name) {
+    return '$name 接管了远程应用';
+  }
+
+  @override
+  String get remoteAppEndedTakenOverUnknown => '另一个连接接管了远程应用';
+
+  @override
+  String get remoteAppEndedHost => '对方电脑结束了远程应用';
+
+  @override
+  String get remoteAppEndedDisconnected => '连接中断过，应用已回到电脑上';
+
+  @override
+  String get remoteAppEndedFailed => '远程应用出错，已结束';
+
+  @override
   String get scanTitleAny => '扫描二维码';
 
   @override
@@ -4341,10 +4583,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionClipOnSummary => '已开启。文字和图片双向复制。';
 
   @override
-  String get sessionClipHow => '手机剪贴板会在你回到 App、点工具栏的剪贴板按钮、发送粘贴快捷键之前发给电脑。读取时系统可能弹出提示。';
+  String get sessionClipHow => '手机剪贴板会在你回到 App、点「发送剪贴板」、发送粘贴快捷键之前发给电脑。读取时系统可能弹出提示。';
 
   @override
-  String get sessionClipHowManual => '手机剪贴板会在你点工具栏的剪贴板按钮、发送粘贴快捷键之前发给电脑。App 每次读取剪贴板时，iOS 都会请你确认。';
+  String get sessionClipHowManual => '手机剪贴板会在你点「发送剪贴板」、发送粘贴快捷键之前发给电脑。App 每次读取剪贴板时，iOS 都会请你确认。';
 
   @override
   String get sessionClipImage => '图片';

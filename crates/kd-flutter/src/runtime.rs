@@ -4835,6 +4835,7 @@ async fn session_loop(
         session.view_only() || !session.permissions().contains(&kd_sdk::Permission::Input);
     let mut set_initial_view_only = view_only && !session.view_only();
     let mut assistance = assistance::State::default();
+    let mut sound = JoinSet::new();
     let mut background = false;
     let mut reason = "remote".to_owned();
     let mut disconnected_by = None;
@@ -4966,7 +4967,7 @@ async fn session_loop(
                 .find(|display| display.primary)
                 .or(inventory.first())
                 .map_or(0, |display| display.id);
-            assistance = assistance::State::default();
+            assistance = assistance.carried_over(&session);
             assistance.emit(&id);
             emit(NativeEvent {
                 kind: "reconnected".into(),
@@ -5001,8 +5002,11 @@ async fn session_loop(
                 let _ = reply.send(Ok(()));
             }
             reason = "remote".into();
+            sound = JoinSet::new();
             if background {
                 let _ = until_close!(session.set_video_paused(true));
+            } else {
+                assistance.follow_background(&session, false, &mut sound);
             }
         }
         if std::mem::take(&mut set_initial_view_only) {
@@ -5109,6 +5113,9 @@ async fn session_loop(
                             }
                         }
                     } else {
+                        if request.kind == "audio" {
+                            sound.detach_all();
+                        }
                         let result = until_close!(assistance.apply(&session, request));
                         // An earlier part of an operation may have succeeded even
                         // when its later step returned an error.
@@ -5124,9 +5131,9 @@ async fn session_loop(
                             release(&session, &mut keys, &mut buttons).await?;
                         }
                         session.set_video_paused(background).await?;
-                        assistance.set_background(&session, background).await
+                        Ok(())
                     });
-                    assistance.emit(&id);
+                    assistance.follow_background(&session, background, &mut sound);
                     let _ = reply.send(result);
                     continue;
                 }
@@ -5376,6 +5383,10 @@ async fn session_loop(
                     textures.reconcile(&session, &presentation, &id, match_gate.current()).await;
                 }
                 let _ = reply.send(result);
+            }
+            Some(Ok(Some(audible))) = sound.join_next() => {
+                assistance.audio_enabled = audible;
+                assistance.emit(&id);
             }
             Some((generation, action, reply, outcome)) = match_jobs.next(), if !match_jobs.is_empty() => {
                 if generation != match_gate.current() {
@@ -6727,6 +6738,37 @@ mod tests {
         }
     }
 
+    /// A tone on the host, and on the viewer the number of frames played and the last peak.
+    #[derive(Default)]
+    struct Tone(Arc<(AtomicU64, AtomicU64)>);
+    impl kd_sdk::AudioBackend for Tone {
+        fn capture(&self) -> kd_assist::Result<kd_sdk::AudioCapture> {
+            let (frames, receiver) = mpsc::channel(3);
+            std::thread::spawn(move || {
+                let tone: Vec<f32> = (0..kd_assist::audio::FRAME_SAMPLES)
+                    .map(|sample| (sample as f32 * 0.03).sin() * 0.4)
+                    .collect();
+                while frames.blocking_send(tone.clone()).is_ok() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+            Ok(kd_sdk::AudioCapture::from_receiver(receiver))
+        }
+        fn playback(&self) -> kd_assist::Result<Box<dyn kd_sdk::Playback>> {
+            Ok(Box::new(Self(self.0.clone())))
+        }
+    }
+    impl kd_sdk::Playback for Tone {
+        fn push(&self, samples: &[f32]) -> kd_assist::Result<()> {
+            let peak = samples
+                .iter()
+                .fold(0_f32, |peak, sample| peak.max(sample.abs()));
+            self.0.1.store((peak * 1000.0) as u64, Ordering::Relaxed);
+            self.0.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
     unsafe extern "C" fn register() -> i64 {
         let id = NEXT_TEXTURE.fetch_add(1, Ordering::Relaxed) as i64;
         assert!(REGISTERED_TEXTURES.lock().unwrap().insert(id));
@@ -6876,6 +6918,7 @@ mod tests {
         let viewer_dir = tempfile::tempdir().unwrap();
         kd_sdk::run(async {
             let system = Arc::new(RestartSystem::default());
+            let speaker = Arc::new(Tone::default());
             let resized = Arc::new(AtomicBool::new(false));
             let host_node = KubeDesk::builder()
                 .data_dir(host_dir.path())
@@ -6890,6 +6933,7 @@ mod tests {
                         pattern: true,
                         assistance: kd_sdk::AssistanceOptions {
                             system: system.clone(),
+                            audio: Arc::new(Tone::default()),
                             camera: Some(Arc::new(kd_sdk::SyntheticCamera)),
                             ..Default::default()
                         },
@@ -6913,6 +6957,18 @@ mod tests {
                 .unwrap();
             let sessions = Sessions::default();
             let features = FeatureRegistry::default();
+            let mut options = connect_options(
+                "native-test",
+                None,
+                "direct",
+                false,
+                false,
+                String::new(),
+                false,
+                None,
+            )
+            .unwrap();
+            options.audio = speaker.clone();
             let info = open_session(
                 viewer,
                 Target::Peer {
@@ -6920,17 +6976,7 @@ mod tests {
                     password: None,
                     remember_password: false,
                 },
-                connect_options(
-                    "native-test",
-                    None,
-                    "direct",
-                    false,
-                    false,
-                    String::new(),
-                    false,
-                    None,
-                )
-                .unwrap(),
+                options,
                 sessions.clone(),
                 features.clone(),
                 viewer_dir.path().into(),
@@ -7179,6 +7225,39 @@ mod tests {
                 sender.send((option, reply, 0)).await.unwrap();
                 received.await.unwrap().unwrap();
             }
+            // The sound that the user turns on comes back with every session below, as loud.
+            let mut sound = command("assistance");
+            sound.text = r#"{"kind":"audio","enabled":true,"volume":0.25}"#.into();
+            let (reply, received) = oneshot::channel();
+            sender.send((sound, reply, 0)).await.unwrap();
+            received.await.unwrap().unwrap();
+            let frames_played = || {
+                TEST_EVENTS.with(|events| {
+                    let events = events.borrow();
+                    let state = events
+                        .iter()
+                        .rfind(|event| {
+                            event.kind == "assistance" && event.session_id == info.session_id
+                        })
+                        .unwrap();
+                    let state: serde_json::Value = serde_json::from_str(&state.text).unwrap();
+                    assert_eq!(state["audio_enabled"], true);
+                    assert_eq!(state["volume"], 0.25);
+                });
+                speaker.0.0.load(Ordering::Relaxed)
+            };
+            let hear = async || {
+                let before = frames_played();
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while frames_played() < before + 10 {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("there is no sound");
+                assert!((20..200).contains(&speaker.0.1.load(Ordering::Relaxed)));
+            };
+            hear().await;
             let restart = || {
                 let mut request = command("assistance");
                 request.text = r#"{"kind":"restart","reconnect":true}"#.into();
@@ -7208,6 +7287,7 @@ mod tests {
                 pattern: true,
                 assistance: kd_sdk::AssistanceOptions {
                     system: system.clone(),
+                    audio: Arc::new(Tone::default()),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -7256,7 +7336,10 @@ mod tests {
                 assert!(frame > reconnect);
             });
 
-            // A session in the background that loses its connection comes back without a picture.
+            hear().await;
+
+            // A session in the background that loses its connection comes back without a picture
+            // and without sound.
             let background = async |down| {
                 let mut request = command("background");
                 request.down = down;
@@ -7298,9 +7381,12 @@ mod tests {
             .expect("the lost session did not come back");
             tokio::time::sleep(Duration::from_millis(500)).await;
             let paused = SUBMITTED.load(Ordering::Relaxed);
+            let silent = frames_played();
             tokio::time::sleep(Duration::from_secs(1)).await;
             assert_eq!(SUBMITTED.load(Ordering::Relaxed), paused);
+            assert_eq!(frames_played(), silent);
             background(false).await;
+            hear().await;
             tokio::time::timeout(Duration::from_secs(5), async {
                 while SUBMITTED.load(Ordering::Relaxed) < paused + 10 {
                     tokio::time::sleep(Duration::from_millis(20)).await;

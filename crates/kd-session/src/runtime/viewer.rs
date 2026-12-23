@@ -1857,7 +1857,7 @@ impl ViewerSession {
                                 let _ = self.session.events.send(SessionEvent::AppViewBadge(badge));
                             }
                         }
-                        Some(Payload::AppViewCaret(caret)) if ready.negotiated.app_view_input_details => {
+                        Some(Payload::AppViewCaret(caret)) if ready.negotiated.app_view_input_details || ready.negotiated.app_view_single_display => {
                             if self.grants.borrow().contains(&Permission::View)
                                 && self.grants.borrow().contains(&Permission::Input)
                                 && self.app_view_caret_is_current(&caret)

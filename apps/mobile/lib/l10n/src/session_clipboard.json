@@ -60,12 +60,12 @@
     "zh": "已开启。文字和图片双向复制。"
   },
   "sessionClipHow": {
-    "en": "This phone’s clipboard is sent when you come back to the app, when you tap the clipboard button, and before a paste shortcut. The system may show a notice when the app reads it.",
-    "zh": "手机剪贴板会在你回到 App、点工具栏的剪贴板按钮、发送粘贴快捷键之前发给电脑。读取时系统可能弹出提示。"
+    "en": "This phone’s clipboard is sent when you come back to the app, when you tap Send clipboard, and before a paste shortcut. The system may show a notice when the app reads it.",
+    "zh": "手机剪贴板会在你回到 App、点「发送剪贴板」、发送粘贴快捷键之前发给电脑。读取时系统可能弹出提示。"
   },
   "sessionClipHowManual": {
-    "en": "This phone’s clipboard is sent when you tap the clipboard button and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.",
-    "zh": "手机剪贴板会在你点工具栏的剪贴板按钮、发送粘贴快捷键之前发给电脑。App 每次读取剪贴板时，iOS 都会请你确认。"
+    "en": "This phone’s clipboard is sent when you tap Send clipboard and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.",
+    "zh": "手机剪贴板会在你点「发送剪贴板」、发送粘贴快捷键之前发给电脑。App 每次读取剪贴板时，iOS 都会请你确认。"
   },
   "sessionClipImage": {
     "en": "Image",

@@ -11,6 +11,7 @@ import '../chat/chat_unread.dart';
 import '../collab/session_collab.dart';
 import '../collab/session_follow.dart';
 import '../collab/session_ink.dart';
+import '../remote_app/remote_app_controller.dart';
 import '../workspace/workspace_controller.dart';
 import 'remote_keys.dart';
 import 'session_camera.dart';
@@ -73,6 +74,8 @@ class OpenSession extends ChangeNotifier {
       initialCursor: _remotePointer,
       onHaptic: _onHaptic,
     )..viewOnly = inputBlocked;
+    final appView = secondScreen ? null : session.appViewAccess;
+    apps = appView == null ? null : RemoteAppController(appView, peerId: session.peerId);
     collab = SessionCollab.of(session)
       ?..addListener(syncPointer)
       ..onBlocked = _onCollabBlocked;
@@ -88,13 +91,13 @@ class OpenSession extends ChangeNotifier {
             live: live,
             view: view,
             engine: engine,
-            followsHere: () => !inWorkspace,
+            followsHere: () => !inWorkspace && !inApp,
           );
     ink = SessionInk.of(
       session,
       collab: collab,
       shownDisplay: () => live.currentDisplay?.id,
-      canSee: () => !inWorkspace,
+      canSee: () => !inWorkspace && !inApp,
     );
     syncPointer();
 
@@ -147,6 +150,13 @@ class OpenSession extends ChangeNotifier {
   late final SessionClipboard? clip;
   late final ChatUnread unread;
 
+  /// One application in place of the desktop; null when the session cannot show any. It stays
+  /// open while the session is in the background.
+  late final RemoteAppController? apps;
+
+  /// Whether its page starts with the list of applications; said each time the session is shown.
+  bool appsWanted = false;
+
   /// The window workspace of the session; null when the other side offers none.
   WorkspaceController? workspace;
   SessionWorkspace? _boundWorkspace;
@@ -183,6 +193,9 @@ class OpenSession extends ChangeNotifier {
 
   /// The phone is in the window workspace.
   bool get inWorkspace => workspace?.active ?? false;
+
+  /// The session shows an application of the other computer, or is about to.
+  bool get inApp => apps?.shown ?? false;
 
   /// The saved touch mode, except in the window workspace, which always uses
   /// the touchpad gestures.
@@ -223,6 +236,7 @@ class OpenSession extends ChangeNotifier {
     _page = null;
     onClipboardNote = null;
     onTargetLost = null;
+    apps?.onNotice = null;
     if (_closing) return dispose();
     engine.cancelAll();
     keys.releaseAll();
@@ -402,6 +416,7 @@ class OpenSession extends ChangeNotifier {
     live.activeDisplay.removeListener(_onDisplayChanged);
     live.state.removeListener(_onStateChanged);
     workspace?.dispose();
+    apps?.dispose();
     display.dispose();
     engine.dispose();
     keys.dispose();

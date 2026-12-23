@@ -44,6 +44,7 @@ const AX_RETRY_WAIT: Duration = Duration::from_secs(3);
 const AX_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 const INITIAL_WORK_AREA_WAIT: Duration = Duration::from_millis(80);
 const DEFAULT_STAGE_TOP_INSET: f64 = 32.0;
+const MAX_GROWN_SIDE: u32 = 4096;
 const RELEASE_WAIT: Duration = Duration::from_secs(3);
 
 pub(crate) struct Backend {
@@ -822,11 +823,21 @@ struct StageGrowth {
 struct PlacementArea {
     bounds: LogicalRect,
     usable: Option<LogicalRect>,
+    /// Resize windows to the usable area instead of keeping their own size inside it.
+    fill: bool,
 }
 
 impl PlacementArea {
     fn read(display: &VirtualDisplay, seamless: bool) -> Outcome<Self> {
         Self::read_with_work_area(display, seamless, |display, _| display.work_area())
+    }
+
+    /// The usable area of a single display, below its menu bar.
+    fn fill(display: &VirtualDisplay) -> Outcome<Self> {
+        Ok(Self {
+            fill: true,
+            ..Self::read(display, true)?
+        })
     }
 
     fn read_with_work_area(
@@ -839,6 +850,7 @@ impl PlacementArea {
             return Ok(Self {
                 bounds,
                 usable: None,
+                fill: true,
             });
         }
         let display_id = display.id();
@@ -867,6 +879,7 @@ impl PlacementArea {
         Self {
             bounds,
             usable: Some(usable),
+            fill: false,
         }
     }
 
@@ -880,6 +893,20 @@ impl PlacementArea {
             window_pixels(width + self.bounds.width - usable.width, scale),
             window_pixels(height + self.bounds.height - usable.height, scale),
         )
+    }
+
+    /// Pixels needed to fit `content`, keeping the shape the controller chose for the display.
+    fn grown_pixels(self, content: (f64, f64), scale: f64) -> Option<(u32, u32)> {
+        let usable = self.work_area();
+        // Applications round their frames to whole points.
+        if content.0 <= usable.width + 1.0 && content.1 <= usable.height + 1.0 {
+            return None;
+        }
+        let width = content.0 + self.bounds.width - usable.width;
+        let height = content.1 + self.bounds.height - usable.height;
+        let factor = (width / self.bounds.width).max(height / self.bounds.height);
+        let grown = |points: f64| window_pixels(points * factor, scale).min(MAX_GROWN_SIDE);
+        Some((grown(self.bounds.width), grown(self.bounds.height)))
     }
 }
 
@@ -1025,6 +1052,7 @@ impl DesktopApp {
         let saved = Instant::now();
         self.display = Some(new_display(&registry, size)?);
         let created = Instant::now();
+        let single = self.single_display();
         let display = self.display.as_mut().expect("app display created");
         if self.choices.is_some() {
             display.select_app_view_windows(self.windows.keys().map(|window| window.id.0));
@@ -1032,21 +1060,23 @@ impl DesktopApp {
         display.prepare_app_view_capture();
         let capture_prepared = Instant::now();
         let tiled = self.stage.is_some();
-        let area = PlacementArea::read_with_work_area(display, seamless, |display, bounds| {
-            let safe = PlacementArea::seamless(bounds, None).work_area();
-            // A normal window with room on its own stage can be moved using the
-            // Quartz bounds immediately. Tiling and near-full-size windows need the
-            // measured work area to account for the menu bar and Dock.
-            if !tiled
-                && initial_geometry.len() == 1
-                && largest.0 <= safe.width
-                && largest.1 <= safe.height
-            {
-                Ok(None)
-            } else {
-                display.work_area_with_timeout(INITIAL_WORK_AREA_WAIT)
-            }
-        })?;
+        let mut area =
+            PlacementArea::read_with_work_area(display, seamless || single, |display, bounds| {
+                let safe = PlacementArea::seamless(bounds, None).work_area();
+                // A normal window with room on its own stage can be moved using the
+                // Quartz bounds immediately. Tiling and near-full-size windows need the
+                // measured work area to account for the menu bar and Dock.
+                if !tiled
+                    && initial_geometry.len() == 1
+                    && largest.0 <= safe.width
+                    && largest.1 <= safe.height
+                {
+                    Ok(None)
+                } else {
+                    display.work_area_with_timeout(INITIAL_WORK_AREA_WAIT)
+                }
+            })?;
+        area.fill |= single;
         let area = if seamless {
             grow_stage_display(display, area, largest, &mut self.growth)?
         } else {
@@ -1060,6 +1090,7 @@ impl DesktopApp {
             let window = self.create_window()?;
             self.add_windows(vec![window], true)?;
         }
+        self.grow_to_content();
         if explicit && self.windows.values().any(|saved| !saved.placed) {
             return Err(Code::WindowNotFound);
         }
@@ -1340,6 +1371,61 @@ impl DesktopApp {
         }
     }
 
+    /// Whether chosen windows fill one display instead of streaming separately.
+    fn single_display(&self) -> bool {
+        self.choices.is_some() && self.window_updates.is_none()
+    }
+
+    /// Display size needed when an application keeps a window larger than its area.
+    fn content_growth(&self) -> Outcome<Option<MatchWindowSize>> {
+        if !self.single_display() {
+            return Ok(None);
+        }
+        let display = self.display.as_ref().ok_or(Code::NotActive)?;
+        let scale = display.scale_factor();
+        let area = PlacementArea::fill(display)?;
+        let content = kd_capture::macos_desktop_windows()
+            .map_err(display_error)?
+            .iter()
+            .filter(|surface| {
+                let window = Window {
+                    id: WindowId(surface.id),
+                    owner: self.process,
+                };
+                surface.owner.pid == self.process.pid
+                    && self.windows.get(&window).is_some_and(|saved| saved.placed)
+            })
+            .map(windows::frame)
+            .fold((0.0_f64, 0.0_f64), |(width, height), frame| {
+                (width.max(frame.width), height.max(frame.height))
+            });
+        let limit = display.maximum_size();
+        Ok(area
+            .grown_pixels(content, scale)
+            .filter(|&size| size != display.requested_size())
+            .map(|(width, height)| MatchWindowSize {
+                width,
+                height,
+                hi_dpi: scale == 2.0,
+                max_width: limit.0.max(width),
+                max_height: limit.1.max(height),
+            }))
+    }
+
+    /// Enlarges the display while capture is stopped. A clipped window stays usable on failure.
+    fn grow_to_content(&mut self) {
+        let grown = self.content_growth().and_then(|size| {
+            self.growth.pending.send_replace(None);
+            size.map_or(Ok(()), |size| self.change_mode(size))
+        });
+        if let Err(status) = grown {
+            tracing::warn!(
+                ?status,
+                "could not enlarge the app view display for its windows"
+            );
+        }
+    }
+
     fn open_windows(&mut self, selection: AppViewStartWindows) -> Outcome<()> {
         if self.choices.is_none() {
             return Err(Code::Unsupported);
@@ -1349,12 +1435,18 @@ impl DesktopApp {
             .window_moves
             .lock()
             .expect("window placement changes");
+        let shown;
         match selection {
             AppViewStartWindows::New => {
                 let window = self.create_window()?;
                 self.add_windows(vec![window], true)?;
+                shown = Some(window);
             }
             AppViewStartWindows::Existing(ids) => {
+                shown = ids.last().map(|&id| Window {
+                    id: WindowId(id),
+                    owner: self.process,
+                });
                 let ids: Vec<_> = ids
                     .into_iter()
                     .filter(|id| {
@@ -1372,6 +1464,12 @@ impl DesktopApp {
                 )?;
             }
             _ => return Err(Code::InvalidRequest),
+        }
+        // Windows on one display cover each other, so opening one also brings it to the front.
+        if self.single_display()
+            && let Some(window) = shown
+        {
+            self.raise_window(window)?;
         }
         self.ax_windows = windows::selectable(self.process, &mut self.window_classification)?;
         self.publish_choices(true);
@@ -1415,7 +1513,7 @@ impl DesktopApp {
                 }
                 self.grow_stage(largest)?
             } else {
-                PlacementArea::read(self.display.as_ref().ok_or(Code::NotActive)?, false)?
+                PlacementArea::fill(self.display.as_ref().ok_or(Code::NotActive)?)?
             };
             let retry_until = Some(Instant::now() + AX_RETRY_WAIT);
             for saved in &mut additions {
@@ -1441,7 +1539,35 @@ impl DesktopApp {
                 .into_iter()
                 .map(|saved| (saved.original.window, saved)),
         );
+        // Capture is running, so the session has to stop it before the display can grow.
+        match self.content_growth() {
+            Ok(None) => {}
+            Ok(size) => {
+                self.growth.pending.send_replace(size);
+            }
+            Err(status) => tracing::debug!(?status, "could not measure added app view windows"),
+        }
         Ok(())
+    }
+
+    fn raise_window(&self, window: Window) -> Outcome<()> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        retry_ax(Some(deadline), || {
+            native::activate_application(
+                window.owner,
+                Some(window.id),
+                deadline.min(Instant::now() + Duration::from_millis(300)),
+            )
+        })
+        .inspect_err(|error| {
+            let actual = kd_capture::macos_visible_window(WindowTarget {
+                id: window.id.0,
+                owner_pid: window.owner.pid,
+            }).ok().flatten().as_ref().map(windows::frame);
+            let stage = self.display.as_ref().and_then(|display| display.bounds().ok());
+            tracing::warn!(window_id = window.id.0, ?actual, ?stage, %error, "could not activate app view window");
+        })
+        .map_err(window_error)
     }
 
     fn publish_choices(&mut self, refresh_menu: bool) {
@@ -1710,23 +1836,7 @@ impl DesktopApp {
                 Some((window.id, LogicalRect { x, y, ..frame }))
             }
             Action::Activate => {
-                let deadline = Instant::now() + Duration::from_secs(1);
-                retry_ax(Some(deadline), || {
-                    native::activate_application(
-                        window.owner,
-                        Some(window.id),
-                        deadline.min(Instant::now() + Duration::from_millis(300)),
-                    )
-                })
-                .inspect_err(|error| {
-                    let actual = kd_capture::macos_visible_window(WindowTarget {
-                        id: window.id.0,
-                        owner_pid: window.owner.pid,
-                    }).ok().flatten().as_ref().map(windows::frame);
-                    let stage = self.display.as_ref().and_then(|display| display.bounds().ok());
-                    tracing::warn!(window_id = window.id.0, ?actual, ?stage, %error, "could not activate app view window");
-                })
-                .map_err(window_error)?;
+                self.raise_window(window)?;
                 None
             }
             Action::Close => {
@@ -1779,6 +1889,7 @@ impl DesktopApp {
     fn move_windows(&mut self, retile: bool) -> Outcome<()> {
         let seamless = self.window_updates.is_some();
         let selective = self.choices.is_some();
+        let single = self.single_display();
         if (seamless || selective) && retile {
             self.ax_windows =
                 windows::top_level(self.process, true, &mut self.window_classification, None)?;
@@ -1827,7 +1938,11 @@ impl DesktopApp {
             };
             let area = match area {
                 Some(area) => area,
-                None => *area.insert(PlacementArea::read(display, seamless)?),
+                None => *area.insert(if single {
+                    PlacementArea::fill(display)?
+                } else {
+                    PlacementArea::read(display, seamless)?
+                }),
             };
             if let Err(error) = saved.move_to(&self.registry, area, None) {
                 result = Err(error);
@@ -1854,6 +1969,12 @@ impl DesktopApp {
             .window_moves
             .lock()
             .expect("window placement changes");
+        self.change_mode(size)?;
+        self.grow_to_content();
+        Ok(())
+    }
+
+    fn change_mode(&mut self, size: MatchWindowSize) -> Outcome<()> {
         let display = self.display.as_mut().ok_or(Code::NotActive)?;
         let limit = display.maximum_size();
         let info = display.info().map_err(display_error)?;
@@ -1878,7 +1999,7 @@ impl DesktopApp {
                 }
             }
         } else {
-            new_display(&registry, size)?
+            new_display(&self.registry, size)?
         };
         self.replace_stage(replacement, size)
     }
@@ -1890,6 +2011,9 @@ impl DesktopApp {
         if size != requested {
             self.growth.pending.send_replace(Some(size));
             return Ok(());
+        }
+        if self.single_display() {
+            return self.resize(size);
         }
         let registry = self.registry.clone();
         let _changes = registry
@@ -2203,15 +2327,18 @@ impl SavedWindow {
             registry.journal.write(&original).map_err(journal_error)?;
             self.original = original;
         }
-        let wanted = area.usable.map_or(area.bounds, |usable| LogicalRect {
-            width: normal.width.min(usable.width),
-            height: normal.height.min(usable.height),
-            ..usable
-        });
+        let wanted = area
+            .usable
+            .filter(|_| !area.fill)
+            .map_or(area.work_area(), |usable| LogicalRect {
+                width: normal.width.min(usable.width),
+                height: normal.height.min(usable.height),
+                ..usable
+            });
         let preserve_size =
-            area.usable.is_some() && (wanted.width, wanted.height) == (normal.width, normal.height);
+            !area.fill && (wanted.width, wanted.height) == (normal.width, normal.height);
         let accepts = |actual: LogicalRect| {
-            if area.usable.is_some() {
+            if !area.fill {
                 return windows::frame_fits(actual, area.bounds);
             }
             // Single-window capture can clip an oversized window if its title bar is on the display.
@@ -2279,7 +2406,7 @@ impl SavedWindow {
             return Err(Code::MoveFailed);
         };
         if !accepts(actual) {
-            let reason = if area.usable.is_some() {
+            let reason = if !area.fill {
                 "window is not fully inside the stage"
             } else {
                 "window title bar is outside the display"
@@ -2296,7 +2423,7 @@ impl SavedWindow {
                 "app view window constrained its frame"
             );
         }
-        if area.usable.is_some() {
+        if !area.fill {
             tracing::debug!(window_id = window.id.0, ?actual, stage = ?area.bounds, "app view window is ready for capture");
         }
         Ok(())
@@ -2695,6 +2822,36 @@ mod tests {
         assert_eq!(
             fallback.pixels_for_content((1280.0, 800.0), 1.0),
             (1280, 832)
+        );
+    }
+
+    #[test]
+    fn a_single_display_grows_in_its_own_shape_for_a_wide_application() {
+        let upright = LogicalRect {
+            x: 1280.0,
+            y: 0.0,
+            width: 540.0,
+            height: 960.0,
+        };
+        let area = PlacementArea {
+            fill: true,
+            ..PlacementArea::seamless(
+                upright,
+                Some(LogicalRect {
+                    y: 30.0,
+                    height: 930.0,
+                    ..upright
+                }),
+            )
+        };
+        assert_eq!(area.grown_pixels((540.0, 930.0), 2.0), None);
+        assert_eq!(area.grown_pixels((400.0, 931.0), 2.0), None);
+        assert_eq!(area.grown_pixels((810.0, 600.0), 2.0), Some((1620, 2880)));
+        assert_eq!(area.grown_pixels((540.0, 1410.0), 2.0), Some((1620, 2880)));
+        assert_eq!(area.grown_pixels((810.0, 600.0), 1.0), Some((810, 1440)));
+        assert_eq!(
+            area.grown_pixels((1620.0, 600.0), 2.0),
+            Some((3240, MAX_GROWN_SIDE))
         );
     }
 

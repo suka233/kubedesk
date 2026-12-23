@@ -632,6 +632,14 @@ pub fn advertise_app_view_window_visibility(hello: &mut Hello) {
     hello.app_view_stage = hello.app_view_windows;
 }
 
+/// Advertises an application view that takes the place of the only visible display.
+pub fn advertise_app_view_single_display(hello: &mut Hello) {
+    hello.app_view_single_display = hello.capabilities.as_ref().is_some_and(|caps| {
+        caps.channels.contains(&(ChannelKind::Video as i32))
+            && caps.channels.contains(&(ChannelKind::Input as i32))
+    });
+}
+
 fn advertise_display_feature(hello: &mut Hello, feature: Feature) {
     if let Some(caps) = &mut hello.capabilities
         && caps.channels.contains(&(ChannelKind::Video as i32))
@@ -715,7 +723,9 @@ fn viewer_hello_for(
             });
         return hello;
     }
-    if !matches!(platform, Platform::Android | Platform::Ios) {
+    if matches!(platform, Platform::Android | Platform::Ios) {
+        advertise_app_view_single_display(&mut hello);
+    } else {
         advertise_multi_display(&mut hello);
         advertise_virtual_display(&mut hello);
         advertise_match_window(&mut hello);
@@ -1134,6 +1144,22 @@ mod capability_tests {
                 println!("{platform:?} {role:?} advertised {count} features");
             }
         }
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn phones_offer_application_views_on_a_single_display_only() {
+        let offered = |platform| {
+            let permissions = [Permission::View, Permission::Input];
+            viewer_hello_for(platform, &permissions, false, || &[CodecKind::Vp8])
+        };
+        for platform in [Platform::Android, Platform::Ios] {
+            let phone = offered(platform);
+            assert!(phone.app_view_single_display);
+            assert!(!phone.app_view && !phone.app_view_windows && !phone.app_view_multi);
+        }
+        let desktop = offered(Platform::Windows);
+        assert!(desktop.app_view && !desktop.app_view_single_display);
     }
 
     #[cfg(feature = "screen")]

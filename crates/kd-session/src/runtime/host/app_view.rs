@@ -606,10 +606,11 @@ impl HostSession {
     pub(super) fn app_view_negotiated(&self) -> bool {
         let ready = self.session.ready().expect("authenticated");
         ready.negotiated.features.contains(&wire::Feature::AppView)
-            && matches!(
-                ready.peer_platform,
-                wire::Platform::Macos | wire::Platform::Windows | wire::Platform::Linux
-            )
+            && (ready.negotiated.app_view_single_display
+                || matches!(
+                    ready.peer_platform,
+                    wire::Platform::Macos | wire::Platform::Windows | wire::Platform::Linux
+                ))
     }
 
     pub(super) async fn app_view_availability(&self, grants: &[Permission]) -> AppViewAvailability {

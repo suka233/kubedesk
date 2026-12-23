@@ -34,6 +34,7 @@ class SessionActions {
     required this.showHelp,
     required this.ctrlAltDel,
     required this.disconnect,
+    this.switchSession,
     this.power,
     this.collab,
     this.follow,
@@ -55,6 +56,9 @@ class SessionActions {
   final VoidCallback showHelp;
   final VoidCallback ctrlAltDel;
   final VoidCallback disconnect;
+
+  /// Opens the list of the open sessions; null where the page has a session of its own.
+  final VoidCallback? switchSession;
 
   /// Runs a power action of the other computer; null hides the power entries.
   final PowerRunner? power;
@@ -329,7 +333,9 @@ class _OptionsBodyState extends State<_OptionsBody> {
             final percent = (widget.view.zoom * 100).round();
             return KdListGroup(
               children: [
-                if (displays.length > 1 && active != null)
+                if (displays.length > 1 &&
+                    active != null &&
+                    active.kind != RemoteDisplayKind.appView)
                   KdNavRow(
                     icon: Icons.desktop_windows_outlined,
                     title: l.sessionMoreDisplays,
@@ -568,13 +574,26 @@ class _OptionsBodyState extends State<_OptionsBody> {
                 live: windows,
                 onTap: () => _then(widget.actions.switchWindows ?? () {}),
               ),
-            if (widget.actions.clipboard case final clipboard?)
+            if (widget.actions.clipboard case final clipboard?) ...[
               AppClipboardRow(
                 clipboard: clipboard,
                 allowed: live.allowsClipboard,
                 onOpenFiles: live.allowsFiles ? () => _then(widget.actions.openFiles) : null,
-              )
-            else
+              ),
+              ListenableBuilder(
+                listenable: clipboard,
+                builder: (context, _) => Dimmed(
+                  dimmed: clipboard.blocked != null,
+                  child: KdNavRow(
+                    key: const ValueKey('session-send-clipboard'),
+                    icon: Icons.content_paste_go_rounded,
+                    title: l.sessionToolbarSendClipboard,
+                    trailing: const SizedBox.shrink(),
+                    onTap: () => _then(() => unawaited(clipboard.sendNow())),
+                  ),
+                ),
+              ),
+            ] else
               _ClipboardRow(session: _s, allowed: live.allowsClipboard),
             Dimmed(
               dimmed: !input,
@@ -608,6 +627,13 @@ class _OptionsBodyState extends State<_OptionsBody> {
         const SizedBox(height: KdTokens.s16),
         KdListGroup(
           children: [
+            if (widget.actions.switchSession case final switchSession?)
+              KdNavRow(
+                key: const ValueKey('session-switch-row'),
+                icon: Icons.swap_horiz_rounded,
+                title: l.switchTitle,
+                onTap: () => _then(switchSession),
+              ),
             KdNavRow(
               icon: Icons.power_settings_new_rounded,
               tone: KdTone.danger,

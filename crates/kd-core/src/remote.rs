@@ -66,6 +66,9 @@ pub struct ConnectConfig {
     pub clipboard: Option<Arc<dyn kd_clipboard::Clipboard>>,
     /// Exchanges clipboard items through the feature API when no adapter was supplied.
     pub app_clipboard: bool,
+    /// Overrides where the sound of the device is played.
+    #[cfg(feature = "audio")]
+    pub audio: Arc<dyn crate::AudioBackend>,
     /// Override the controller's microphone and playback devices for calls.
     #[cfg(feature = "audio")]
     pub voice: Option<Arc<dyn crate::VoiceBackend>>,
@@ -106,6 +109,8 @@ impl Default for ConnectConfig {
             delegate: None,
             clipboard: None,
             app_clipboard: false,
+            #[cfg(feature = "audio")]
+            audio: Arc::new(crate::NativeAudio),
             #[cfg(feature = "audio")]
             voice: cfg!(any(windows, target_os = "macos", target_os = "ios"))
                 .then(|| Arc::new(crate::NativeVoice) as Arc<_>),
@@ -1056,6 +1061,8 @@ impl Node {
         let (driver, features) = driver.with_features(kd_session::runtime::FeatureOptions {
             clipboard: config.clipboard,
             app_clipboard: config.app_clipboard,
+            #[cfg(feature = "audio")]
+            audio: config.audio,
             #[cfg(feature = "audio")]
             voice: config.voice,
             native_clipboard: !cast,

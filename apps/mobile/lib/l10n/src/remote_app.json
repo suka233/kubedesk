@@ -1,0 +1,335 @@
+{
+  "remoteAppsTitle": {
+    "en": "Apps",
+    "zh": "应用",
+    "desc": "Title of the page that lists the apps of the other computer, and the toolbar button that opens it"
+  },
+  "remoteAppsOpen": {
+    "en": "Open app",
+    "zh": "打开应用",
+    "desc": "Entry in the menu of a device: connect and pick an app to use on the phone"
+  },
+  "remoteAppsSearch": {
+    "en": "Search apps",
+    "zh": "搜索应用"
+  },
+  "remoteAppsCurrent": {
+    "en": "On this phone",
+    "zh": "正在手机上使用"
+  },
+  "remoteAppsRecent": {
+    "en": "Recently used",
+    "zh": "最近用过"
+  },
+  "remoteAppsRunning": {
+    "en": "Running",
+    "zh": "正在运行"
+  },
+  "remoteAppsOthers": {
+    "en": "Other apps",
+    "zh": "其他应用"
+  },
+  "remoteAppsNotLaunchable": {
+    "en": "Not running, and cannot be started from here",
+    "zh": "没在运行，也不能从这里启动"
+  },
+  "remoteAppsUntitled": {
+    "en": "Untitled window",
+    "zh": "无标题窗口"
+  },
+  "remoteAppsNewWindow": {
+    "en": "New window",
+    "zh": "新建窗口"
+  },
+  "remoteAppsDesktop": {
+    "en": "Full desktop",
+    "zh": "回到完整桌面"
+  },
+  "remoteAppsDesktopHint": {
+    "en": "The app keeps running on the computer",
+    "zh": "应用会继续在电脑上运行"
+  },
+  "remoteAppsQuit": {
+    "en": "Quit {app}",
+    "zh": "退出 {app}",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "remoteAppsQuitTitle": {
+    "en": "Quit {app}?",
+    "zh": "退出 {app}？",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "remoteAppsQuitBody": {
+    "en": "It closes on the computer. If something is not saved, the app may ask about it on the screen.",
+    "zh": "电脑上的这个应用会关闭。有没保存的内容时，它可能会在画面里询问。"
+  },
+  "remoteAppsQuitConfirm": {
+    "en": "Quit",
+    "zh": "退出"
+  },
+  "remoteAppsEmpty": {
+    "en": "No apps to open",
+    "zh": "没有可以打开的应用"
+  },
+  "remoteAppsNoMatch": {
+    "en": "No app is called “{query}”",
+    "zh": "没有叫「{query}」的应用",
+    "placeholders": {
+      "query": "String"
+    }
+  },
+  "remoteAppsFailed": {
+    "en": "Could not read the app list",
+    "zh": "没能读取应用清单"
+  },
+  "remoteAppsUnavailable": {
+    "en": "Apps cannot be opened now",
+    "zh": "现在不能打开应用"
+  },
+  "remoteAppsOccupied": {
+    "en": "{name} is using a remote app",
+    "zh": "{name} 正在使用远程应用",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "remoteAppsOccupiedUnknown": {
+    "en": "Another connection is using a remote app",
+    "zh": "另一个连接正在使用远程应用"
+  },
+  "remoteAppsOccupiedHint": {
+    "en": "You can open one here once that is over.",
+    "zh": "等对方用完，才能在这里打开应用。"
+  },
+  "remoteAppsOccupiedTakeOver": {
+    "en": "Choose an app to take over and open it here. That disconnects them.",
+    "zh": "点一个应用，就能接管并在手机上打开，对方会断开。"
+  },
+  "remoteAppsTakeOver": {
+    "en": "Take over and open",
+    "zh": "接管并打开"
+  },
+  "remoteAppsTakeOverTitle": {
+    "en": "Take over and open {app}?",
+    "zh": "接管并打开 {app}？",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "remoteAppsTakeOverBody": {
+    "en": "{name} is disconnected right away and does not reconnect automatically. This computer’s windows and displays go back.",
+    "zh": "{name} 会立刻断开，也不会自动重连。这台电脑的窗口和显示器会恢复原样。",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "remoteAppsTakingOver": {
+    "en": "Disconnecting {name}…",
+    "zh": "正在断开 {name}…",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "remoteAppsTakeOverFailed": {
+    "en": "Could not take over from {name}: {reason}",
+    "zh": "没能从 {name} 接管：{reason}",
+    "placeholders": {
+      "name": "String",
+      "reason": "String"
+    }
+  },
+  "remoteAppOpening": {
+    "en": "Opening {app}…",
+    "zh": "正在打开 {app}…",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "remoteAppOpeningHint": {
+    "en": "The computer is getting its windows ready. This can take a few seconds.",
+    "zh": "电脑正在准备它的窗口，可能要几秒。"
+  },
+  "remoteAppUnsupported": {
+    "en": "Single apps cannot be opened: {reason}",
+    "zh": "不能单独打开应用：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "remoteAppOpenFailed": {
+    "en": "{app} could not be opened: {reason}",
+    "zh": "没能打开 {app}：{reason}",
+    "placeholders": {
+      "app": "String",
+      "reason": "String"
+    }
+  },
+  "remoteAppWindowFailed": {
+    "en": "Could not switch windows: {reason}",
+    "zh": "没能切换窗口：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "remoteAppLeaveFailed": {
+    "en": "Could not go back to the desktop: {reason}",
+    "zh": "没能回到完整桌面：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "remoteAppQuitFailed": {
+    "en": "Could not quit the app: {reason}",
+    "zh": "没能退出应用：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
+  },
+  "remoteAppWhyUnsupported": {
+    "en": "the other computer cannot do it yet (it needs macOS 14 or later and the latest KubeDesk)",
+    "zh": "对方电脑还不支持（需要 macOS 14 或更高版本，并更新 KubeDesk）"
+  },
+  "remoteAppWhyDisabled": {
+    "en": "the other computer has not allowed virtual displays (turn on “Allow controllers to use virtual displays” in its Settings › Host security)",
+    "zh": "对方没有允许使用虚拟显示器（请在对方的「设置 › 被控端安全」里打开「允许控制端使用虚拟显示器」）"
+  },
+  "remoteAppWhyViewDenied": {
+    "en": "this connection may not view the other computer's screen",
+    "zh": "这个连接没有查看对方屏幕的权限"
+  },
+  "remoteAppWhyInputDenied": {
+    "en": "this connection may not control the other computer",
+    "zh": "这个连接没有操控对方电脑的权限"
+  },
+  "remoteAppWhyScreenRecording": {
+    "en": "the other computer has not given KubeDesk the Screen Recording permission (System Settings › Privacy & Security)",
+    "zh": "对方电脑没有给 KubeDesk「屏幕录制」权限（系统设置 › 隐私与安全性）"
+  },
+  "remoteAppWhyAccessibility": {
+    "en": "the other computer has not given KubeDesk the Accessibility permission, so it cannot move the app's windows",
+    "zh": "对方电脑没有给 KubeDesk「辅助功能」权限，没法移动应用的窗口"
+  },
+  "remoteAppWhyOccupied": {
+    "en": "another connection is using a remote app",
+    "zh": "另一个连接正在使用远程应用"
+  },
+  "remoteAppWhyControl": {
+    "en": "you do not have control, take control first",
+    "zh": "你没有控制权，请先接手控制"
+  },
+  "remoteAppWhyAppNotFound": {
+    "en": "the app is no longer on the other computer's list",
+    "zh": "这个应用已经不在对方的应用清单里了"
+  },
+  "remoteAppWhyLaunch": {
+    "en": "the other computer could not open the app",
+    "zh": "对方电脑没能打开这个应用"
+  },
+  "remoteAppWhyNoWindow": {
+    "en": "the app did not open a window in time",
+    "zh": "应用没有及时打开窗口"
+  },
+  "remoteAppWhyWindowGone": {
+    "en": "the window is closed already",
+    "zh": "这个窗口已经关闭了"
+  },
+  "remoteAppWhyBusy": {
+    "en": "the app's windows are in use by another feature of the other computer, or are still being put back; try again in a moment",
+    "zh": "这个应用的窗口正被对方电脑上的别的功能占用，或还在还原，请稍后再试"
+  },
+  "remoteAppWhyCreation": {
+    "en": "the other computer could not create the screen",
+    "zh": "对方电脑没能创建虚拟屏"
+  },
+  "remoteAppWhyMove": {
+    "en": "the other computer could not move the app's windows",
+    "zh": "对方电脑没能移动应用的窗口"
+  },
+  "remoteAppWhyCapture": {
+    "en": "the other computer could not capture the app",
+    "zh": "对方电脑没能采集应用的画面"
+  },
+  "remoteAppWhyNotActive": {
+    "en": "no remote app is open any more",
+    "zh": "已经没有在用的远程应用了"
+  },
+  "remoteAppWhyNotAllowed": {
+    "en": "this connection is not allowed to do that",
+    "zh": "这个连接没有这个权限"
+  },
+  "remoteAppWhyTimeout": {
+    "en": "the other computer did not finish in time, try again",
+    "zh": "对方电脑没有及时完成，请再试一次"
+  },
+  "remoteAppWhyOther": {
+    "en": "something went wrong",
+    "zh": "出了点问题"
+  },
+  "remoteAppNoticeBlocked": {
+    "en": "That tap was not on this app, so it was not sent",
+    "zh": "点到了不属于这个应用的地方，没有发出去"
+  },
+  "remoteAppNoticeBlockedBy": {
+    "en": "That tap landed on “{owner}”, so it was not sent",
+    "zh": "点到了「{owner}」的窗口，没有发出去",
+    "placeholders": {
+      "owner": "String"
+    }
+  },
+  "remoteAppNoticeForeground": {
+    "en": "“{name}” came to the front on the other computer, so keys cannot reach this app for now",
+    "zh": "对方电脑上「{name}」跑到了前台，键盘输入暂时发不到这个应用",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "remoteAppNoticeForegroundUnknown": {
+    "en": "Another app came to the front on the other computer, so keys cannot reach this app for now",
+    "zh": "对方电脑上有别的应用跑到了前台，键盘输入暂时发不到这个应用"
+  },
+  "remoteAppNoticeSystem": {
+    "en": "The other computer shows a “{name}” dialog that cannot be seen here. Go back to the full desktop to see it.",
+    "zh": "对方电脑弹出了「{name}」对话框，在这里看不到，回到完整桌面可以处理",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "remoteAppNoticeSystemUnknown": {
+    "en": "The other computer shows a system dialog that cannot be seen here. Go back to the full desktop to see it.",
+    "zh": "对方电脑弹出了系统对话框，在这里看不到，回到完整桌面可以处理"
+  },
+  "remoteAppEndedExited": {
+    "en": "{app} has quit on the other computer",
+    "zh": "对方电脑上的 {app} 已退出",
+    "placeholders": {
+      "app": "String"
+    }
+  },
+  "remoteAppEndedTakenOver": {
+    "en": "{name} took over the remote app",
+    "zh": "{name} 接管了远程应用",
+    "placeholders": {
+      "name": "String"
+    }
+  },
+  "remoteAppEndedTakenOverUnknown": {
+    "en": "Another connection took over the remote app",
+    "zh": "另一个连接接管了远程应用"
+  },
+  "remoteAppEndedHost": {
+    "en": "The other computer ended the remote app",
+    "zh": "对方电脑结束了远程应用"
+  },
+  "remoteAppEndedDisconnected": {
+    "en": "The connection was interrupted, so the app went back to the computer",
+    "zh": "连接中断过，应用已回到电脑上"
+  },
+  "remoteAppEndedFailed": {
+    "en": "The remote app stopped because of an error",
+    "zh": "远程应用出错，已结束"
+  }
+}

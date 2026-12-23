@@ -7,6 +7,10 @@ import 'scroll_stick.dart';
 import 'scroll_stick_controller.dart';
 import 'touch_mode_choices.dart';
 
+/// The buttons that make room on a phone too narrow for all of them, the first one first. The
+/// options sheet has what they do too.
+enum _Spare { clipboard, mode, switchSession, zoom }
+
 /// The floating bar at the bottom of the session: touch mode (its button opens
 /// the picker), keyboard, special keys, the scroll stick, zoom reset, the phone's
 /// clipboard, the other sessions and the options sheet. It can
@@ -28,6 +32,8 @@ class SessionToolbar extends StatelessWidget {
     required this.onCollapsedChanged,
     this.inputEnabled = true,
     this.onOpenWindows,
+    this.onOpenApps,
+    this.appShown = false,
     this.onSendClipboard,
     this.clipboardReady = true,
     this.clipboardBusy = false,
@@ -60,6 +66,13 @@ class SessionToolbar extends StatelessWidget {
   /// In the window workspace: opens the list of apps and windows. The touch
   /// mode is fixed there, so this takes the place of the mode button.
   final VoidCallback? onOpenWindows;
+
+  /// Opens the list of applications to show in place of the desktop. Null where
+  /// the other computer cannot do that (the button is not there).
+  final VoidCallback? onOpenApps;
+
+  /// An application is shown now.
+  final bool appShown;
 
   /// Sends the phone's clipboard to the other computer. Null where the system
   /// clipboard is not the app's to read (the button is not there).
@@ -96,12 +109,155 @@ class SessionToolbar extends StatelessWidget {
     final t = context.kd;
     final l = context.l10n;
     final modeLabel = touchModeTitle(l, mode);
-    // The bar keeps the height of a bar of full-size buttons, also when it is shown
-    // smaller to fit a narrow phone (and when a button comes or goes and that
-    // changes), so that what lies above it does not move.
+    // The bar keeps its height also where it is shown smaller, so that what lies above it
+    // does not move.
     return SizedBox(
       height: _kBarHeight,
       child: _bar(context, t, l, modeLabel),
+    );
+  }
+
+  List<(_Spare?, Widget)> _buttons(AppLocalizations l, String modeLabel) => [
+    if (onOpenWindows case final openWindows?)
+      (
+        null,
+        _ToolButton(
+          key: const ValueKey('toolbar-windows'),
+          icon: Icons.window_rounded,
+          tooltip: l.wsToolbarWindows,
+          onTap: openWindows,
+        ),
+      )
+    else
+      (
+        _Spare.mode,
+        _ToolButton(
+          icon: touchModeIcon(mode),
+          tooltip: l.sessionToolbarMode(modeLabel),
+          onTap: onPickMode,
+        ),
+      ),
+    if (onOpenApps case final openApps?)
+      (
+        null,
+        _ToolButton(
+          key: const ValueKey('toolbar-apps'),
+          icon: Icons.web_asset_rounded,
+          tooltip: l.remoteAppsTitle,
+          selected: appShown,
+          onTap: openApps,
+        ),
+      ),
+    (
+      null,
+      _ToolButton(
+        icon: keyboardOpen ? Icons.keyboard_hide_outlined : Icons.keyboard_outlined,
+        tooltip: keyboardOpen ? l.sessionToolbarKeyboardHide : l.sessionToolbarKeyboardShow,
+        selected: keyboardOpen,
+        enabled: inputEnabled,
+        onTap: onToggleKeyboard,
+      ),
+    ),
+    (
+      null,
+      _ToolButton(
+        icon: Icons.keyboard_command_key_rounded,
+        tooltip: keysOpen ? l.sessionToolbarKeysHide : l.sessionToolbarKeys,
+        selected: keysOpen,
+        enabled: inputEnabled,
+        onTap: onToggleKeys,
+      ),
+    ),
+    if (scrollStick case final stick?)
+      (
+        null,
+        ScrollStickButton(
+          key: const ValueKey('toolbar-scroll-stick'),
+          controller: stick,
+          enabled: scrollStickEnabled && inputEnabled,
+          onTap: onScrollStickHint ?? () {},
+        ),
+      ),
+    if (zoomed)
+      (
+        _Spare.zoom,
+        _ToolButton(
+          icon: Icons.fit_screen_outlined,
+          tooltip: l.sessionToolbarZoomReset,
+          onTap: onResetZoom,
+        ),
+      ),
+    if (onSendClipboard case final sendClipboard?)
+      (
+        _Spare.clipboard,
+        _ToolButton(
+          key: const ValueKey('toolbar-send-clipboard'),
+          icon: Icons.content_paste_go_rounded,
+          tooltip: l.sessionToolbarSendClipboard,
+          onTap: sendClipboard,
+          muted: !clipboardReady,
+          busy: clipboardBusy,
+        ),
+      ),
+    if (onSwitchSession case final switchSession?)
+      (
+        _Spare.switchSession,
+        _ToolButton(
+          key: const ValueKey('toolbar-switch'),
+          icon: Icons.swap_horiz_rounded,
+          tooltip: l.switchTooltip,
+          onTap: switchSession,
+          onLongPress: onPreviousSession,
+        ),
+      ),
+    (
+      null,
+      _ToolButton(
+        icon: Icons.more_horiz_rounded,
+        tooltip: l.sessionToolbarMore,
+        onTap: onMore,
+        badge: moreBadge,
+        badgeLabel: moreBadge > 0 ? l.chatUnreadCount(moreBadge) : null,
+      ),
+    ),
+    (
+      null,
+      _ToolButton(
+        icon: Icons.keyboard_arrow_down_rounded,
+        tooltip: l.sessionToolbarCollapse,
+        onTap: () => onCollapsedChanged(true),
+      ),
+    ),
+  ];
+
+  /// The buttons there is room for in [width], each at least as wide as a finger needs.
+  Widget _row(double width, KdTokens t, List<(_Spare?, Widget)> buttons) {
+    final room = width - 2 * KdTokens.s4 - _kDivider;
+    for (final spare in _Spare.values) {
+      if (buttons.length * kdMinTouchTarget <= room) break;
+      buttons.removeWhere((button) => button.$1 == spare);
+    }
+    final each = (room / buttons.length).clamp(kdMinTouchTarget, 48.0);
+    final row = [
+      for (final (_, button) in buttons)
+        SizedBox(
+          key: button.key == null ? null : ValueKey(button.key),
+          width: each,
+          child: button,
+        ),
+    ];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ...row.take(row.length - 1),
+        Container(
+          width: 1,
+          height: 24,
+          margin: const EdgeInsets.symmetric(horizontal: KdTokens.s4),
+          color: t.outline,
+        ),
+        row.last,
+      ],
     );
   }
 
@@ -132,93 +288,11 @@ class SessionToolbar extends StatelessWidget {
           : Align(
               key: const ValueKey('expanded'),
               alignment: Alignment.center,
-              // A narrow phone with every button shows the bar a little smaller
-              // rather than cutting it off.
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: _Pill(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (onOpenWindows case final openWindows?)
-                        _ToolButton(
-                          key: const ValueKey('toolbar-windows'),
-                          icon: Icons.window_rounded,
-                          tooltip: l.wsToolbarWindows,
-                          onTap: openWindows,
-                        )
-                      else
-                        _ToolButton(
-                          icon: touchModeIcon(mode),
-                          tooltip: l.sessionToolbarMode(modeLabel),
-                          onTap: onPickMode,
-                        ),
-                      _ToolButton(
-                        icon: keyboardOpen ? Icons.keyboard_hide_outlined : Icons.keyboard_outlined,
-                        tooltip: keyboardOpen
-                            ? l.sessionToolbarKeyboardHide
-                            : l.sessionToolbarKeyboardShow,
-                        selected: keyboardOpen,
-                        enabled: inputEnabled,
-                        onTap: onToggleKeyboard,
-                      ),
-                      _ToolButton(
-                        icon: Icons.keyboard_command_key_rounded,
-                        tooltip: keysOpen ? l.sessionToolbarKeysHide : l.sessionToolbarKeys,
-                        selected: keysOpen,
-                        enabled: inputEnabled,
-                        onTap: onToggleKeys,
-                      ),
-                      if (scrollStick case final stick?)
-                        ScrollStickButton(
-                          key: const ValueKey('toolbar-scroll-stick'),
-                          controller: stick,
-                          enabled: scrollStickEnabled && inputEnabled,
-                          onTap: onScrollStickHint ?? () {},
-                        ),
-                      if (zoomed)
-                        _ToolButton(
-                          icon: Icons.fit_screen_outlined,
-                          tooltip: l.sessionToolbarZoomReset,
-                          onTap: onResetZoom,
-                        ),
-                      if (onSendClipboard case final sendClipboard?)
-                        _ToolButton(
-                          key: const ValueKey('toolbar-send-clipboard'),
-                          icon: Icons.content_paste_go_rounded,
-                          tooltip: l.sessionToolbarSendClipboard,
-                          onTap: sendClipboard,
-                          muted: !clipboardReady,
-                          busy: clipboardBusy,
-                        ),
-                      if (onSwitchSession case final switchSession?)
-                        _ToolButton(
-                          key: const ValueKey('toolbar-switch'),
-                          icon: Icons.swap_horiz_rounded,
-                          tooltip: l.switchTooltip,
-                          onTap: switchSession,
-                          onLongPress: onPreviousSession,
-                        ),
-                      _ToolButton(
-                        icon: Icons.more_horiz_rounded,
-                        tooltip: l.sessionToolbarMore,
-                        onTap: onMore,
-                        badge: moreBadge,
-                        badgeLabel: moreBadge > 0 ? l.chatUnreadCount(moreBadge) : null,
-                      ),
-                      Container(
-                        width: 1,
-                        height: 24,
-                        margin: const EdgeInsets.symmetric(horizontal: KdTokens.s4),
-                        color: t.outline,
-                      ),
-                      _ToolButton(
-                        icon: Icons.keyboard_arrow_down_rounded,
-                        tooltip: l.sessionToolbarCollapse,
-                        onTap: () => onCollapsedChanged(true),
-                      ),
-                    ],
-                  ),
+              child: LayoutBuilder(
+                // A window narrower than any phone shows the bar smaller rather than cut off.
+                builder: (context, box) => FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: _Pill(child: _row(box.maxWidth, t, _buttons(l, modeLabel))),
                 ),
               ),
             ),
@@ -228,6 +302,9 @@ class SessionToolbar extends StatelessWidget {
 
 /// Height of the bar with its buttons at full size.
 const double _kBarHeight = 48 + 2 * KdTokens.s4;
+
+/// Width of the line before the last button, with the room beside it.
+const double _kDivider = 1 + 2 * KdTokens.s4;
 
 class _Pill extends StatelessWidget {
   const _Pill({required this.child});

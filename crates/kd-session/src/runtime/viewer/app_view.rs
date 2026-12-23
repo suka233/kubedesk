@@ -494,13 +494,15 @@ impl ViewerHandle {
         operation: wire::AppViewWindowOperation,
     ) -> Result<Option<wire::AppViewWindow>> {
         let state = self.app_view.borrow();
-        if !state.windows_supported
-            || operation.action() == wire::AppViewWindowAction::QuitApplication
-                && !state.quit_application_supported
-        {
+        let supported = if operation.action() == wire::AppViewWindowAction::QuitApplication {
+            state.quit_application_supported
+        } else {
+            state.windows_supported
+        };
+        drop(state);
+        if !supported {
             return Err(Error::AppView(Status::Unsupported));
         }
-        drop(state);
         Ok(self
             .app_view_control
             .send_request(wire::AppViewRequest {

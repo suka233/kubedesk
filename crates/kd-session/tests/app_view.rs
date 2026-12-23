@@ -33,8 +33,9 @@ use kd_session::{
         MatchWindowLease, MatchWindowReservation, MatchWindowSize, MatchedDisplay, MessageSender,
         SessionEvent, ViewerHandle, advertise_app_view, advertise_app_view_input_details,
         advertise_app_view_multi, advertise_app_view_notifications,
-        advertise_app_view_window_visibility, advertise_app_view_windows, advertise_match_window,
-        advertise_multi_display, host_hello, viewer_hello,
+        advertise_app_view_single_display, advertise_app_view_window_visibility,
+        advertise_app_view_windows, advertise_match_window, advertise_multi_display, host_hello,
+        viewer_hello,
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
@@ -1092,6 +1093,7 @@ struct Lab {
     input_details: (bool, bool),
     legacy_window_visibility: bool,
     window_choice: (bool, bool),
+    single_display: (bool, bool),
     stage: (bool, bool),
     encode_failures: Option<EncodeFailures>,
     clipboards: Option<(Arc<FakeClipboard>, Arc<FakeClipboard>)>,
@@ -1131,6 +1133,7 @@ impl Lab {
             input_details: (false, false),
             legacy_window_visibility: false,
             window_choice: (false, false),
+            single_display: (false, false),
             stage: (false, false),
             encode_failures: None,
             clipboards: None,
@@ -1219,6 +1222,9 @@ impl Lab {
             advertise_app_view_windows(&mut host);
             advertise_app_view_window_visibility(&mut host);
         }
+        if self.single_display.0 {
+            advertise_app_view_single_display(&mut host);
+        }
         host.app_view_window_choice &= self.window_choice.0;
         host.app_view_stage &= self.stage.0;
         if self.legacy_window_visibility {
@@ -1251,6 +1257,13 @@ impl Lab {
         }
         if capabilities.matching {
             advertise_match_window(&mut viewer);
+        }
+        if self.single_display.1 {
+            advertise_app_view_single_display(&mut viewer);
+        }
+        if matches!(platform, Platform::Android | Platform::Ios) {
+            let features = &mut viewer.capabilities.as_mut().unwrap().features;
+            features.retain(|&feature| feature != Feature::MultiDisplay as i32);
         }
         viewer.app_view = supported;
         viewer.app_view_input_details = supported && self.input_details.1;
@@ -2225,6 +2238,215 @@ async fn either_legacy_peer_still_opens_the_entire_application() {
             peer.viewer.end_app_view_for(app.app_view_id).await.unwrap();
             peer.close().await;
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_phone_shows_an_application_in_place_of_the_desktop_and_switches_its_windows() {
+    app_lab(async {
+        // The limit has room for the phone turned on its side.
+        const UPRIGHT: MatchWindowSize = MatchWindowSize {
+            width: 352,
+            height: 480,
+            max_width: 640,
+            max_height: 640,
+            hi_dpi: false,
+        };
+        let mut lab = Lab::new();
+        lab.window_choice = (true, true);
+        lab.single_display = (true, true);
+        for platform in [Platform::Android, Platform::Ios] {
+            lab.state.lock().unwrap().windows = (40..=42)
+                .map(|id| window_at(id, 40.0, 30.0, 200.0, 120.0))
+                .collect();
+            let peer = lab
+                .join_platform("phone", false, true, true, platform)
+                .await;
+            let viewer = &peer.viewer;
+            let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+            viewer.select_display(desktop).await.unwrap();
+            viewer.frames_for_display(desktop).recv().await.unwrap();
+            let state = viewer.app_view_changes();
+            {
+                let state = state.borrow();
+                assert!(state.supported && state.window_choice_supported);
+                assert!(!state.windows_supported && !state.multi_supported);
+            }
+            viewer.list_app_view_apps().await.unwrap();
+
+            let app = viewer
+                .start_app_view_selected(APP_ID, UPRIGHT, false, None)
+                .await
+                .unwrap();
+            assert!(!app.seamless);
+            assert_eq!(viewer.subscribed_displays(), [app.id]);
+            peer.frame(&app).await;
+            let mapping = state.borrow().key_mapping.unwrap();
+            assert!(!mapping.applies, "phones send the Mac modifiers themselves");
+
+            // While the phone shows another session, only the picture stops.
+            let mut frames = viewer.frames_for_display(app.id);
+            viewer.set_video_paused(true).await.unwrap();
+            while tokio::time::timeout(Duration::from_millis(200), frames.recv())
+                .await
+                .is_ok()
+            {}
+            assert_eq!(viewer.subscribed_displays(), [app.id]);
+            assert!(state.borrow().display.is_some());
+            viewer.set_video_paused(false).await.unwrap();
+            let frame = frames.recv().await.unwrap();
+            assert_eq!(
+                (frame.pixels.width, frame.pixels.height),
+                (app.width, app.height)
+            );
+
+            // Turning the phone keeps the display and replaces its shape.
+            let turned = viewer
+                .resize_app_view(MatchWindowSize {
+                    width: UPRIGHT.height,
+                    height: UPRIGHT.width,
+                    ..UPRIGHT
+                })
+                .await
+                .unwrap();
+            assert_eq!(turned.id, app.id);
+            peer.frame(&turned).await;
+
+            let choices = viewer.list_app_view_choices(APP_ID).await.unwrap();
+            assert_eq!(choices.windows.len(), 3);
+            viewer
+                .open_app_view_windows(
+                    app.app_view_id,
+                    wire::AppViewWindowSelection {
+                        window_ids: vec![42],
+                        new_window: false,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(
+                lab.state.lock().unwrap().views[&PID]
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .contains(&42)
+            );
+
+            // An application with a wide minimum size makes the host enlarge the display.
+            let grown = MatchWindowSize {
+                width: UPRIGHT.width + 64,
+                height: UPRIGHT.height + 64,
+                ..UPRIGHT
+            };
+            lab.state.lock().unwrap().stage_growth = Some(grown);
+            let mut changes = viewer.app_view_changes();
+            changes
+                .wait_for(|state| {
+                    state
+                        .display
+                        .as_ref()
+                        .is_some_and(|display| display.width == grown.width)
+                })
+                .await
+                .unwrap();
+            let grown = changes.borrow().display.clone().unwrap();
+            peer.frame(&grown).await;
+
+            assert!(changes.borrow().quit_application_supported);
+            viewer
+                .operate_app_view_window(wire::AppViewWindowOperation {
+                    action: wire::AppViewWindowAction::QuitApplication as i32,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert!(
+                lab.state
+                    .lock()
+                    .unwrap()
+                    .steps
+                    .contains(&Step::QuitRequested(PID))
+            );
+
+            if platform == Platform::Android {
+                viewer.end_app_view().await.unwrap();
+                assert_eq!(viewer.subscribed_displays(), [desktop]);
+                peer.close().await;
+            } else {
+                // Losing the connection gives the windows back as well.
+                peer.viewer_task.abort();
+                peer.host_task.await.unwrap().unwrap();
+            }
+            let mut host = lab.state.lock().unwrap();
+            assert!(host.views.is_empty());
+            assert!(
+                host.steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Restored(_)))
+            );
+            host.steps.clear();
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_older_peer_leaves_application_views_unavailable_to_a_phone() {
+    app_lab(async {
+        for single_display in [(false, true), (true, false)] {
+            let mut lab = Lab::new();
+            lab.single_display = single_display;
+            let peer = lab
+                .join_platform("phone", false, true, true, Platform::Android)
+                .await;
+            assert!(matches!(
+                peer.viewer.list_app_view_choices(APP_ID).await,
+                Err(Error::AppView(Status::Unsupported))
+            ));
+            peer.viewer
+                .send_input(Payload::MouseMove(wire::MouseMove {
+                    display_id: peer.viewer.wait_displays().await.unwrap().displays[0].id,
+                    x: 1,
+                    y: 1,
+                }))
+                .await
+                .unwrap();
+            assert!(lab.state.lock().unwrap().steps.is_empty());
+            peer.close().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_phone_follows_the_caret_without_file_drag_support() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.input_details = (true, false);
+        lab.window_choice = (true, true);
+        lab.single_display = (true, true);
+        lab.state.lock().unwrap().windows = vec![window_at(41, 40.0, 30.0, 200.0, 120.0)];
+        let peer = lab
+            .join_platform("phone", false, true, true, Platform::Ios)
+            .await;
+        let mut events = peer.viewer.subscribe();
+        peer.viewer.list_app_view_apps().await.unwrap();
+        let app = peer
+            .viewer
+            .start_app_view_selected(APP_ID, MODE, false, None)
+            .await
+            .unwrap();
+        {
+            let mut desk = lab.state.lock().unwrap();
+            desk.foreground = Some(application(PID));
+            desk.caret.sample = Some((41, LogicalPoint { x: 60.0, y: 50.0 }, (2.0, 16.0)));
+            desk.caret.changed = true;
+        }
+        let caret = next_caret(&mut events).await;
+        assert_eq!((caret.display_id, caret.window_id), (app.id, 41));
+        assert_eq!(caret.rect.unwrap().height, 16.0);
+        peer.close().await;
     })
     .await;
 }

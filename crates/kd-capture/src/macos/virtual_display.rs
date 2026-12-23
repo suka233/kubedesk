@@ -301,6 +301,15 @@ impl Mode {
         Ok(mode)
     }
 
+    /// Holds an upright application display to the HiDPI minimum of the same display on its side.
+    fn app_view(pixels: (u32, u32), limit: (u32, u32), hi_dpi: bool) -> Result<Self> {
+        if pixels.0 >= pixels.1 {
+            return Self::requested(pixels, limit, hi_dpi);
+        }
+        Self::requested((pixels.1, pixels.0), (limit.1, limit.0), hi_dpi)
+            .map(|mode| Self { pixels, ..mode })
+    }
+
     fn meets_hidpi_minimum(self) -> bool {
         let (width, height) = self.points();
         width >= MIN_HIDPI_POINTS.0 && height >= MIN_HIDPI_POINTS.1
@@ -639,13 +648,12 @@ impl VirtualDisplay {
         limit: (u32, u32),
         hi_dpi: bool,
     ) -> Result<Self> {
-        Self::spawn(
-            scope,
-            kind,
-            Mode::requested(size, limit, hi_dpi)?,
-            limit,
-            Creation::Initial,
-        )
+        let mode = if kind == Kind::AppView {
+            Mode::app_view(size, limit, hi_dpi)?
+        } else {
+            Mode::requested(size, limit, hi_dpi)?
+        };
+        Self::spawn(scope, kind, mode, limit, Creation::Initial)
     }
 
     fn spawn(
@@ -810,7 +818,7 @@ impl VirtualDisplay {
                 "not an application display".into(),
             ));
         }
-        let requested = Mode::requested(size, self.limit, self.requested.hi_dpi)?;
+        let requested = Mode::app_view(size, self.limit, self.requested.hi_dpi)?;
         if requested.hi_dpi != self.requested.hi_dpi {
             return Err(CaptureError::InvalidInput(
                 "requested size requires changing the application display scale".into(),
@@ -834,7 +842,7 @@ impl VirtualDisplay {
         limit: (u32, u32),
         hi_dpi: bool,
     ) -> Result<Self> {
-        let requested = Mode::requested(size, limit, hi_dpi)?;
+        let requested = Mode::app_view(size, limit, hi_dpi)?;
         let before = DisplayArrangement::capture()?;
         let identity = self.product_identity.other();
         log_identity_retry(Kind::AppView, requested, identity);
@@ -2721,6 +2729,20 @@ mod tests {
         let mode = Mode::requested((1920, 1080), limit, true).unwrap();
         assert_eq!(mode.points(), MIN_HIDPI_POINTS);
         assert_eq!(mode.scale(), 2);
+    }
+
+    #[test]
+    fn upright_application_displays_keep_hidpi_down_to_the_turned_minimum() {
+        let limit = (2160, 3840);
+        let mode = Mode::app_view((1080, 1920), limit, true).unwrap();
+        assert_eq!((mode.points(), mode.scale()), ((540, 960), 2));
+        for size in [(1078, 1920), (1080, 1918)] {
+            let mode = Mode::app_view(size, limit, true).unwrap();
+            assert_eq!((mode.points(), mode.scale()), (size, 1));
+        }
+        let wide = Mode::app_view((1920, 1080), (3840, 2160), true).unwrap();
+        assert_eq!((wide.points(), wide.scale()), ((960, 540), 2));
+        assert!(Mode::app_view((1080, 3842), limit, true).is_err());
     }
 
     #[test]

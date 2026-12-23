@@ -939,16 +939,12 @@ impl HostSession {
         };
         let quit = operation.action() == Operation::QuitApplication;
         if quit {
-            let negotiated = self
-                .session
-                .ready()
-                .expect("authenticated")
-                .negotiated
-                .app_view_quit;
-            if !negotiated
-                || self
-                    .owned_app_view(target)
-                    .is_none_or(|app| app.seamless.is_none())
+            let negotiated = &self.session.ready().expect("authenticated").negotiated;
+            if !negotiated.app_view_quit
+                || !negotiated.app_view_single_display
+                    && self
+                        .owned_app_view(target)
+                        .is_none_or(|app| app.seamless.is_none())
             {
                 return self
                     .send_window_result(id, app_id, Status::Unsupported, None, false)

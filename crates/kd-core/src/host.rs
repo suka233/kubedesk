@@ -3245,6 +3245,7 @@ async fn run_host(
         kd_session::runtime::advertise_app_view_notifications(&mut hello);
         kd_session::runtime::advertise_app_view_input_details(&mut hello);
         kd_session::runtime::advertise_app_view_window_visibility(&mut hello);
+        kd_session::runtime::advertise_app_view_single_display(&mut hello);
     }
     let physical_display = callbacks.second_screen_physical.clone().or_else(|| {
         cfg!(target_os = "macos").then(|| Rc::new(crate::second_screen::physical_screen) as crate::second_screen::PhysicalScreenProvider)

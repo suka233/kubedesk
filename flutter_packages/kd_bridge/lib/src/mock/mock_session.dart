@@ -1143,8 +1143,14 @@ class MockRemoteSession
   /// session is in front); what a host would send its keys by.
   int? get appViewFocusedDisplay => _appViewFocus;
 
-  bool get _appViewSupported => _virtualDisplaySupported && options.appView.supported;
-  bool get _appViewWindowsSupported => _appViewSupported && options.appView.windowsSupported;
+  /// A phone needs a host that lets it choose among the windows.
+  bool get _appViewSupported =>
+      peerPlatform == DevicePlatform.macos &&
+      options.appView.supported &&
+      (_desktopViewer || options.appView.windowChoices != null);
+  bool get _appViewWindowsSupported =>
+      _appViewSupported && supportsMultipleDisplays && options.appView.windowsSupported;
+  bool get _appViewChoiceSupported => _appViewSupported && options.appView.windowChoices != null;
   bool get _appViewMultiSupported =>
       _appViewSupported && supportsMultipleDisplays && options.appView.multiSupported;
 
@@ -1212,8 +1218,11 @@ class MockRemoteSession
     return AppViewState(
       supported: _appViewSupported && !_closed,
       windowsSupported: _appViewWindowsSupported && !_closed,
+      windowChoiceSupported: _appViewChoiceSupported && !_closed,
       quitApplicationSupported:
-          _appViewWindowsSupported && options.appView.quitApplicationSupported && !_closed,
+          (_appViewWindowsSupported || _appViewChoiceSupported) &&
+          options.appView.quitApplicationSupported &&
+          !_closed,
       multiSupported: _appViewMultiSupported && !_closed,
       views: _appViewMultiSupported
           ? Map.unmodifiable({
@@ -1259,9 +1268,50 @@ class MockRemoteSession
     return _appViewApps;
   }
 
-  @override
-  Future<AppViewWindowCatalog> listAppViewChoices(int appId) async =>
+  late final _appViewChoices = {
+    for (final MapEntry(:key, :value) in (options.appView.windowChoices ?? const {}).entries)
+      key: [...value],
+  };
+
+  void _requireAppViewChoices() {
+    if (_closed) throw const KdError('closed', 'The session has closed');
+    if (!_appViewChoiceSupported) {
       throw const KdError('app_view_unsupported', 'Window selection is unavailable');
+    }
+  }
+
+  @override
+  Future<AppViewWindowCatalog> listAppViewChoices(int appId) async {
+    _requireAppViewChoices();
+    final windows = _appViewChoices[appId] ?? const [];
+    return AppViewWindowCatalog(
+      windows: [
+        for (final (i, window) in windows.indexed)
+          AppViewWindowChoice(
+            windowId: window.windowId,
+            title: window.title,
+            frontmost: i == 0,
+            thumbnailPng: window.thumbnailPng,
+          ),
+      ],
+      canOpenNewWindow: true,
+    );
+  }
+
+  /// Brings the chosen windows to the front, or adds one.
+  void _selectAppViewWindows(int appId, AppViewWindowSelection selection) {
+    final windows = _appViewChoices.putIfAbsent(appId, () => []);
+    if (selection.newWindow) {
+      final id = windows.fold(0, (id, window) => window.windowId > id ? window.windowId : id) + 1;
+      windows.insert(0, AppViewWindowChoice(windowId: id, title: ''));
+      return;
+    }
+    for (final id in selection.windowIds) {
+      final at = windows.indexWhere((window) => window.windowId == id);
+      if (at < 0) _failAppView('app_view_window_not_found');
+      windows.insert(0, windows.removeAt(at));
+    }
+  }
 
   @override
   Future<AppViewDisplay> startAppViewSelected(
@@ -1270,11 +1320,21 @@ class MockRemoteSession
     AppViewWindowSelection selection, {
     bool seamless = false,
     bool takeOver = false,
-  }) async => throw const KdError('app_view_unsupported', 'Window selection is unavailable');
+  }) async {
+    _requireAppViewChoices();
+    final shown = _startAppView(appId, size, takeOver: takeOver, seamless: seamless);
+    _selectAppViewWindows(appId, selection);
+    return shown;
+  }
 
   @override
-  Future<void> openAppViewWindows(int appViewId, AppViewWindowSelection selection) async =>
-      throw const KdError('app_view_unsupported', 'Window selection is unavailable');
+  Future<void> openAppViewWindows(int appViewId, AppViewWindowSelection selection) async {
+    _requireAppViewChoices();
+    final view = _appViews[appViewId];
+    if (view?.display == null) _failAppView('app_view_not_active');
+    _selectAppViewWindows(view!.catalogId, selection);
+    _emitAppView();
+  }
 
   @override
   Future<AppViewDisplay> startAppView(
@@ -1768,23 +1828,29 @@ class MockRemoteSession
     int? appViewId,
   }) async {
     if (_closed) throw const KdError('closed', 'The session has closed');
-    final snapshot = _appViewFor(appViewId)?.windows;
-    if (snapshot == null) throw const KdError('app_view_not_active', 'No application');
-    final window = snapshot.byId(windowId);
+    final view = _appViewFor(appViewId);
+    final snapshot = view?.windows;
+    final quit = action == AppViewWindowAction.quitApplication;
+    if (quit ? view?.display == null : snapshot == null) {
+      throw const KdError('app_view_not_active', 'No application');
+    }
     appViewWindowLog.add(
       '${action.name} $windowId${widthPx == null ? '' : ' ${widthPx}x$heightPx'}',
     );
     if (options.appView.failureCode case final code?) {
       throw KdError(code, 'Window request failed');
     }
-    if (action == AppViewWindowAction.quitApplication) {
+    if (quit) {
       if (!appViewState.quitApplicationSupported) {
         throw const KdError('app_view_unsupported', 'Quit is unavailable');
       }
       _endAppView(AppViewEndReason.appExited, appViewId: appViewId);
       return null;
     }
-    if (window == null) throw const KdError('app_view_window_not_found', 'No such window');
+    final window = snapshot?.byId(windowId);
+    if (snapshot == null || window == null) {
+      throw const KdError('app_view_window_not_found', 'No such window');
+    }
     switch (action) {
       case AppViewWindowAction.close:
         simulateAppViewWindows([
@@ -2178,8 +2244,10 @@ class MockRemoteSession
   /// [simulateReopened] or [mockEndSession].
   void simulateReopening() => _setState(const SessionState(SessionStateKind.authenticating));
 
-  /// It is a new session with the other computer, which has put its windows back.
-  void simulateReopened() {
+  /// It is a new session with the other computer, which has put its windows back. By now
+  /// [appViewOccupant] has the screen for applications.
+  void simulateReopened({int? appViewOccupant}) {
+    _setAppViewOccupant(appViewOccupant);
     _appViewEvents.add(const AppViewState());
     _appViews.keys.toList().forEach(
       (id) => _endAppView(AppViewEndReason.disconnected, appViewId: id),

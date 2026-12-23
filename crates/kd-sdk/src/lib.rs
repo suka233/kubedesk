@@ -411,6 +411,9 @@ pub struct ConnectOptions {
     pub clipboard: Option<Arc<dyn Clipboard>>,
     /// Exchanges text and PNG through the feature API when no adapter was supplied.
     pub app_clipboard: bool,
+    /// Where the sound of the device is played.
+    #[cfg(feature = "audio")]
+    pub audio: Arc<dyn AudioBackend>,
     /// Optional voice devices for this controller.
     #[cfg(feature = "audio")]
     pub voice: Option<Arc<dyn VoiceBackend>>,
@@ -450,6 +453,8 @@ impl Default for ConnectOptions {
             clipboard: config.clipboard,
             app_clipboard: config.app_clipboard,
             #[cfg(feature = "audio")]
+            audio: config.audio,
+            #[cfg(feature = "audio")]
             voice: config.voice,
             connect_code: config.connect_code,
             recording: config.recording,
@@ -477,6 +482,8 @@ impl From<ConnectOptions> for kd_core::ConnectConfig {
             delegate: options.delegate,
             clipboard: options.clipboard,
             app_clipboard: options.app_clipboard,
+            #[cfg(feature = "audio")]
+            audio: options.audio,
             #[cfg(feature = "audio")]
             voice: options.voice,
             connect_code: options.connect_code,

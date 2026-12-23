@@ -67,7 +67,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  void _connect({String? peerId, bool? viewOnly}) {
+  void _connect({String? peerId, bool? viewOnly, bool openApps = false}) {
     final id = (peerId ?? _id.text).trim();
     if (id.isEmpty) return;
     _idFocus.unfocus();
@@ -79,6 +79,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ConnectFlow.run(
         context,
         ConnectRequest(peerId: id, path: _path, viewOnly: viewOnly ?? _viewOnly),
+        openApps: openApps,
       ),
     );
   }
@@ -131,11 +132,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   final recent = RecentSection(
                     onConnect: (r, {bool viewOnly = false}) =>
                         _connect(peerId: r.peerId, viewOnly: viewOnly || _viewOnly),
+                    onOpenApp: (r) => _connect(peerId: r.peerId, viewOnly: false, openApps: true),
                     onFill: (r) => _fill(r.peerId),
                   );
                   final myDevices = MyDevicesSection(
                     gap: gutter,
                     onConnect: (id) => _connect(peerId: id),
+                    onOpenApp: (id) => _connect(peerId: id, viewOnly: false, openApps: true),
                   );
                   const device = DeviceCard();
                   const open = OpenSessionsSection(gap: gutter);

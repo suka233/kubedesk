@@ -171,8 +171,11 @@ name. Without a reason, or from an older host that gives none, it stays
 `peer_session_lost`, which names no cause.
 
 The new session starts at the desktop: when the old one ended, the host put back the
-windows that a workspace or a remote application had moved. A desktop controller with
-a remote application open does not reopen its session.
+windows that a workspace or a remote application had moved. A phone then asks once for
+the application it showed, unless another controller has the screen for applications by
+now. A desktop controller with a remote application open does not reopen its session.
+Sound that was on is turned on again, for a session in the background once it is back on
+screen. Calls, the microphone and recordings are not resumed.
 
 An older controller names no session and still benefits within the 10 minutes. An
 older host ignores the name and authenticates as before.

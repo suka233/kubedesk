@@ -206,6 +206,10 @@ message Hello {
   bool mobile_display_latency = 1002;
   // The host can stop sending video while the viewer keeps the session.
   bool video_pause = 1050;
+  // Supports an application view on one display, choosing among its windows
+  // there, following its text caret and asking it to quit. A controller without
+  // display subscriptions sends this instead of app_view.
+  bool app_view_single_display = 1060;
   // Both peers must advertise this before sending cast messages. The dialing
   // peer advertises it when initiating a cast; the listening peer advertises
   // support independently of whether receiving is currently enabled.

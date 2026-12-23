@@ -1,3 +1,4 @@
+import '../api/app_view.dart';
 import '../api/app_view_windows.dart';
 import '../api/channels.dart';
 import '../api/host_platform.dart';
@@ -39,6 +40,7 @@ class MockAppViewOptions {
     this.keyMappingDefault = true,
     this.windowsSupported = true,
     this.quitApplicationSupported = true,
+    this.windowChoices,
     this.multiSupported = false,
     this.initialWindows,
     this.nativeTitleBarPx = 0,
@@ -78,8 +80,12 @@ class MockAppViewOptions {
   /// own, as a host of this version does; off, it only has the one screen.
   final bool windowsSupported;
 
-  /// Whether a seamless view can ask the simulated application to quit.
+  /// Whether a view can ask the simulated application to quit.
   final bool quitApplicationSupported;
+
+  /// The windows of each application by its catalog ID, front window first. Null
+  /// simulates a host that cannot list them, and shows no applications to phones.
+  final Map<int, List<AppViewWindowChoice>>? windowChoices;
 
   /// Simulates a host that can open several application views on the connection.
   final bool multiSupported;

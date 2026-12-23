@@ -2200,6 +2200,219 @@
     "description": "Address of the privacy page in the language of the app."
   },
   "powerCountChanged": "The number of people connected changed. Please confirm again",
+  "remoteAppsTitle": "Apps",
+  "@remoteAppsTitle": {
+    "description": "Title of the page that lists the apps of the other computer, and the toolbar button that opens it"
+  },
+  "remoteAppsOpen": "Open app",
+  "@remoteAppsOpen": {
+    "description": "Entry in the menu of a device: connect and pick an app to use on the phone"
+  },
+  "remoteAppsSearch": "Search apps",
+  "remoteAppsCurrent": "On this phone",
+  "remoteAppsRecent": "Recently used",
+  "remoteAppsRunning": "Running",
+  "remoteAppsOthers": "Other apps",
+  "remoteAppsNotLaunchable": "Not running, and cannot be started from here",
+  "remoteAppsUntitled": "Untitled window",
+  "remoteAppsNewWindow": "New window",
+  "remoteAppsDesktop": "Full desktop",
+  "remoteAppsDesktopHint": "The app keeps running on the computer",
+  "remoteAppsQuit": "Quit {app}",
+  "@remoteAppsQuit": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppsQuitTitle": "Quit {app}?",
+  "@remoteAppsQuitTitle": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppsQuitBody": "It closes on the computer. If something is not saved, the app may ask about it on the screen.",
+  "remoteAppsQuitConfirm": "Quit",
+  "remoteAppsEmpty": "No apps to open",
+  "remoteAppsNoMatch": "No app is called “{query}”",
+  "@remoteAppsNoMatch": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppsFailed": "Could not read the app list",
+  "remoteAppsUnavailable": "Apps cannot be opened now",
+  "remoteAppsOccupied": "{name} is using a remote app",
+  "@remoteAppsOccupied": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppsOccupiedUnknown": "Another connection is using a remote app",
+  "remoteAppsOccupiedHint": "You can open one here once that is over.",
+  "remoteAppsOccupiedTakeOver": "Choose an app to take over and open it here. That disconnects them.",
+  "remoteAppsTakeOver": "Take over and open",
+  "remoteAppsTakeOverTitle": "Take over and open {app}?",
+  "@remoteAppsTakeOverTitle": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppsTakeOverBody": "{name} is disconnected right away and does not reconnect automatically. This computer’s windows and displays go back.",
+  "@remoteAppsTakeOverBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppsTakingOver": "Disconnecting {name}…",
+  "@remoteAppsTakingOver": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppsTakeOverFailed": "Could not take over from {name}: {reason}",
+  "@remoteAppsTakeOverFailed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppOpening": "Opening {app}…",
+  "@remoteAppOpening": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppOpeningHint": "The computer is getting its windows ready. This can take a few seconds.",
+  "remoteAppUnsupported": "Single apps cannot be opened: {reason}",
+  "@remoteAppUnsupported": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppOpenFailed": "{app} could not be opened: {reason}",
+  "@remoteAppOpenFailed": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppWindowFailed": "Could not switch windows: {reason}",
+  "@remoteAppWindowFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppLeaveFailed": "Could not go back to the desktop: {reason}",
+  "@remoteAppLeaveFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppQuitFailed": "Could not quit the app: {reason}",
+  "@remoteAppQuitFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppWhyUnsupported": "the other computer cannot do it yet (it needs macOS 14 or later and the latest KubeDesk)",
+  "remoteAppWhyDisabled": "the other computer has not allowed virtual displays (turn on “Allow controllers to use virtual displays” in its Settings › Host security)",
+  "remoteAppWhyViewDenied": "this connection may not view the other computer's screen",
+  "remoteAppWhyInputDenied": "this connection may not control the other computer",
+  "remoteAppWhyScreenRecording": "the other computer has not given KubeDesk the Screen Recording permission (System Settings › Privacy & Security)",
+  "remoteAppWhyAccessibility": "the other computer has not given KubeDesk the Accessibility permission, so it cannot move the app's windows",
+  "remoteAppWhyOccupied": "another connection is using a remote app",
+  "remoteAppWhyControl": "you do not have control, take control first",
+  "remoteAppWhyAppNotFound": "the app is no longer on the other computer's list",
+  "remoteAppWhyLaunch": "the other computer could not open the app",
+  "remoteAppWhyNoWindow": "the app did not open a window in time",
+  "remoteAppWhyWindowGone": "the window is closed already",
+  "remoteAppWhyBusy": "the app's windows are in use by another feature of the other computer, or are still being put back; try again in a moment",
+  "remoteAppWhyCreation": "the other computer could not create the screen",
+  "remoteAppWhyMove": "the other computer could not move the app's windows",
+  "remoteAppWhyCapture": "the other computer could not capture the app",
+  "remoteAppWhyNotActive": "no remote app is open any more",
+  "remoteAppWhyNotAllowed": "this connection is not allowed to do that",
+  "remoteAppWhyTimeout": "the other computer did not finish in time, try again",
+  "remoteAppWhyOther": "something went wrong",
+  "remoteAppNoticeBlocked": "That tap was not on this app, so it was not sent",
+  "remoteAppNoticeBlockedBy": "That tap landed on “{owner}”, so it was not sent",
+  "@remoteAppNoticeBlockedBy": {
+    "placeholders": {
+      "owner": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppNoticeForeground": "“{name}” came to the front on the other computer, so keys cannot reach this app for now",
+  "@remoteAppNoticeForeground": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppNoticeForegroundUnknown": "Another app came to the front on the other computer, so keys cannot reach this app for now",
+  "remoteAppNoticeSystem": "The other computer shows a “{name}” dialog that cannot be seen here. Go back to the full desktop to see it.",
+  "@remoteAppNoticeSystem": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppNoticeSystemUnknown": "The other computer shows a system dialog that cannot be seen here. Go back to the full desktop to see it.",
+  "remoteAppEndedExited": "{app} has quit on the other computer",
+  "@remoteAppEndedExited": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppEndedTakenOver": "{name} took over the remote app",
+  "@remoteAppEndedTakenOver": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteAppEndedTakenOverUnknown": "Another connection took over the remote app",
+  "remoteAppEndedHost": "The other computer ended the remote app",
+  "remoteAppEndedDisconnected": "The connection was interrupted, so the app went back to the computer",
+  "remoteAppEndedFailed": "The remote app stopped because of an error",
   "scanTitleAny": "Scan QR code",
   "@scanTitleAny": {
     "description": "Title of the scanner page when no camera preview is shown."
@@ -2953,8 +3166,8 @@
   "sessionClipSendFailed": "Couldn’t send the clipboard",
   "sessionClipOffSummary": "Off. Turn on to copy text and images between this phone and the computer.",
   "sessionClipOnSummary": "On. Text and images are copied both ways.",
-  "sessionClipHow": "This phone’s clipboard is sent when you come back to the app, when you tap the clipboard button, and before a paste shortcut. The system may show a notice when the app reads it.",
-  "sessionClipHowManual": "This phone’s clipboard is sent when you tap the clipboard button and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.",
+  "sessionClipHow": "This phone’s clipboard is sent when you come back to the app, when you tap Send clipboard, and before a paste shortcut. The system may show a notice when the app reads it.",
+  "sessionClipHowManual": "This phone’s clipboard is sent when you tap Send clipboard and before a paste shortcut. iOS asks you to allow each time the app reads the clipboard.",
   "sessionClipImage": "Image",
   "sessionClipUnsupportedTitle": "This can’t be copied",
   "sessionClipUnsupportedBody": "The clipboard syncs text and images only. To move files, use file transfer.",

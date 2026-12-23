@@ -2183,6 +2183,8 @@ impl HostSession {
         let app_view_multi = self.app_view_multi();
         let app_view_notifications = app_view_negotiated && ready.negotiated.app_view_notifications;
         let app_view_input_details = app_view_negotiated && ready.negotiated.app_view_input_details;
+        let app_view_caret = app_view_input_details
+            || app_view_negotiated && ready.negotiated.app_view_single_display;
         let app_view_window_visibility =
             app_view_negotiated && ready.negotiated.app_view_window_visibility;
         let mut caret = AppCaretUpdates::default();
@@ -2804,7 +2806,8 @@ impl HostSession {
                             #[cfg(not(all(target_os = "macos", feature = "files", feature = "clipboard")))]
                             let _ = selection;
                         }
-                        Some(Payload::AppViewCaret(_) | Payload::AppViewFiles(_)) if !app_view_input_details => {}
+                        Some(Payload::AppViewCaret(_)) if !app_view_caret => {}
+                        Some(Payload::AppViewFiles(_)) if !app_view_input_details => {}
                         Some(Payload::SelectWindowsSession(request)) => self.select_windows_session(request, &grants).await?,
                         Some(Payload::KeyframeRequest(request)) => {
                             if let Some(video) = &self.cast_video
@@ -2983,7 +2986,7 @@ impl HostSession {
                             }
                             let text = matches!(&input.payload, Some(Payload::TextInput(_)));
                             let Some(result) = self.collaborative_input(input, cursor_feedback.as_mut(), grants.contains(&Permission::View), received_at) else { continue; };
-                            if app_view_input_details && text && result.is_ok() {
+                            if app_view_caret && text && result.is_ok() {
                                 caret.text_injected();
                             }
                             self.send_app_view_notices().await?;
@@ -3394,11 +3397,13 @@ impl HostSession {
                         }
                     }
                 }
-                _ = details_tick.tick(), if app_view_input_details => {
+                _ = details_tick.tick(), if app_view_caret => {
                     details_tick.reset();
                     self.poll_app_caret(&mut caret, &grants, !desktop_locked && desktop_ready && !suspended).await?;
                     #[cfg(all(target_os = "macos", feature = "files", feature = "clipboard"))]
-                    self.poll_app_files(&mut file_drops, !desktop_locked && desktop_ready && !suspended).await?;
+                    if app_view_input_details {
+                        self.poll_app_files(&mut file_drops, !desktop_locked && desktop_ready && !suspended).await?;
+                    }
                 }
                 _ = tick.tick() => {
                     if app_view_notifications && !desktop_locked {

@@ -116,7 +116,18 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
         && controller.second_screen_pen
         && device.second_screen_pen
         && negotiated.channels.contains(&ChannelKind::Input);
-    if controller.app_view && device.app_view && negotiated.channels.contains(&ChannelKind::Video) {
+    negotiated.app_view_single_display = controller.app_view_single_display
+        && device.app_view_single_display
+        && negotiated.channels.contains(&ChannelKind::Video)
+        && negotiated.channels.contains(&ChannelKind::Input);
+    if negotiated.app_view_single_display {
+        negotiated.features.push(Feature::AppView);
+        negotiated.app_view_window_choice = true;
+        negotiated.app_view_quit = true;
+    } else if controller.app_view
+        && device.app_view
+        && negotiated.channels.contains(&ChannelKind::Video)
+    {
         negotiated.features.push(Feature::AppView);
         negotiated.app_view_multi = controller.app_view_multi
             && device.app_view_multi
@@ -324,6 +335,48 @@ mod tests {
             assert!(!legacy.app_view_input_details);
             assert_eq!(legacy.features, caps.features);
             assert_eq!(legacy.channels, caps.channels);
+        }
+    }
+
+    #[test]
+    fn a_single_display_controller_opens_applications_only_with_its_own_flag() {
+        let controller = Hello {
+            protocol_version: kd_proto::PROTOCOL_VERSION,
+            capabilities: Some(Capabilities {
+                channels: [ChannelKind::Control, ChannelKind::Video, ChannelKind::Input]
+                    .map(|kind| kind as i32)
+                    .to_vec(),
+                ..Default::default()
+            }),
+            app_view_single_display: true,
+            ..Default::default()
+        };
+        let host = Hello {
+            app_view: true,
+            app_view_windows: true,
+            app_view_input_details: true,
+            app_view_window_choice: true,
+            ..controller.clone()
+        };
+        let caps = negotiate_hello(Role::Controller, &controller, &host).unwrap();
+        assert_eq!(
+            caps,
+            negotiate_hello(Role::Device, &host, &controller).unwrap()
+        );
+        assert_eq!(caps.features, [Feature::AppView]);
+        assert!(caps.app_view_single_display && caps.app_view_window_choice && caps.app_view_quit);
+        assert!(!caps.app_view_windows && !caps.app_view_input_details);
+
+        let older_host = Hello {
+            app_view_single_display: false,
+            ..host.clone()
+        };
+        let mut without_input = host;
+        without_input.capabilities.as_mut().unwrap().channels.pop();
+        for host in [older_host, without_input] {
+            let caps = negotiate_hello(Role::Controller, &controller, &host).unwrap();
+            assert!(caps.features.is_empty());
+            assert!(!caps.app_view_single_display && !caps.app_view_window_choice);
         }
     }
 

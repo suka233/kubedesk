@@ -1,5 +1,6 @@
 use kd_sdk::{Permission, RemoteSession};
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 
 use crate::{
     api::{BridgeError, NativeEvent},
@@ -218,6 +219,9 @@ pub(crate) struct State {
     pub recording_path: Option<String>,
     pub recording_required: bool,
     pub waiting_restart: bool,
+    /// The user turned the sound on. That stays so while it cannot be played.
+    #[serde(skip)]
+    sound_wanted: bool,
 }
 impl Default for State {
     fn default() -> Self {
@@ -229,10 +233,24 @@ impl Default for State {
             recording_path: None,
             recording_required: false,
             waiting_restart: false,
+            sound_wanted: false,
         }
     }
 }
 impl State {
+    /// The state of `session`, which takes the place of one with this state. Only the choices
+    /// about sound are kept.
+    pub fn carried_over(&self, session: &RemoteSession) -> Self {
+        let mut state = Self {
+            audio_enabled: self.sound_wanted,
+            sound_wanted: self.sound_wanted,
+            volume: self.volume,
+            ..Default::default()
+        };
+        state.revoke(&session.permissions());
+        let _ = session.set_audio_volume(state.volume as f32);
+        state
+    }
     pub fn emit(&self, id: &str) {
         emit(NativeEvent {
             kind: "assistance".into(),
@@ -244,6 +262,7 @@ impl State {
     pub fn revoke(&mut self, grants: &[Permission]) {
         if !grants.contains(&Permission::Audio) {
             self.audio_enabled = false;
+            self.sound_wanted = false;
         }
         if !grants.contains(&Permission::Privacy) {
             self.privacy_enabled = false;
@@ -252,18 +271,22 @@ impl State {
     }
     /// Silences the sound of a session that is not on screen. The choice made for the
     /// session stays, so its sound is back when the session is.
-    pub async fn set_background(
-        &mut self,
+    ///
+    /// This can take until a lost path has recovered, so it is added to `tasks`. A task that
+    /// brings the sound back returns whether that worked.
+    pub fn follow_background(
+        &self,
         session: &RemoteSession,
         background: bool,
-    ) -> Result<(), BridgeError> {
-        if self.audio_enabled
-            && let Err(error) = session.set_audio_enabled(!background).await
-        {
-            self.audio_enabled = false;
-            return Err(error.into());
+        tasks: &mut JoinSet<Option<bool>>,
+    ) {
+        if self.sound_wanted {
+            let features = session.features();
+            tasks.spawn_local(async move {
+                let result = features.set_audio_enabled(!background).await;
+                (!background).then_some(result.is_ok())
+            });
         }
-        Ok(())
     }
     pub async fn apply(
         &mut self,
@@ -286,6 +309,7 @@ impl State {
                 }
                 session.set_audio_enabled(request.enabled).await?;
                 self.audio_enabled = request.enabled;
+                self.sound_wanted = request.enabled;
             }
             "privacy" => {
                 session
@@ -428,6 +452,10 @@ mod tests {
                     .unwrap_err();
                 assert_eq!(denied.code, "permission_denied");
                 assert!(!state.audio_enabled);
+                let mut before = state.clone();
+                (before.audio_enabled, before.sound_wanted) = (true, true);
+                let next = before.carried_over(&session);
+                assert_eq!((next.audio_enabled, next.volume), (false, 0.25));
                 state
                     .apply(
                         &session,

@@ -18,6 +18,7 @@ import 'relative_time.dart';
 enum RecentAction {
   connect,
   connectViewOnly,
+  openApp,
   alias,
   togglePin,
   addToBook,
@@ -37,11 +38,15 @@ class RecentSection extends StatelessWidget {
     super.key,
     required this.onConnect,
     required this.onFill,
+    this.onOpenApp,
     this.now,
   });
 
   /// Connects to [peerId], optionally view-only.
   final void Function(RecentConnection recent, {bool viewOnly}) onConnect;
+
+  /// Connects to pick an application to use on the phone; null leaves the entry out.
+  final ValueChanged<RecentConnection>? onOpenApp;
 
   /// Puts the ID of the entry into the ID field.
   final ValueChanged<RecentConnection> onFill;
@@ -74,6 +79,13 @@ class RecentSection extends StatelessWidget {
               title: l.homeRecentConnectViewOnly,
               onTap: () => Navigator.pop(sheet, RecentAction.connectViewOnly),
             ),
+            if (onOpenApp != null && r.platform == DevicePlatform.macos)
+              KdNavRow(
+                key: const ValueKey('action-open-app'),
+                icon: Icons.web_asset_rounded,
+                title: l.remoteAppsOpen,
+                onTap: () => Navigator.pop(sheet, RecentAction.openApp),
+              ),
             if (local)
               KdNavRow(
                 key: const ValueKey('action-alias'),
@@ -123,6 +135,8 @@ class RecentSection extends StatelessWidget {
         onConnect(r, viewOnly: false);
       case RecentAction.connectViewOnly:
         onConnect(r, viewOnly: true);
+      case RecentAction.openApp:
+        onOpenApp?.call(r);
       case RecentAction.alias:
         final alias = await showKdSheet<String>(
           context,

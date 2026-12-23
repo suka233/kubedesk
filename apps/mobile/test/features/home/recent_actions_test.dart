@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_mobile/features/home/home_page.dart';
+import 'package:kubedesk_mobile/features/session/session_page.dart';
 
 import '../../support/harness.dart';
 import '../connect/settle.dart';
@@ -336,6 +337,22 @@ void main() {
     });
   });
 
+  testWidgets('only a Mac offers to open an application, which connects for it', (tester) async {
+    await _pumpHome(tester);
+    await _openMore(tester, 'office-pc');
+    expect(find.byKey(const ValueKey('action-open-app')), findsNothing);
+    await tester.tapAt(const Offset(20, 20));
+    await settle(tester);
+
+    await _choose(tester, 'mac-mini', 'Open app');
+    final page = tester.widget<SessionPage>(find.byType(SessionPage));
+    expect(page.session.viewOnly, isFalse);
+    await tester.pump(const Duration(seconds: 3));
+    await settle(tester);
+    expect(find.textContaining('Single apps cannot be opened'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+  });
+
   group('layout', () {
     for (final (name, language, theme) in [
       ('Chinese, dark', LanguageSetting.zh, ThemeSetting.dark),
@@ -360,6 +377,7 @@ void main() {
         await settle(tester);
 
         await _openMore(tester, 'mac-mini');
+        await tester.ensureVisible(find.byKey(const ValueKey('action-add-book')));
         await tester.tap(find.byKey(const ValueKey('action-add-book')));
         await settle(tester);
         final overflow = tester.takeException();

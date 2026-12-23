@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import '../../util/labels.dart';
 import '../account/account_support.dart' show showToastOn;
 import '../chat/chat_preview.dart';
 import '../chat/chat_sheet.dart';
+import '../collab/collab_labels.dart';
 import '../collab/collab_notes.dart';
 import '../collab/collab_pill.dart';
 import '../collab/collab_sheet.dart';
@@ -22,6 +24,10 @@ import '../collab/session_collab.dart';
 import '../collab/session_follow.dart';
 import '../collab/session_ink.dart';
 import '../connect/connect_flow.dart';
+import '../remote_app/remote_app_controller.dart';
+import '../remote_app/remote_app_text.dart';
+import '../remote_app/remote_app_view.dart';
+import '../remote_app/remote_apps_page.dart';
 import '../workspace/workspace_bar.dart';
 import '../workspace/workspace_controller.dart';
 import '../workspace/workspace_messages.dart';
@@ -161,6 +167,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   SessionClipboard? get _clip => _open.clip;
   ChatUnread get _unread => _open.unread;
   WorkspaceController? get _ws => _open.workspace;
+  RemoteAppController? get _apps => _open.apps;
 
   /// How many of these pages there are: one may come before the last one has gone.
   static int _pages = 0;
@@ -173,6 +180,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   /// The list of apps and windows is on top of the page.
   bool _switcherOpen = false;
+
+  /// The list of applications is on top of the page, or about to be.
+  bool _choosingApp = false;
   bool _keyboardOpen = false;
   bool _sawKeyboardInset = false;
 
@@ -195,6 +205,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   TouchMode get _touchMode => _open.touchMode;
   bool get _hostBlocksInput => _open.hostBlocksInput;
   bool get _inputBlocked => _open.inputBlocked;
+
+  /// The page shows an application of the other computer, or is about to.
+  bool get _inApp => _open.inApp;
 
   @override
   void initState() {
@@ -269,6 +282,15 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _live.state.addListener(_onStateChanged);
     _view.addListener(_onViewChanged);
     _open.addListener(_onWorkspaceChanged);
+    _apps
+      ?..addListener(_onApps)
+      ..onNotice = _onAppNotice;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _tellAppEnd();
+      _reopenApp();
+    });
+    _session.appViewInputDetails?.caret.addListener(_showCaret);
+    if (_open.appsWanted) unawaited(_startWithApps());
     _edgeSwipe = Navigator.of(context).userGestureInProgressNotifier..addListener(_onEdgeSwipe);
     _pages++;
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
@@ -300,6 +322,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _view.removeListener(_onViewChanged);
     _open.removeListener(_onWorkspaceChanged);
     _edgeSwipe.removeListener(_onEdgeSwipe);
+    _apps?.removeListener(_onApps);
+    _session.appViewInputDetails?.caret.removeListener(_showCaret);
     _ime.hide();
     unawaited(_pencilHover?.cancel());
     unawaited(_secondScreenGeometry?.cancel());
@@ -346,7 +370,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         surface.hasSize) {
       final top = controls.localToGlobal(Offset.zero).dy;
       final bottom = surface.localToGlobal(Offset.zero).dy + surface.size.height;
-      below = (bottom - top).clamp(0.0, surface.size.height / 2).toDouble();
+      // The picture of an application goes on under the keyboard.
+      final most = surface.size.height * (_inApp ? 0.75 : 0.5);
+      below = (bottom - top).clamp(0.0, most).toDouble();
     }
     final reach = cursorReach(_live.cursor.value, cursorDrawScale(_view));
     final before = (_view.covered, _view.reach, _insetsViewport);
@@ -355,7 +381,10 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
       reach: reach,
     );
     _insetsViewport = _view.viewport;
-    if (before != (_view.covered, _view.reach, _insetsViewport)) _engine.keepInView();
+    if (before != (_view.covered, _view.reach, _insetsViewport)) {
+      _engine.keepInView();
+      _showCaret();
+    }
   }
 
   // Live updates ------------------------------------------------------------
@@ -476,6 +505,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     if (!state.isClosed) {
       // The scroll bar and the veil follow whether the session is connected.
       if (mounted) setState(() {});
+      _reopenApp();
       return;
     }
     _ime.hide();
@@ -488,7 +518,10 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _clip?.onLifecycle(state);
-    if (state == AppLifecycleState.resumed) return;
+    if (state == AppLifecycleState.resumed) {
+      _tellAppEnd();
+      return _reopenApp();
+    }
     // Fingers and keys cannot be tracked while the app is in the background.
     _secondScreenInput?.cancelAll();
     _engine.cancelAll();
@@ -604,6 +637,92 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     );
   }
 
+  // One application -----------------------------------------------------------
+
+  Future<void> _startWithApps() async {
+    // The list says who uses the computer.
+    _collab?.use.dismiss();
+    _choosingApp = true;
+    final supported = await _apps?.knowSupported() ?? false;
+    if (!mounted) return;
+    if (supported) return _openApps();
+    _choosingApp = false;
+    final l = context.l10n;
+    _showHud(l.remoteAppUnsupported(l.remoteAppWhyUnsupported), const Duration(seconds: 5));
+  }
+
+  /// Opens the list of applications and does what was chosen there.
+  Future<void> _openApps() async {
+    final apps = _apps;
+    if (apps == null) return;
+    _dismissCoach();
+    _collab?.dismissUse();
+    _choosingApp = true;
+    final chosen = await showRemoteApps(context, apps, collab: _collab);
+    _choosingApp = false;
+    if (chosen == null) return _reopenApp();
+    try {
+      await chosen.run();
+    } on Object catch (e) {
+      final failed = chosen.failed;
+      if (!mounted || failed == null) return;
+      _showHud(failed(remoteAppReason(context.l10n, e)), const Duration(seconds: 5));
+    }
+  }
+
+  Future<void> _leaveApp() async {
+    try {
+      await _apps!.leave();
+    } on Object catch (e) {
+      if (!mounted) return;
+      final l = context.l10n;
+      _showHud(l.remoteAppLeaveFailed(remoteAppReason(l, e)), const Duration(seconds: 4));
+    }
+  }
+
+  void _onApps() {
+    _rebuild();
+    _tellAppEnd();
+    _reopenApp();
+  }
+
+  /// The application that was here when the connection was lost comes back by itself, unless
+  /// one is being chosen. It waits until somebody looks at the page.
+  void _reopenApp() {
+    if (_seen && _live.connected && !_choosingApp) unawaited(_apps?.reopen(_collab));
+  }
+
+  /// The page is there and the phone is not away from it.
+  bool get _seen {
+    final phone = WidgetsBinding.instance.lifecycleState;
+    return mounted && (phone == null || phone == AppLifecycleState.resumed);
+  }
+
+  void _onAppNotice(AppViewNotice notice) {
+    if (mounted) _showHud(remoteAppNotice(context.l10n, notice), const Duration(seconds: 4));
+  }
+
+  /// Says how an application went away, also after a time in which nobody could see it. An
+  /// ended session says enough itself.
+  void _tellAppEnd() {
+    if (!_seen) return;
+    final end = _apps?.takeEnd();
+    if (end == null || _open.ended) return;
+    final l = context.l10n;
+    final by = _collab?.person(end.takenOverBy);
+    final who = by == null ? null : participantName(l, by);
+    _showHud(remoteAppEnded(l, end, who: who), const Duration(seconds: 5));
+  }
+
+  /// While the keyboard lies over the picture of an application, the picture moves so that the
+  /// place text goes to stays in sight.
+  void _showCaret() {
+    final caret = _session.appViewInputDetails?.caret.value;
+    if (caret == null || !_keyboardOpen || !_inApp) return;
+    if (caret.displayId != _live.currentDisplay?.id) return;
+    _view.ensureVisible(caret.rect.center, margin: 32);
+  }
+
   // Actions -----------------------------------------------------------------
 
   /// Pops the page. `pop` rather than `maybePop`: the page's own back
@@ -659,7 +778,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final next = await pickTouchMode(
       context,
       _prefs.touchMode,
-      enterWorkspace: _workspaceOffered && !_inWorkspace
+      enterWorkspace: _workspaceOffered && !_inWorkspace && !_inApp
           ? () => unawaited(_enterWorkspace())
           : null,
     );
@@ -794,6 +913,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
           if (mounted) _showHud(context.l10n.sessionCtrlAltDelSent);
         },
         disconnect: () => unawaited(_askDisconnect()),
+        switchSession: widget.open == null ? null : () => unawaited(_openSessionSwitcher()),
         power: _live.assistance == null ? null : _runPower,
         collab: _collab,
         follow: _follow,
@@ -806,7 +926,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         windows: _windows,
         switchWindows: _windows?.openPicker,
         clipboard: _clip,
-        enterWorkspace: _workspaceOffered && !_inWorkspace
+        enterWorkspace: _workspaceOffered && !_inWorkspace && !_inApp
             ? () => unawaited(_enterWorkspace())
             : null,
         leaveWorkspace: _inWorkspace ? () => unawaited(_leaveWorkspace()) : null,
@@ -838,10 +958,23 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   /// The picture fills the page; in the window workspace it gets what is left
   /// under the bar and above the toolbar, and that area is what the other
-  /// computer is told about.
+  /// computer is told about. An application gets everything above the toolbar.
   Widget _surface({required bool inWorkspace, required Widget child}) {
     final ws = _ws;
-    if (!inWorkspace || ws == null) return child;
+    if (!inWorkspace || ws == null) {
+      final apps = _apps;
+      if (apps == null || !apps.supported) return child;
+      return RemoteAppViewport(
+        shown: _inApp,
+        controls: _open.collapsed ? 0 : _toolbarReserved,
+        keyboard: math.max(
+          0,
+          MediaQuery.viewInsetsOf(context).bottom - MediaQuery.viewPaddingOf(context).bottom,
+        ),
+        onSize: apps.viewportChanged,
+        child: child,
+      );
+    }
     return Padding(
       padding: EdgeInsets.only(
         top: WorkspaceBar.reserved,
@@ -862,22 +995,34 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final collab = _collab;
     final managed = widget.open != null;
     final inWorkspace = ws != null && ws.active;
+    // While one is still being opened, back leaves the page and it goes on.
+    final inApp = _apps?.active ?? false;
+    // Until the other computer is back, nothing on it can be left.
+    final waiting = _open.restoring || _live.assistState.waitingRestart;
     final target = inWorkspace ? ws.target : null;
     final zoom = inWorkspace ? ws.zoomState : null;
     // Scrolling is done with a bar at the right edge (in both touch modes), while
     // the phone can send anything.
-    final showBar = _live.connected && !_inputBlocked && !closed;
+    final showBar = _live.connected && !_inputBlocked && !closed && _apps?.opening == null;
     _scheduleInsets();
     return PopScope(
-      canPop: closed || (managed && !inWorkspace),
+      canPop: closed || (managed && (waiting || (!inWorkspace && !inApp))),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           if (managed) _onLeft();
           return;
         }
-        // Back first leaves the window workspace, then asks about disconnecting a
-        // session that ends with its page.
-        unawaited(_inWorkspace ? _leaveWorkspace() : _askDisconnect());
+        // Back first leaves the window workspace or the application, then asks about
+        // disconnecting a session that ends with its page.
+        unawaited(
+          waiting
+              ? _askDisconnect()
+              : _inWorkspace
+              ? _leaveWorkspace()
+              : inApp
+              ? _leaveApp()
+              : _askDisconnect(),
+        );
       },
       child: Scaffold(
         backgroundColor: t.videoBackdrop,
@@ -913,6 +1058,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+                if (_apps?.opening case final app?) RemoteAppOpening(app: app),
                 if (_live.connected && _live.linkDown) LinkDownOverlay(status: _live.link!.value),
                 if (_live.connected && _session.latestFrame == null && _session.textureId == null)
                   const _WaitingForPicture(),
@@ -1053,6 +1199,10 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                               moreBadge: _unread.unread,
                               inputEnabled: !_hostBlocksInput,
                               onOpenWindows: inWorkspace ? () => unawaited(_openSwitcher()) : null,
+                              onOpenApps: !inWorkspace && (_apps?.supported ?? false)
+                                  ? () => unawaited(_openApps())
+                                  : null,
+                              appShown: _inApp,
                               onSendClipboard: clip == null
                                   ? null
                                   : () => unawaited(clip.sendNow()),
