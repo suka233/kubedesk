@@ -47,7 +47,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Back from the background the connection may have dropped without a sound.
+    // Back from the background the connection may have dropped without a sound, and so may
+    // that of a session whose page lies on top of this one.
     if (state == AppLifecycleState.resumed) unawaited(_reconnectAndReload());
   }
 

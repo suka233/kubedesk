@@ -158,7 +158,10 @@ abstract final class KdErrorCode {
   /// The host app or service quit, or the host machine is shutting down.
   static const hostShutdown = 'host_shutdown';
 
-  /// The authenticated host no longer has the session to resume.
+  /// The controller was away for so long that the host gave the session up.
+  static const connectionLost = 'connection_lost';
+
+  /// The authenticated host no longer has the session to resume. It did not say why.
   static const peerSessionLost = 'peer_session_lost';
 
   /// The selected Windows login ended or was replaced.

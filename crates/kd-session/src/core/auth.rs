@@ -205,6 +205,31 @@ impl HostAuth {
         ))
     }
 
+    /// Continues an authorization that the host still holds for the key proven by the handshake.
+    pub fn resume(
+        context: AuthContext,
+        policy: SharedAuthPolicy,
+        requested: &[i32],
+    ) -> Result<(Self, AuthChallenge)> {
+        Ok((
+            Self {
+                context,
+                policy,
+                requested: permissions(requested)?,
+                state: HostState::Approval,
+                needs_approval: true,
+                alternative_approval: false,
+                selected: None,
+                fixed_password_set_at: None,
+                admitted: None,
+            },
+            AuthChallenge {
+                methods: vec![AuthMethod::TrustedKey as i32],
+                ..Default::default()
+            },
+        ))
+    }
+
     /// Whether a password message is the next required peer input.
     pub fn needs_password(&self) -> bool {
         matches!(self.state, HostState::Password)

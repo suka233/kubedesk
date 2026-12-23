@@ -112,6 +112,71 @@ after a relay-to-direct upgrade require server tracking of the stable logical
 session independently of those relay rows. Native session migration does not
 change the existing server schema or its report rules.
 
+When an application returns to the foreground, or a person asks for it, the
+controller calls `Node::reconnect_server`. Links can have died unnoticed while the
+process was suspended, so this checks them instead of trusting their state. The
+server control connection has 2 seconds to answer a heartbeat and is redialed
+otherwise. Each session pings its peer, marks the path unavailable if nothing
+arrives within 3 seconds, and starts probing at once.
+
+## Continuing after the recovery window
+
+Once the deadline has passed, the session is over on both sides. A controller that
+was suspended for minutes opens a new one, and the host lets it continue under the
+authorization it already had.
+
+The host keeps the authorization of an ordinary remote session in memory for 10
+minutes after its connection was lost: the controller key, the permissions that
+were last granted, and what they rested on (local approval or a kind of password).
+Nothing is stored on disk or handed to the controller. The Noise handshake proves
+the key. The controller names the lost session by its recovery ID in
+`Hello.lost_session`; without a name, its latest lost session counts. The host
+answers with the `TrustedKey` method and skips the password and the local prompt.
+
+- An authorization is used once, and only by the same key. The new session never has
+  more permissions than the old one. A connection that names no session and asks for
+  more goes through normal authentication.
+- The current policy, permissions, approval mode and session limit still apply.
+- An approval by a local person counts only while the same desktop helper serves the
+  desktop. Locking the screen does not end a running session, nor does it prevent
+  one from continuing.
+- Whether the new session may disconnect other controllers goes by the password the
+  first one was opened with, and by who owns the device now.
+- Only a lost connection leaves an authorization behind. A session that either side,
+  the server or a policy closed, or that was idle for too long, stays closed even if
+  the controller could not hear of it. Ending a session on the device, on the server
+  or from another controller counts from that moment, even if the connection dies
+  before the session closes or the controller is just returning. A controller that
+  comes back for such a session by itself is refused, also with a saved password. When
+  one session of a controller is disconnected, its other lost sessions end with it.
+- Setting a fixed password, or refreshing the one-time password by hand, withdraws
+  every authorization. So does the end of hosting, and a restart of the process.
+- Casts, second screens, shared input, agent connections and guest links are never
+  continued.
+
+A controller may return while the host still waits for the old path. The host then
+ends the old session first and waits up to 5 seconds for it to release the desktop,
+so the two never overlap.
+
+`KubeDesk::reconnect_lost_session` keeps trying for about 60 seconds, not counting
+time in which the process was suspended, and pauses between 0.5 and 4 seconds. It
+retries network errors, an offline device and a desktop that is still getting ready.
+Any refusal ends it at once. When the lost session cannot continue, the host says why
+in `AuthChallenge.lost_session_end`: `CONNECTION_LOST` when the authorization has
+expired, `HOST_SHUTDOWN` when this process does not know the session, or what the
+session was closed with, including the name of a controller that disconnected it. The
+controller then still tries what works without a person, such as a saved fixed
+password. After a refusal, `Error::SessionNotResumable` carries the reason and that
+name. Without a reason, or from an older host that gives none, it stays
+`peer_session_lost`, which names no cause.
+
+The new session starts at the desktop: when the old one ended, the host put back the
+windows that a workspace or a remote application had moved. A desktop controller with
+a remote application open does not reopen its session.
+
+An older controller names no session and still benefits within the 10 minutes. An
+older host ignores the name and authenticates as before.
+
 ## Compatibility and verification
 
 Resumable framing is an offered native-session mode; the original session API

@@ -206,7 +206,7 @@ mod tests {
                 original.wait_closed().await;
                 assert_eq!(original.close_reason(), Some("peer_session_lost"));
                 let mut replacement =
-                    Box::pin(viewer.connect_unattended("example-host", key, options))
+                    Box::pin(viewer.connect_unattended("example-host", &original, options))
                         .await
                         .unwrap();
                 assert_ne!(replacement.session_id(), original.session_id());

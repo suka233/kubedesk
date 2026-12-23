@@ -112,7 +112,7 @@ async fn exercise_device_restart(path: ConnectionPath) {
             assert_eq!(session.close_reason(), Some("peer_session_lost"));
             let reopened = tokio::time::timeout(Duration::from_secs(8), async {
                 tokio::select! {
-                    result = Box::pin(controller.connect_unattended(&target, identity, config)) => result,
+                    result = Box::pin(controller.connect_unattended(&target, &session, config)) => result,
                     () = async {
                         while !matches!(host.next_event().await.unwrap(), HostEvent::ConnectionRequest(_)) {}
                     } => panic!("unattended reconnection opened an approval prompt"),
@@ -121,7 +121,7 @@ async fn exercise_device_restart(path: ConnectionPath) {
             .await
             .unwrap();
             if matches!(approval, Approval::Prompt) {
-                assert!(matches!(reopened, Err(kd_core::Error::Session(kd_session::Error::Authentication(kd_proto::v1::AuthStatus::Denied)))));
+                assert!(matches!(reopened, Err(kd_core::Error::Session(kd_session::Error::SessionNotResumable(end))) if end.reason() == kd_proto::v1::CloseReason::HostShutdown));
             } else {
                 let mut next = reopened.unwrap();
                 assert_eq!(next.peer().public_key, identity);
@@ -225,6 +225,109 @@ async fn exercise_recovery(administrative_close: bool) {
         host.stop().await.unwrap(); drop(host); drop(session); drop(viewer); drop(host_node);
         proxy.abort(); discovery.abort(); server.shutdown().await.unwrap();
     })).await.unwrap();
+}
+
+/// A suspended application finds its connections dead, but nothing has told it yet.
+#[tokio::test]
+async fn returning_to_the_foreground_replaces_silent_links_within_seconds() {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let server = kd_server::start(kd_server::Config {
+                data_dir: directory.path().join("server"),
+                http_listen: "127.0.0.1:0".parse().unwrap(),
+                public_url: "http://127.0.0.1:0".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let upstream = server.http_addr;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_address = listener.local_addr().unwrap();
+            // Connections go silent on a fault, but stay open. New ones work, and so does the
+            // first one, over which the device hears from the server.
+            let (fault, silent) = watch::channel(());
+            let proxy = tokio::spawn(async move {
+                let mut connections = JoinSet::new();
+                loop {
+                    let (mut client, _) = listener.accept().await.unwrap();
+                    let mut silent = silent.clone();
+                    silent.borrow_and_update();
+                    let first = connections.is_empty();
+                    connections.spawn(async move {
+                        let mut server = tokio::net::TcpStream::connect(upstream).await.unwrap();
+                        tokio::select! {
+                            _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
+                            _ = silent.changed(), if !first => std::future::pending().await,
+                        }
+                    });
+                }
+            });
+            let mut document = server.discovery_document();
+            document["ws"] = format!("ws://{proxy_address}/kd/ws").into();
+            document["relay"]["ws"] = format!("ws://{proxy_address}/kd/ws").into();
+            let discovery = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", discovery.local_addr().unwrap());
+            let router = axum::Router::new().route(
+                "/.well-known/kubedesk",
+                axum::routing::get(move || async { axum::Json(document) }),
+            );
+            let discovery = tokio::spawn(async move {
+                axum::serve(discovery, router).await.unwrap();
+            });
+            let node = |name: &str| {
+                Node::new(NodeConfig {
+                    data_dir: Some(directory.path().join(name)),
+                    server: Some(address.clone()),
+                    listen: "127.0.0.1:0".parse().unwrap(),
+                    server_transport: ServerTransport::WebSocket,
+                    ..Default::default()
+                })
+                .unwrap()
+            };
+            let device = node("device");
+            let mut host = device
+                .host(HostConfig {
+                    id: Some("device-recovery".into()),
+                    approval: Approval::Auto,
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let viewer = node("viewer");
+            let config = ConnectConfig {
+                path: ConnectionPath::RelayOnly,
+                ..Default::default()
+            };
+            let mut session = Box::pin(viewer.connect("device-recovery", config))
+                .await
+                .unwrap();
+            session.next_frame().await.unwrap();
+            let relay_id = session.server_session_id();
+
+            fault.send_replace(());
+            let returned = std::time::Instant::now();
+            viewer.reconnect_server();
+            // Unnoticed, the silence would last until the heartbeats time out after 15 seconds.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while session.server_session_id() == relay_id {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                session.send_chat("after the return").await.unwrap();
+                assert_eq!(session.recv_chat().await.unwrap(), "after the return");
+            })
+            .await
+            .expect("the session kept waiting on dead links");
+            eprintln!("back after {:?}", returned.elapsed());
+
+            session.close().await.unwrap();
+            host.stop().await.unwrap();
+            proxy.abort();
+            discovery.abort();
+            server.shutdown().await.unwrap();
+        })
+        .await;
 }
 
 async fn post(

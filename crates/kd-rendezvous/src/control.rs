@@ -41,6 +41,8 @@ const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
+// How long the server may take to answer when the caller doubts that the link still works.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 // Leave time for the application to finish exiting after the network wait.
 const CONTROL_CLOSE_TIMEOUT: Duration = Duration::from_millis(450);
@@ -150,7 +152,7 @@ impl ReconnectBackoff {
     }
 }
 
-/// Wakes a waiting reconnect attempt without queuing work for later.
+/// Wakes a waiting reconnect attempt, or has a connected link checked. Never queues work for later.
 #[derive(Default)]
 pub struct ReconnectTrigger {
     manual: Notify,
@@ -158,7 +160,8 @@ pub struct ReconnectTrigger {
 }
 
 impl ReconnectTrigger {
-    /// Requests an attempt during backoff or after automatic retries have stopped.
+    /// Requests an attempt during backoff or after automatic retries have stopped. A connected
+    /// link has to answer within seconds or is replaced.
     pub fn reconnect_now(&self) {
         self.manual.notify_waiters();
     }
@@ -525,7 +528,7 @@ impl ControlConnection {
         self.retry_status.clone()
     }
 
-    /// Requests a reconnect if the connection is waiting for another attempt.
+    /// Requests a reconnect if the connection is waiting for another attempt, or no longer answers.
     pub fn reconnect_now(&self) {
         self.reconnect.reconnect_now();
     }
@@ -1008,11 +1011,21 @@ async fn actor(
 ) {
     let mut saved = None;
     loop {
-        let mut error =
-            match connected(channel, &mut commands, &events, &registration, &mut saved).await {
-                Ok(()) => return,
-                Err(error) => error,
-            };
+        let mut unanswered = false;
+        let mut error = match connected(
+            channel,
+            &mut commands,
+            &events,
+            &registration,
+            &mut saved,
+            &reconnect,
+            &mut unanswered,
+        )
+        .await
+        {
+            Ok(()) => return,
+            Err(error) => error,
+        };
         tracing::info!(%error, "server control disconnected");
         channel.link.close("control reconnecting");
         publish_status(ControlStatus::Connecting { retry_at: None }, None);
@@ -1021,22 +1034,25 @@ async fn actor(
         let retry = async {
             loop {
                 let reason = error.registration_retry_reason();
-                reconnect
-                    .wait(
-                        &mut backoff,
-                        error.can_retry(),
-                        error.wait_for_policy(),
-                        |retry_at| {
-                            let status = if retry_at.is_some() {
-                                ControlStatus::Connecting { retry_at }
-                            } else {
-                                tracing::info!(%error, "automatic server reconnect stopped");
-                                ControlStatus::Error(Arc::new(error))
-                            };
-                            publish_status(status, reason);
-                        },
-                    )
-                    .await;
+                // Whoever asked for the check is waiting for the connection.
+                if !std::mem::take(&mut unanswered) {
+                    reconnect
+                        .wait(
+                            &mut backoff,
+                            error.can_retry(),
+                            error.wait_for_policy(),
+                            |retry_at| {
+                                let status = if retry_at.is_some() {
+                                    ControlStatus::Connecting { retry_at }
+                                } else {
+                                    tracing::info!(%error, "automatic server reconnect stopped");
+                                    ControlStatus::Error(Arc::new(error))
+                                };
+                                publish_status(status, reason);
+                            },
+                        )
+                        .await;
+                }
                 publish_status(ControlStatus::Connecting { retry_at: None }, reason);
                 tracing::debug!("retrying server control connection");
                 let current = info.borrow().clone();
@@ -1208,14 +1224,20 @@ async fn connected(
     events: &broadcast::Sender<Event>,
     registration: &watch::Sender<Option<Registration>>,
     saved: &mut Option<Register>,
+    reconnect: &ReconnectTrigger,
+    unanswered: &mut bool,
 ) -> Result<()> {
     let mut pending: Option<Pending> = None;
     let mut heartbeat =
         tokio::time::interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut last_received = Instant::now();
+    let mut check_deadline = None;
+    let check = reconnect.manual.notified();
+    tokio::pin!(check);
     loop {
-        let idle_deadline = last_received + HEARTBEAT_TIMEOUT;
+        check.as_mut().enable();
+        let idle_deadline = check_deadline.unwrap_or(last_received + HEARTBEAT_TIMEOUT);
         let deadline = pending
             .as_ref()
             .map_or(idle_deadline, |p| p.deadline.min(idle_deadline));
@@ -1224,6 +1246,8 @@ async fn connected(
                 let bytes = bytes.ok_or(Error::Disconnected)??;
                 let message = channel.decode(&bytes)?;
                 last_received = Instant::now();
+                check_deadline = None;
+                *unanswered = false;
                 match message.payload {
                     Some(Payload::Heartbeat(_)) | None => {},
                     Some(Payload::IncomingConnection(incoming)) => {
@@ -1281,6 +1305,12 @@ async fn connected(
             _ = heartbeat.tick() => {
                 tokio::time::timeout_at(deadline, channel.send(Payload::Heartbeat(Heartbeat {})))
                     .await.map_err(|_| Error::Timeout)??;
+            }
+            () = &mut check => {
+                check.set(reconnect.manual.notified());
+                check_deadline.get_or_insert_with(|| Instant::now() + CHECK_TIMEOUT);
+                *unanswered = true;
+                heartbeat.reset_immediately();
             }
             _ = tokio::time::sleep_until(deadline) => return Err(Error::Timeout),
             _ = channel.link.closed() => return Err(Error::Disconnected),

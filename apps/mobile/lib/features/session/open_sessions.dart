@@ -34,18 +34,28 @@ class OpenSessions extends ChangeNotifier {
   static bool _isWith(OpenSession s, String id) {
     String plain(String v) => v.trim().toLowerCase();
     final wanted = plain(id);
-    return plain(s.session.peerId) == wanted || (s.target != null && plain(s.target!) == wanted);
+    return plain(s.session.peerId) == wanted || plain(s.request?.peerId ?? '') == wanted;
   }
 
-  /// Takes over [session], which was opened by connecting to [target].
-  OpenSession add(RemoteSession session, {String? target}) {
-    final added = OpenSession(session, target: target);
+  /// Takes over [session]; [request] is how to connect to it again.
+  OpenSession add(RemoteSession session, {ConnectRequest? request}) {
+    final added = OpenSession(session, request: request);
     // Nothing is left to say about an earlier session with the same device.
     _all.where((s) => s.ended && _isWith(s, session.peerId)).toList().forEach(_remove);
     _all.add(added);
     added.live.state.addListener(notifyListeners);
     show(added);
     return added;
+  }
+
+  /// Puts [session], a new connection to the device of [ended], in the place of that one.
+  void replace(OpenSession ended, RemoteSession session) {
+    final added = OpenSession(session, request: ended.request);
+    _all[_all.indexOf(ended)] = added;
+    if (ended == _current) _current = added;
+    added.live.state.addListener(notifyListeners);
+    _remove(ended);
+    notifyListeners();
   }
 
   /// Brings [open] to the front.

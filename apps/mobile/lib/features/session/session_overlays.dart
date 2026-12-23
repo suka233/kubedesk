@@ -7,7 +7,7 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../shell/mobile_prefs.dart' show TouchMode;
 
-/// Explains how a session ended and offers the way back.
+/// Explains how a session ended and offers to connect again, or the way back.
 class EndedOverlay extends StatelessWidget {
   const EndedOverlay({
     super.key,
@@ -15,6 +15,7 @@ class EndedOverlay extends StatelessWidget {
     required this.peerName,
     required this.onBack,
     this.closedBy,
+    this.onReconnect,
   });
 
   final String? reason;
@@ -23,6 +24,16 @@ class EndedOverlay extends StatelessWidget {
   final String? closedBy;
   final String peerName;
   final VoidCallback onBack;
+
+  /// Connects to the same device again; null when there is no way to.
+  final VoidCallback? onReconnect;
+
+  /// Not when the other side or a rule cut the session on purpose: asking
+  /// again at once would only push at them.
+  bool get _offersReconnect => switch (reason) {
+    KdErrorCode.disconnectedByHost || KdErrorCode.endedByPolicy => false,
+    _ => onReconnect != null,
+  };
 
   String _text(AppLocalizations l) => switch (reason) {
     'local' => l.sessionEndedLocal,
@@ -42,7 +53,9 @@ class EndedOverlay extends StatelessWidget {
     KdErrorCode.disconnectedByParticipant => l.sessionEndedByParticipant(
       closedBy == null || closedBy!.isEmpty ? l.collabUnnamed : closedBy!,
     ),
-    KdErrorCode.hostShutdown || KdErrorCode.peerSessionLost => l.sessionEndedHostShutdown,
+    KdErrorCode.hostShutdown => l.sessionEndedHostShutdown,
+    KdErrorCode.connectionLost => l.sessionEndedConnectionLost,
+    KdErrorCode.peerSessionLost => l.sessionEndedPeerSessionLost,
     KdErrorCode.endedByPolicy => l.sessionEndedByPolicy,
     KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSession,
     _ => l.sessionEndedUnknown,
@@ -52,7 +65,7 @@ class EndedOverlay extends StatelessWidget {
   String? _hint(AppLocalizations l) => switch (reason) {
     KdErrorCode.disconnectedByHost => l.sessionEndedDisconnectedByHostHint,
     KdErrorCode.disconnectedByParticipant => l.sessionEndedByParticipantHint,
-    KdErrorCode.hostShutdown || KdErrorCode.peerSessionLost => l.sessionEndedHostShutdownHint,
+    KdErrorCode.hostShutdown => l.sessionEndedHostShutdownHint,
     KdErrorCode.endedByPolicy => l.sessionEndedByPolicyHint,
     KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSessionHint,
     _ => null,
@@ -72,6 +85,8 @@ class EndedOverlay extends StatelessWidget {
     final l = context.l10n;
     final t = context.kd;
     final text = Theme.of(context).textTheme;
+    final back = OutlinedButton(onPressed: onBack, child: Text(l.sessionEndedBack));
+    final reconnect = FilledButton(onPressed: onReconnect, child: Text(l.sessionReconnect));
     return ColoredBox(
       color: t.scrim,
       child: Center(
@@ -82,34 +97,51 @@ class EndedOverlay extends StatelessWidget {
             child: KdCard(
               color: t.surfaceRaised,
               padding: const EdgeInsets.all(KdTokens.s24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Icon(_icon, size: 32, color: t.textSecondary),
-                  const SizedBox(height: KdTokens.s12),
-                  Text(
-                    l.sessionEndedTitle,
-                    textAlign: TextAlign.center,
-                    style: text.titleLarge!.copyWith(color: t.textPrimary),
-                  ),
-                  const SizedBox(height: KdTokens.s8),
-                  Text(
-                    '$peerName\n${_text(l)}',
-                    textAlign: TextAlign.center,
-                    style: text.bodyMedium!.copyWith(color: t.textSecondary),
-                  ),
-                  if (_hint(l) case final hint?) ...[
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Icon(_icon, size: 32, color: t.textSecondary),
+                    const SizedBox(height: KdTokens.s12),
+                    Text(
+                      l.sessionEndedTitle,
+                      textAlign: TextAlign.center,
+                      style: text.titleLarge!.copyWith(color: t.textPrimary),
+                    ),
                     const SizedBox(height: KdTokens.s8),
                     Text(
-                      hint,
+                      '$peerName\n${_text(l)}',
                       textAlign: TextAlign.center,
-                      style: text.bodySmall!.copyWith(color: t.textTertiary),
+                      style: text.bodyMedium!.copyWith(color: t.textSecondary),
                     ),
+                    if (_hint(l) case final hint?) ...[
+                      const SizedBox(height: KdTokens.s8),
+                      Text(
+                        hint,
+                        textAlign: TextAlign.center,
+                        style: text.bodySmall!.copyWith(color: t.textTertiary),
+                      ),
+                    ],
+                    const SizedBox(height: KdTokens.s20),
+                    if (!_offersReconnect)
+                      FilledButton(onPressed: onBack, child: Text(l.sessionEndedBack))
+                    else if (MediaQuery.sizeOf(context).height < 480)
+                      // A phone on its side has no room for one below the other.
+                      Row(
+                        children: [
+                          Expanded(child: back),
+                          const SizedBox(width: KdTokens.s12),
+                          Expanded(child: reconnect),
+                        ],
+                      )
+                    else ...[
+                      reconnect,
+                      const SizedBox(height: KdTokens.s8),
+                      back,
+                    ],
                   ],
-                  const SizedBox(height: KdTokens.s20),
-                  FilledButton(onPressed: onBack, child: Text(l.sessionEndedBack)),
-                ],
+                ),
               ),
             ),
           ),
@@ -189,11 +221,41 @@ class LinkDownOverlay extends StatelessWidget {
 }
 
 /// Covers the picture while the other computer restarts and the session waits
-/// for it to come back. The barrier absorbs touches so that nothing reaches
-/// the frozen picture underneath.
+/// for it to come back.
 class RestartWaitOverlay extends StatelessWidget {
   const RestartWaitOverlay({super.key, required this.onCancel});
 
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) => _WaitOverlay(
+    title: context.l10n.sessionAssistWaitingTitle,
+    body: context.l10n.sessionAssistWaitingBody,
+    onCancel: onCancel,
+  );
+}
+
+/// Covers the picture while a lost session is opened again by itself.
+class RestoringOverlay extends StatelessWidget {
+  const RestoringOverlay({super.key, required this.onCancel});
+
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) => _WaitOverlay(
+    title: context.l10n.sessionRestoring,
+    body: context.l10n.sessionLinkWillResume,
+    onCancel: onCancel,
+  );
+}
+
+/// The barrier absorbs touches so that nothing reaches the frozen picture
+/// underneath.
+class _WaitOverlay extends StatelessWidget {
+  const _WaitOverlay({required this.title, required this.body, required this.onCancel});
+
+  final String title;
+  final String body;
   final VoidCallback onCancel;
 
   @override
@@ -228,13 +290,13 @@ class RestartWaitOverlay extends StatelessWidget {
                       ),
                       const SizedBox(height: KdTokens.s16),
                       Text(
-                        l.sessionAssistWaitingTitle,
+                        title,
                         textAlign: TextAlign.center,
                         style: text.titleMedium!.copyWith(color: t.textPrimary),
                       ),
                       const SizedBox(height: KdTokens.s8),
                       Text(
-                        l.sessionAssistWaitingBody,
+                        body,
                         textAlign: TextAlign.center,
                         style: text.bodyMedium!.copyWith(color: t.textSecondary),
                       ),

@@ -153,6 +153,10 @@ a LAN device. A restart requires the host's `restart` permission and startup ser
 The fresh session repeats authentication and approval. Identity changes and
 rejected authentication stop reconnection. Recording resumes in a new file.
 
+When `RemoteSession::connection_lost` is true, neither side ended the session.
+`KubeDesk::reconnect_lost_session` reopens it without asking anyone, for example
+after a phone was suspended. The host keeps the authorization for 10 minutes.
+
 Pass `ConnectOptions::recording` to prepare a private recording destination before
 authentication. `HostPolicy::recording_required` and server `recording: always`
 require a prepared destination and prevent stopping recording during the session.

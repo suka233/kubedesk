@@ -534,42 +534,53 @@ async fn the_device_owner_can_disconnect_others_without_the_fixed_password() {
                 .await
                 .unwrap();
             let viewer = node(root.path(), "viewer", &address);
-            for owned in [false, true] {
-                if owned {
-                    let (_, devices) = call(&router, "GET", "/devices", &token, None).await;
-                    let devices = devices["items"].as_array().unwrap();
-                    assert_eq!(devices.len(), 2, "{devices:?}");
-                    for device in devices {
-                        let (status, body) = call(
-                            &router,
-                            "PATCH",
-                            &format!("/devices/{}", device["id"].as_str().unwrap()),
-                            &token,
-                            Some(json!({"owner_id":account["id"]})),
-                        )
-                        .await;
-                        assert_eq!(status, 200, "{body}");
-                    }
-                }
-                let mut session = viewer
-                    .connect(
-                        "owned-device",
-                        ConnectConfig {
-                            path: ConnectionPath::DirectOnly,
-                            permissions: vec![P::View, P::Input],
-                            ..Default::default()
-                        },
+            let mut previous: Option<kd_core::RemoteSession> = None;
+            // A session that continues the previous one goes by who owns the device now.
+            for (owned, continues) in [(false, false), (true, true), (true, false), (false, true)] {
+                let (_, devices) = call(&router, "GET", "/devices", &token, None).await;
+                let devices = devices["items"].as_array().unwrap();
+                assert_eq!(
+                    devices.len(),
+                    if previous.is_some() { 2 } else { 1 },
+                    "{devices:?}"
+                );
+                for device in devices {
+                    let owner = if owned {
+                        account["id"].clone()
+                    } else {
+                        json!(null)
+                    };
+                    let (status, body) = call(
+                        &router,
+                        "PATCH",
+                        &format!("/devices/{}", device["id"].as_str().unwrap()),
+                        &token,
+                        Some(json!({"owner_id":owner})),
                     )
-                    .await
-                    .unwrap();
+                    .await;
+                    assert_eq!(status, 200, "{body}");
+                }
+                let config = ConnectConfig {
+                    path: ConnectionPath::DirectOnly,
+                    permissions: vec![P::View, P::Input],
+                    ..Default::default()
+                };
+                let session = match &previous {
+                    Some(previous) if continues => {
+                        Box::pin(viewer.connect_unattended("owned-device", previous, config)).await
+                    }
+                    _ => viewer.connect("owned-device", config).await,
+                }
+                .unwrap();
                 let mut presence = session.collaboration().unwrap().changes();
                 let mut state = presence.latest();
                 while state.self_id.is_none() {
                     state = presence.changed().await.unwrap();
                 }
                 assert_eq!(state.can_disconnect, Some(owned));
-                session.close().await.unwrap();
+                previous = Some(session);
             }
+            previous.unwrap().close().await.unwrap();
             host.stop().await.unwrap();
             server.shutdown().await.unwrap();
         })

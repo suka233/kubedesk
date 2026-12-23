@@ -10,6 +10,7 @@ import '../../shell/routes.dart';
 import '../../util/labels.dart';
 import '../account/account_support.dart';
 import '../home/list_refresh.dart';
+import '../session/open_session.dart';
 import '../session/open_session_widgets.dart';
 import '../session/open_sessions.dart';
 import 'connect_errors.dart';
@@ -57,6 +58,20 @@ abstract final class ConnectFlow {
     );
   }
 
+  /// Connects to the device of [ended] once more. The new session takes the place of the old one.
+  static Future<void> again(BuildContext context, OpenSession ended) => _drive(
+    context,
+    withSavedCodec(ended.request!),
+    KubeDeskClient.instance.beginConnect,
+    byDeviceId: true,
+    replaces: ended,
+  );
+
+  /// [request] without what is only good for one time. A password that is still needed is asked
+  /// for, and the codec picked for the device by then applies.
+  static ConnectRequest _repeatable(ConnectRequest request) =>
+      ConnectRequest(peerId: request.peerId, path: request.path, viewOnly: request.viewOnly);
+
   /// [request] asking for the codec the user picked for its device earlier.
   /// A request that names a codec itself keeps it.
   static ConnectRequest withSavedCodec(ConnectRequest request) {
@@ -90,11 +105,12 @@ abstract final class ConnectFlow {
     _Starter start, {
     bool replaceCurrentRoute = false,
     bool byDeviceId = false,
+    OpenSession? replaces,
   }) async {
     if (running.value) return;
     running.value = true;
     try {
-      if (!await makeRoomForSession(context)) return;
+      if (replaces == null && !await makeRoomForSession(context)) return;
       var current = request;
       // Passwords are only remembered for device IDs, not for addresses.
       final canRemember = byDeviceId && isDeviceId(request.peerId);
@@ -127,14 +143,18 @@ abstract final class ConnectFlow {
           }
           final messenger = ScaffoldMessenger.maybeOf(context);
           final l = context.l10n;
-          unawaited(
-            AppRoutes.openSession(
-              context,
-              session,
-              target: byDeviceId ? request.peerId : null,
-              replace: replaceCurrentRoute,
-            ),
-          );
+          if (replaces != null) {
+            OpenSessions.instance.replace(replaces, session);
+          } else {
+            unawaited(
+              AppRoutes.openSession(
+                context,
+                session,
+                request: byDeviceId ? _repeatable(request) : null,
+                replace: replaceCurrentRoute,
+              ),
+            );
+          }
           if (session.passwordSaved) {
             SavedPasswords.changed();
             showToastOn(

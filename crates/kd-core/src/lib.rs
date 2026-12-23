@@ -31,6 +31,7 @@ mod policy;
 mod race;
 mod remote;
 mod resources;
+mod resume;
 mod saved_password;
 pub mod second_screen;
 mod state;

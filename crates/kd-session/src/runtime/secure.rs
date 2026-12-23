@@ -194,6 +194,7 @@ impl SessionEnd {
             Self::Closed(CloseReason::WindowsSessionEnded) => "windows_session_ended",
             Self::Closed(CloseReason::CastReplaced) => "replaced",
             Self::DisconnectedBy(_) => "disconnected_by_participant",
+            Self::Closed(CloseReason::ConnectionLost) => "connection_lost",
             Self::Disconnected(_) => "network",
         }
     }
@@ -218,6 +219,7 @@ mod end_tests {
             (CloseReason::EndedByPolicy, "ended_by_policy"),
             (CloseReason::WindowsSessionEnded, "windows_session_ended"),
             (CloseReason::CastReplaced, "replaced"),
+            (CloseReason::ConnectionLost, "connection_lost"),
         ] {
             assert_eq!(SessionEnd::Closed(reason).code(), code);
         }
@@ -318,6 +320,7 @@ struct Lifetime {
     /// The controller that had this session disconnected. A missing acknowledgement
     /// must not turn that into a lost connection.
     disconnected_by: OnceLock<String>,
+    local_close: watch::Sender<Option<CloseReason>>,
     close_sent: AtomicBool,
     events: broadcast::Sender<SessionEvent>,
     traffic: SessionTraffic,
@@ -1075,8 +1078,14 @@ pub(super) fn take_rtt(
 struct PendingPing<'a> {
     nonce: u64,
     sent: Instant,
+    deadline: Instant,
     _wait: Measurement<'a>,
 }
+
+/// How long a connected path may stay silent before it is given up.
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The same after an explicit check, when the path may have died while the process was suspended.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
 async fn drive_control(
     stream: &mut MessageReceiver,
@@ -1091,11 +1100,24 @@ async fn drive_control(
     let mut generation = path.as_ref().map_or(0, |status| status.borrow().generation);
     let started = Instant::now();
     let mut ping: Option<PendingPing<'_>> = None;
+    let mut timeout = HEARTBEAT_TIMEOUT;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while *ended.borrow() == SessionEnd::Open {
         tokio::select! {
             _ = ended.changed() => return Ok(()),
+            _ = async {
+                match &lifetime.migration {
+                    Some(migration) => migration.check_requested().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                timeout = CHECK_TIMEOUT;
+                if let Some(pending) = &mut ping {
+                    pending.deadline = pending.deadline.min(Instant::now() + timeout);
+                }
+                tick.reset_immediately();
+            }
             status = super::migration::next_status(&mut path) => {
                 ping = None;
                 if generation != status.generation {
@@ -1110,7 +1132,7 @@ async fn drive_control(
                     continue;
                 }
                 if let Some(pending) = &ping {
-                    if pending.sent.elapsed() > Duration::from_secs(15) {
+                    if Instant::now() > pending.deadline {
                         if let Some(migration) = &lifetime.migration {
                             migration.heartbeat_timed_out(generation);
                             ping = None;
@@ -1123,7 +1145,8 @@ async fn drive_control(
                     let nonce = sent.duration_since(started).as_micros() as u64;
                     let wait = lifetime.timings.heartbeat.start();
                     sender.send(message(Payload::Ping(Ping { timestamp_us: nonce, ..Default::default() }))).await?;
-                    ping = Some(PendingPing { nonce, sent, _wait: wait });
+                    ping = Some(PendingPing { nonce, sent, deadline: sent + timeout, _wait: wait });
+                    timeout = HEARTBEAT_TIMEOUT;
                 }
             }
             envelope = stream.recv() => {
@@ -1498,6 +1521,7 @@ impl SecureSession {
             end: watch::channel(SessionEnd::Open).0,
             peer_close: watch::channel(None).0,
             disconnected_by: OnceLock::new(),
+            local_close: watch::channel(None).0,
             close_sent: AtomicBool::new(false),
             events: events.clone(),
             traffic: SessionTraffic(Arc::new(counters)),
@@ -1852,6 +1876,10 @@ impl SecureSession {
     pub(super) fn peer_close(&self) -> watch::Receiver<Option<Close>> {
         self.lifetime.peer_close.subscribe()
     }
+    /// Why this side closed the session, even if the peer could no longer be told.
+    pub fn local_close(&self) -> watch::Receiver<Option<CloseReason>> {
+        self.lifetime.local_close.subscribe()
+    }
     /// Waits for the current physical transport to close, even during session recovery.
     pub async fn physical_link_closed(&self) {
         if let Some(migration) = &self.lifetime.migration {
@@ -2116,6 +2144,11 @@ impl SecureSession {
         if reason == CloseReason::Unspecified {
             return Err(Error::Protocol("invalid close reason"));
         }
+        self.lifetime.local_close.send_if_modified(|closed| {
+            let first = closed.is_none();
+            closed.get_or_insert(reason);
+            first
+        });
         if let Some(migration) = &self.lifetime.migration {
             migration.disable_recovery();
         }

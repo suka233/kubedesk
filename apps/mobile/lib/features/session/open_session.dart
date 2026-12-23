@@ -33,11 +33,10 @@ import 'view_controller.dart';
 ///
 /// Listeners hear when the window workspace changes.
 class OpenSession extends ChangeNotifier {
-  /// [target] is what the user connected to, where that is not the ID of the device.
   /// [voice] and [camera] are the interfaces to use; the running client's when null.
   OpenSession(
     this.session, {
-    this.target,
+    this.request,
     VoiceClient? voice,
     CameraClient? camera,
     bool secondScreen = false,
@@ -111,7 +110,10 @@ class OpenSession extends ChangeNotifier {
   }
 
   final RemoteSession session;
-  final String? target;
+
+  /// How to connect to the same device again; null when there is no way to, as with a
+  /// one-time link.
+  final ConnectRequest? request;
   late final SessionLive live;
 
   /// The request for administrator permission; null when the session cannot have one.
@@ -175,6 +177,9 @@ class OpenSession extends ChangeNotifier {
 
   /// The connection is over; what is left is to say so.
   bool get ended => live.state.value.isClosed;
+
+  /// The connection was lost and is being opened again by itself.
+  bool get restoring => !ended && !live.connected && !live.assistState.waitingRestart;
 
   /// The phone is in the window workspace.
   bool get inWorkspace => workspace?.active ?? false;

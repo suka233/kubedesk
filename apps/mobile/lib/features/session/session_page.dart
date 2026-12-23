@@ -21,6 +21,7 @@ import '../collab/follow_ui.dart';
 import '../collab/session_collab.dart';
 import '../collab/session_follow.dart';
 import '../collab/session_ink.dart';
+import '../connect/connect_flow.dart';
 import '../workspace/workspace_bar.dart';
 import '../workspace/workspace_controller.dart';
 import '../workspace/workspace_messages.dart';
@@ -913,7 +914,6 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                   ),
                 ),
                 if (_live.connected && _live.linkDown) LinkDownOverlay(status: _live.link!.value),
-                if (!_live.connected && !closed) const _ConnectingVeil(),
                 if (_live.connected && _session.latestFrame == null && _session.textureId == null)
                   const _WaitingForPicture(),
                 if (inWorkspace && !closed)
@@ -1102,7 +1102,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                     ),
                   ),
                 if (_live.assistState.waitingRestart && !closed)
-                  RestartWaitOverlay(onCancel: _leave),
+                  RestartWaitOverlay(onCancel: _leave)
+                else if (_open.restoring)
+                  RestoringOverlay(onCancel: _leave),
                 // Which Windows session to look at: the first choice, or switching.
                 if (_windows case final windows? when windows.pickerShown && !closed)
                   Positioned.fill(
@@ -1120,6 +1122,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                     closedBy: _live.state.value.closedBy,
                     peerName: nameOrId(_session.peerName, _session.peerId),
                     onBack: _leave,
+                    onReconnect: _open.request == null
+                        ? null
+                        : () => unawaited(ConnectFlow.again(context, _open)),
                   ),
               ],
             ),
@@ -1345,16 +1350,6 @@ class _HudChip extends StatelessWidget {
       ),
     );
   }
-}
-
-class _ConnectingVeil extends StatelessWidget {
-  const _ConnectingVeil();
-
-  @override
-  Widget build(BuildContext context) => const ColoredBox(
-    color: Color(0x99000000),
-    child: Center(child: CircularProgressIndicator()),
-  );
 }
 
 class _WaitingForPicture extends StatelessWidget {

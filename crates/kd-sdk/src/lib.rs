@@ -2,6 +2,8 @@
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 
+#[cfg(feature = "assist")]
+use std::time::{Duration, Instant};
 use std::{future::Future, net::SocketAddr, path::PathBuf, sync::Arc};
 
 pub mod account;
@@ -203,6 +205,14 @@ pub enum Error {
     /// The host or remote session has ended.
     #[error("session closed")]
     Closed,
+    /// The device does not reopen a lost session by itself. A person can still connect again.
+    #[error("the session cannot be reopened: {reason}")]
+    SessionNotResumable {
+        /// Why the session ended, as in `RemoteSession::close_reason`.
+        reason: &'static str,
+        /// Display name of the controller that disconnected the session, if one did.
+        disconnected_by: Option<String>,
+    },
     /// No compatible decoder could keep up with the remote screen.
     #[error("video decoding failed: {0}")]
     VideoDecode(String),
@@ -279,6 +289,7 @@ impl From<kd_core::Error> for Error {
 }
 impl From<FeatureError> for Error {
     fn from(error: FeatureError) -> Self {
+        use kd_core::internal::{kd_proto::v1::CloseReason, kd_session::runtime::SessionEnd};
         match error {
             FeatureError::Assistance(error) => error.into(),
             FeatureError::Unsupported(capability) => Self::Unsupported(capability),
@@ -308,6 +319,21 @@ impl From<FeatureError> for Error {
             | FeatureError::RateLimited
             | FeatureError::QueueFull => Self::RateLimited,
             FeatureError::Closed => Self::Closed,
+            FeatureError::SessionNotResumable(end) => {
+                let end = SessionEnd::from(&end);
+                Self::SessionNotResumable {
+                    reason: match &end {
+                        SessionEnd::Closed(CloseReason::AuthFailed | CloseReason::Unspecified) => {
+                            "peer_session_lost"
+                        }
+                        end => end.code(),
+                    },
+                    disconnected_by: match end {
+                        SessionEnd::DisconnectedBy(name) => Some(name),
+                        _ => None,
+                    },
+                }
+            }
             FeatureError::VideoDecode(reason) => Self::VideoDecode(reason),
             FeatureError::VirtualDisplay(status) => Self::VirtualDisplay(status),
             FeatureError::AppView(status) => Self::AppView(status),
@@ -1032,7 +1058,7 @@ impl KubeDesk {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 match self
-                    .reconnect_once(target, identity, options.clone(), false)
+                    .reconnect_once(target, identity, options.clone(), None)
                     .await
                 {
                     Ok(mut next) => {
@@ -1053,7 +1079,8 @@ impl KubeDesk {
         .map_err(|_| Error::Connection("timed out waiting for the device to reconnect".into()))?
     }
 
-    /// Tries one fresh, noninteractive connection after the authenticated peer lost the session.
+    /// Reopens a session whose connection was lost, without asking anyone. Keeps trying for about
+    /// a minute while the network or the device comes back; an explicit refusal ends it at once.
     #[cfg(feature = "assist")]
     pub async fn reconnect_lost_session(
         &self,
@@ -1061,7 +1088,7 @@ impl KubeDesk {
         target: &ReconnectTarget,
         mut options: ConnectOptions,
     ) -> Result<RemoteSession> {
-        if session.close_reason() != Some("peer_session_lost") {
+        if !session.connection_lost() {
             return Err(Error::Closed);
         }
         options.permissions = session.permissions();
@@ -1069,26 +1096,54 @@ impl KubeDesk {
             options.recording =
                 Some(path.with_extension(format!("reconnected-{}.webm", session.session_id())));
         }
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
-            let _ = session.wait_closed().await;
-            Box::pin(self.reconnect_once(target, session.peer().public_key, options, true)).await
-        })
-        .await
-        .map_err(|_| Error::Connection("timed out reopening the session".into()))?
+        let key = session.peer().public_key;
+        let mut checks = self.node.connection_checks();
+        let mut spent = Duration::ZERO;
+        let mut delay = REOPEN_DELAY;
+        loop {
+            let started = Instant::now();
+            let attempt = tokio::time::timeout(REOPEN_ATTEMPT, async {
+                let _ = session.wait_closed().await;
+                Box::pin(self.reconnect_once(target, key, options.clone(), Some(session))).await
+            });
+            // A check means that someone is waiting now. An attempt from before that may hang on a
+            // network that is gone.
+            let error = tokio::select! {
+                result = attempt => match result {
+                    Ok(Ok(next)) => return Ok(next),
+                    Ok(Err(error)) if !retry_reconnect(&error) => return Err(error),
+                    Ok(Err(error)) => error,
+                    Err(_) => Error::Connection("timed out reopening the session".into()),
+                },
+                Ok(()) = checks.changed() => {
+                    (spent, delay) = (Duration::ZERO, REOPEN_DELAY);
+                    continue;
+                }
+            };
+            // Only what an attempt can take counts, not the time the process was suspended.
+            spent += started.elapsed().min(REOPEN_ATTEMPT) + delay;
+            if spent >= REOPEN_WINDOW {
+                return Err(error);
+            }
+            tokio::select! {
+                () = tokio::time::sleep(delay) => delay = (delay * 2).min(REOPEN_MAX_DELAY),
+                Ok(()) = checks.changed() => (spent, delay) = (Duration::ZERO, REOPEN_DELAY),
+            }
+        }
     }
 
     #[cfg(feature = "assist")]
     async fn connect_unattended(
         &self,
         target: &str,
-        key: [u8; 32],
+        lost: &RemoteSession,
         options: ConnectOptions,
     ) -> Result<RemoteSession> {
         let activity = updates::session_gate().enter()?;
         Ok(RemoteSession {
             inner: self
                 .node
-                .connect_unattended(target, key, options.into())
+                .connect_unattended(target, &lost.inner, options.into())
                 .await?,
             activity: std::sync::Mutex::new(Some(activity)),
         })
@@ -1100,11 +1155,11 @@ impl KubeDesk {
         target: &ReconnectTarget,
         key: [u8; 32],
         options: ConnectOptions,
-        unattended: bool,
+        lost: Option<&RemoteSession>,
     ) -> Result<RemoteSession> {
         let connect_direct = async |address: SocketAddr| {
-            if unattended {
-                self.connect_unattended(&address.to_string(), key, options.clone())
+            if let Some(lost) = lost {
+                self.connect_unattended(&address.to_string(), lost, options.clone())
                     .await
             } else {
                 self.connect_direct(address, Some(key), options.clone())
@@ -1112,10 +1167,10 @@ impl KubeDesk {
             }
         };
         match target {
-            ReconnectTarget::DeviceId(id) if unattended => {
-                self.connect_unattended(id, key, options).await
-            }
-            ReconnectTarget::DeviceId(id) => self.connect(id, options).await,
+            ReconnectTarget::DeviceId(id) => match lost {
+                Some(lost) => self.connect_unattended(id, lost, options).await,
+                None => self.connect(id, options).await,
+            },
             ReconnectTarget::Direct(address) => connect_direct(*address).await,
             ReconnectTarget::Lan(id) => {
                 let devices = self.discover_lan(std::time::Duration::from_secs(1)).await?;
@@ -1275,11 +1330,22 @@ impl ConnectDelegate for RestartIdentity {
         self.0.waiting_approval(timeout);
     }
 }
+/// How long a lost session is reopened without asking anyone.
+#[cfg(feature = "assist")]
+const REOPEN_WINDOW: Duration = Duration::from_secs(60);
+#[cfg(feature = "assist")]
+const REOPEN_ATTEMPT: Duration = Duration::from_secs(15);
+#[cfg(feature = "assist")]
+const REOPEN_DELAY: Duration = Duration::from_millis(500);
+#[cfg(feature = "assist")]
+const REOPEN_MAX_DELAY: Duration = Duration::from_secs(4);
 #[cfg(feature = "assist")]
 fn retry_reconnect(error: &Error) -> bool {
     match error {
         Error::Operation(source) => {
-            if let Some(error) = source.downcast_ref::<kd_core::Error>() {
+            if let Some(error) = source.downcast_ref::<kd_core::internal::kd_rendezvous::Error>() {
+                error.can_retry()
+            } else if let Some(error) = source.downcast_ref::<kd_core::Error>() {
                 matches!(
                     error,
                     kd_core::Error::Connection(_)
@@ -1303,7 +1369,11 @@ fn retry_reconnect(error: &Error) -> bool {
                 )
             }
         }
-        Error::Offline | Error::Timeout | Error::Connection(_) => true,
+        // A desktop that is just switching is ready in a moment.
+        Error::DesktopUnavailable { code, .. } => {
+            *code == kd_core::internal::kd_proto::v1::DesktopUnavailable::HelperPending.code()
+        }
+        Error::Offline | Error::ServerUnavailable | Error::Timeout | Error::Connection(_) => true,
         _ => false,
     }
 }

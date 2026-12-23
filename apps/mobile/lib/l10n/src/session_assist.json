@@ -238,6 +238,16 @@
     "en": "You can connect again once it is switched back on and the app is running.",
     "zh": "等对方重新开机、应用重新运行后，可以再连接。"
   },
+  "sessionEndedConnectionLost": {
+    "en": "You were disconnected for too long, so the other side ended this session.",
+    "zh": "断开太久，对方已经结束了这次连接。"
+  },
+  "sessionEndedPeerSessionLost": {
+    "en": "The session was lost and could not be restored.",
+    "zh": "原来的会话已经失效，没能自动恢复。"
+  },
+  "sessionReconnect": {"en": "Reconnect", "zh": "重新连接"},
+  "sessionRestoring": {"en": "Restoring the connection…", "zh": "正在恢复连接…"},
   "sessionEndedByPolicy": {
     "en": "A server or administrator rule ended this session.",
     "zh": "服务器或管理员的规则结束了这次会话。"

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
@@ -73,6 +74,19 @@ class _GatedClient extends MockKubeDeskClient {
   }
 }
 
+/// A client that remembers what it was asked to connect to.
+class _RecordingClient extends MockKubeDeskClient {
+  _RecordingClient() : super(options: const MockOptions.test());
+
+  final List<ConnectRequest> requests = [];
+
+  @override
+  Future<RemoteSession> connect(ConnectRequest request, {String viewerName = 'You'}) {
+    requests.add(request);
+    return super.connect(request, viewerName: viewerName);
+  }
+}
+
 void main() {
   // A test that ends with a sheet still open leaves the static flag set.
   setUp(() => ConnectFlow.running.value = false);
@@ -99,6 +113,94 @@ void main() {
       await _go(tester);
       expect(client.mockSessions.single.viewOnly, isTrue);
     });
+  });
+
+  group('a session that ended', () {
+    Future<_RecordingClient> open(WidgetTester tester, ConnectRequest request) async {
+      await pumpMobileApp(tester, _Host(request: request));
+      final client = _RecordingClient();
+      KubeDeskClient.instance = client;
+      await client.start(dataDir: 'unused');
+      await _go(tester);
+      expect(find.byType(SessionPage), findsOneWidget);
+      return client;
+    }
+
+    testWidgets('is connected again in place, without what was good for one time only', (
+      tester,
+    ) async {
+      final modes = <Object?>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (
+        call,
+      ) async {
+        if (call.method == 'SystemChrome.setEnabledSystemUIMode') modes.add(call.arguments);
+        return null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final client = await open(
+        tester,
+        const ConnectRequest(
+          peerId: 'office-pc',
+          password: 'typed once',
+          connectCode: 'code',
+          viewOnly: true,
+          path: ConnectPath.relay,
+        ),
+      );
+      client.mockSessions.single.mockEndSession(KdErrorCode.network);
+      await settle(tester);
+      await tester.tap(find.text('Reconnect'));
+      await settle(tester);
+
+      expect(find.byType(SessionPage), findsOneWidget);
+      expect(find.text('Session ended'), findsNothing);
+      expect(client.requests, hasLength(2));
+      final again = client.requests.last;
+      expect((again.peerId, again.viewOnly, again.path), ('office-pc', true, ConnectPath.relay));
+      expect((again.password, again.connectCode), (null, ''));
+      expect(client.mockSessions.last.currentState.isClosed, isFalse);
+      // The page that went away did not bring the system bars back.
+      expect(modes.last, 'SystemUiMode.immersiveSticky');
+
+      // It took the place of the old page, and can be connected again as well.
+      client.mockSessions.last.mockEndSession(KdErrorCode.network);
+      await settle(tester);
+      expect(find.text('Reconnect'), findsOneWidget);
+      await tester.tap(find.text('Back to home'));
+      await settle(tester);
+      expect(find.byType(SessionPage), findsNothing);
+      expect(find.text('go'), findsOneWidget);
+      expect(modes.last, 'SystemUiMode.edgeToEdge');
+    });
+
+    testWidgets('stays on its page when connecting again fails or is cancelled', (tester) async {
+      final client = await open(tester, const ConnectRequest(peerId: 'office-pc'));
+      client.mockSessions.single.mockEndSession(KdErrorCode.connectionLost);
+      await settle(tester);
+      client.failNextConnect(const KdError(KdErrorCode.offline));
+      await tester.tap(find.text('Reconnect'));
+      await settle(tester);
+      expect(find.text('Device is offline'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await settle(tester);
+      expect(find.text('Session ended'), findsOneWidget);
+      expect(find.text('Reconnect'), findsOneWidget);
+    });
+
+    for (final reason in [KdErrorCode.disconnectedByHost, KdErrorCode.endedByPolicy]) {
+      testWidgets('is not offered again at once after $reason', (tester) async {
+        final client = await open(tester, const ConnectRequest(peerId: 'office-pc'));
+        client.mockSessions.single.mockEndSession(reason);
+        await settle(tester);
+        expect(find.text('Session ended'), findsOneWidget);
+        expect(find.text('Reconnect'), findsNothing);
+      });
+    }
   });
 
   group('progress', () {

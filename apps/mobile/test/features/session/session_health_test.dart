@@ -201,6 +201,59 @@ void main() {
     });
   });
 
+  group('a session that was lost', () {
+    testWidgets('says that it is being restored, holds touches back, and carries on', (
+      tester,
+    ) async {
+      final s = await pumpSession(tester);
+      s.simulateReopening();
+      await _flush(tester);
+      expect(find.text('Restoring the connection…'), findsOneWidget);
+      await tapAt(tester, centre);
+      expect(inputs(s), isEmpty);
+
+      s.simulateReopened();
+      await _flush(tester);
+      expect(find.text('Restoring the connection…'), findsNothing);
+      await tapAt(tester, centre);
+      expect(inputs(s), ['button left down', 'button left up']);
+    });
+
+    testWidgets('can be given up while it is being restored', (tester) async {
+      final s = await pumpSession(tester);
+      s.simulateReopening();
+      await _flush(tester);
+      await tester.tap(find.text('Cancel and disconnect'));
+      await _flush(tester);
+      expect(s.currentState.isClosed, isTrue);
+    });
+
+    for (final (reason, text) in [
+      (KdErrorCode.connectionLost, 'disconnected for too long'),
+      (KdErrorCode.hostShutdown, 'app or service quit'),
+      // The device did not say why, so no cause is given.
+      (KdErrorCode.peerSessionLost, 'could not be restored'),
+    ]) {
+      testWidgets('names the cause it knows: $reason', (tester) async {
+        final s = await pumpSession(tester);
+        s.simulateReopening();
+        s.mockEndSession(reason);
+        await _flush(tester);
+        expect(find.text('Restoring the connection…'), findsNothing);
+        for (final each in [
+          'disconnected for too long',
+          'app or service quit',
+          'not be restored',
+        ]) {
+          expect(find.textContaining(each), text.contains(each) ? findsOneWidget : findsNothing);
+        }
+        // This page was not opened by a connection that could be repeated.
+        expect(find.text('Reconnect'), findsNothing);
+        expect(find.text('Back to home'), findsOneWidget);
+      });
+    }
+  });
+
   testWidgets('shows a specific error when video decoding fails', (tester) async {
     final session = await pumpSession(tester);
     session.mockEndSession('video_decode');

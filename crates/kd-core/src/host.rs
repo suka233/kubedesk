@@ -22,9 +22,9 @@ use kd_session::{
     HostSession, Role,
     core::ApprovalDecision,
     runtime::{
-        CollaborationHost, HostCollaborationHandle, HostDelegate, SWITCH_PERMISSIONS, SessionEnd,
-        SessionInfo, SessionTraffic, WindowsDesktop, WindowsSessionHost, default_windows_session,
-        windows_console_user,
+        CollaborationHost, HostCollaborationHandle, HostDelegate, Resumption, SWITCH_PERMISSIONS,
+        SessionEnd, SessionInfo, SessionTraffic, WindowsDesktop, WindowsSessionHost,
+        default_windows_session, windows_console_user,
     },
 };
 use tokio::{
@@ -387,15 +387,23 @@ struct PendingDecision {
 type Approvals = Arc<Mutex<HashMap<u64, PendingDecision>>>;
 type ActiveSessions = Arc<Mutex<HashMap<String, watch::Sender<Directive>>>>;
 
-/// Ends an active session for the local user, or for the named controller.
-fn disconnect(active: &ActiveSessions, session_id: &str, by: Option<String>) -> bool {
+/// Ends an active session for the local user, or for the named controller. It cannot be
+/// continued from now on, even if its connection is lost before it closes.
+fn disconnect(
+    resumable: &crate::resume::Registry,
+    active: &ActiveSessions,
+    session_id: &str,
+    by: Option<String>,
+) -> bool {
+    let reason = kd_proto::v1::CloseReason::DisconnectedByHost;
+    resumable.end(session_id, crate::resume::ending(reason, by.clone()));
     active
         .lock()
         .expect("active sessions poisoned")
         .get(session_id)
         .is_some_and(|sender| {
             sender.send_modify(|value| {
-                value.terminate = Some(kd_proto::v1::CloseReason::DisconnectedByHost);
+                value.terminate = Some(reason);
                 value.disconnected_by = by;
             });
             true
@@ -790,6 +798,7 @@ impl HostHandle {
     }
     /// Replaces the one-time verifier without interrupting active sessions.
     pub fn refresh_one_time_password(&self) -> Result<String> {
+        self.node.resumable.revoke_all();
         refresh_password(
             &self.node,
             &self.event_sender,
@@ -804,7 +813,7 @@ impl HostHandle {
     }
     /// Disconnects only the specified real host session. False means it is no longer active.
     pub fn disconnect_session(&self, session_id: &str) -> bool {
-        disconnect(&self.active, session_id, None)
+        disconnect(&self.node.resumable, &self.active, session_id, None)
     }
 
     /// Queues removal of the virtual display owned by this incoming session.
@@ -850,6 +859,7 @@ impl HostHandle {
     }
     /// Ends incoming sessions for an explicit local lifecycle or policy reason.
     pub fn disconnect_all_with_reason(&self, reason: kd_proto::v1::CloseReason) {
+        self.node.resumable.end_all(reason);
         self.disconnect.send_modify(|(generation, current)| {
             *generation = generation.wrapping_add(1);
             *current = reason;
@@ -989,10 +999,15 @@ impl Drop for HostHandle {
     }
 }
 
-struct Hosting(Arc<std::sync::atomic::AtomicBool>);
+struct Hosting {
+    active: Arc<AtomicBool>,
+    resumable: Arc<crate::resume::Registry>,
+}
 impl Drop for Hosting {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.resumable
+            .end_all(kd_proto::v1::CloseReason::HostShutdown);
+        self.active.store(false, Ordering::SeqCst);
     }
 }
 
@@ -1104,7 +1119,10 @@ impl Node {
         if self.hosting.swap(true, Ordering::SeqCst) {
             return Err(Error::AlreadyHosting);
         }
-        let hosting = Hosting(self.hosting.clone());
+        let hosting = Hosting {
+            active: self.hosting.clone(),
+            resumable: self.resumable.clone(),
+        };
         let workspace_started = std::time::Instant::now();
         #[cfg(all(feature = "workspace", any(target_os = "macos", target_os = "windows")))]
         let workspace =
@@ -1227,8 +1245,8 @@ impl Node {
             collaboration.set_local_activity(0, local_input::activity());
         }
         let active = ActiveSessions::default();
-        let sessions = active.clone();
-        collaboration.on_disconnect(move |id, by| disconnect(&sessions, id, Some(by)));
+        let (resumable, sessions) = (self.resumable.clone(), active.clone());
+        collaboration.on_disconnect(move |id, by| disconnect(&resumable, &sessions, id, Some(by)));
         let approvals = Arc::new(Mutex::new(HashMap::new()));
         self.cast_policy.send_replace(initial_policy.clone());
         let effective = watch::channel(initial_policy).0;
@@ -1394,6 +1412,7 @@ impl Node {
                 policy.fixed_password = verifier;
                 policy.fixed_password_set_at = set_at;
                 policy.limiter.password_refreshed();
+                self.resumable.revoke_all();
             },
         )
     }
@@ -1583,7 +1602,8 @@ struct Delegate {
     scope_permissions: Option<Vec<Permission>>,
     controller_platform: Cell<crate::Platform>,
     approval: Cell<crate::SessionApproval>,
-    password: Cell<Option<PasswordKind>>,
+    password: Cell<(Option<PasswordKind>, Option<SystemTime>)>,
+    resumed: RefCell<Option<crate::resume::Claimed>>,
     windows: Option<Rc<WindowsConnection>>,
     service_desktop: Option<(u64, ServiceDesktopAccess)>,
     switch_claim: Cell<Option<[u8; 32]>>,
@@ -1598,7 +1618,7 @@ struct WindowsConnection {
     session_id: String,
     force_confirmation: bool,
     password: Cell<(Option<PasswordKind>, Option<SystemTime>)>,
-    approved: Cell<Option<u64>>,
+    approved: Rc<Cell<Option<u64>>>,
     selected_console: watch::Sender<Option<u64>>,
     #[cfg(all(windows, feature = "screen", feature = "input"))]
     virtual_console: watch::Sender<Option<u32>>,
@@ -1784,6 +1804,13 @@ impl Delegate {
         )
     }
 
+    fn rest_on_password(&self, password: (Option<PasswordKind>, Option<SystemTime>)) {
+        self.password.set(password);
+        if let Some(windows) = &self.windows {
+            windows.password.set(password);
+        }
+    }
+
     fn desktop_refusal(
         &self,
         approval: Approval,
@@ -1821,6 +1848,75 @@ impl HostDelegate for Delegate {
                 .is_none()
     }
 
+    async fn resume(
+        &self,
+        lost: &[u8],
+        requested: &[Permission],
+    ) -> kd_session::Result<Resumption> {
+        use crate::resume::Claim;
+        use kd_proto::v1::CloseReason;
+        if self.agent_verified || self.scope_permissions.is_some() {
+            return Ok(Resumption::Unavailable(CloseReason::Unspecified));
+        }
+        let registry = &self.shared.node.resumable;
+        let claim = match registry.claim(self.peer.public_key, lost).await? {
+            Claim::Held(claim) => claim,
+            Claim::Unavailable(reason) => return Ok(Resumption::Unavailable(reason)),
+            Claim::Refused(end) => return Ok(Resumption::Refused(end)),
+        };
+        // A lock screen does not end a running session, so it does not keep one from continuing.
+        let desktop = self
+            .shared
+            .service_desktop
+            .as_ref()
+            .map(|desktop| (desktop.state)());
+        if let Some((_, ServiceDesktopAccess::Unavailable(reason))) = desktop {
+            return Err(kd_session::Error::DesktopUnavailable(reason));
+        }
+        if desktop != self.service_desktop {
+            return Err(kd_session::Error::DesktopUnavailable(
+                DesktopUnavailable::HelperPending,
+            ));
+        }
+        let held = claim.authorization();
+        let (kind, set_at) = held.password;
+        let still_allowed = match self.shared.approval_for(&self.peer, kind, set_at, false).0 {
+            Approval::Auto => true,
+            Approval::Prompt => {
+                held.approval == crate::SessionApproval::User
+                    && held.desktop == desktop.map(|(epoch, _)| epoch)
+            }
+            Approval::Deny | Approval::Mode(_) => false,
+        };
+        let allowed = self.shared.effective.borrow().permissions.clone();
+        // Someone asking for more than before has to be authorized for it.
+        let extended = lost.is_empty()
+            && requested.iter().any(|permission| {
+                allowed.contains(permission) && !held.permissions.contains(permission)
+            });
+        if !still_allowed || extended {
+            return Ok(Resumption::Unavailable(if lost.is_empty() {
+                CloseReason::Unspecified
+            } else {
+                CloseReason::AuthFailed
+            }));
+        }
+        let grants: Vec<_> = held
+            .permissions
+            .iter()
+            .copied()
+            .filter(|permission| requested.contains(permission) && allowed.contains(permission))
+            .collect();
+        tracing::info!(session_id = %self.session_id, peer = %self.peer.id, ?grants, "continuing a session after its connection was lost");
+        self.approval.set(held.approval);
+        self.rest_on_password(held.password);
+        if let Some(windows) = &self.windows {
+            windows.approved.set(held.login);
+        }
+        self.resumed.replace(Some(claim));
+        Ok(Resumption::Granted(grants))
+    }
+
     async fn approve(&self, request: kd_session::runtime::ApprovalRequest) -> ApprovalDecision {
         #[cfg(feature = "agent")]
         if self.agent_verified
@@ -1841,17 +1937,12 @@ impl HostDelegate for Delegate {
         }
         let (mode, first_contact) = self.approval_for(&request);
         let password = request.password_kind;
-        self.password.set(password);
         if !matches!(mode, Approval::Deny)
             && let Some(reason) = self.desktop_refusal(mode, password)
         {
             return ApprovalDecision::DesktopUnavailable(reason);
         }
-        if let Some(windows) = &self.windows {
-            windows
-                .password
-                .set((request.password_kind, request.fixed_password_set_at));
-        }
+        self.rest_on_password((request.password_kind, request.fixed_password_set_at));
         let requested: Vec<_> = request
             .requested_permissions
             .into_iter()
@@ -2387,7 +2478,9 @@ async fn serve(
                 }
                 Ok(Event::TerminateSession(request)) => {
                     let logical_id = node.recoveries.lock().expect("recovery registry poisoned").values().find(|entry| entry.server_id.lock().expect("server session ID poisoned").as_deref() == Some(&request.session_id)).map(|entry| entry.logical_id.clone());
-                    if let Some(session) = active.get(logical_id.as_deref().unwrap_or(&request.session_id)) { session.send_modify(|directive| directive.terminate = Some(kd_proto::v1::CloseReason::EndedByPolicy)); }
+                    let session_id = logical_id.as_deref().unwrap_or(&request.session_id);
+                    node.resumable.end(session_id, crate::resume::ending(kd_proto::v1::CloseReason::EndedByPolicy, None));
+                    if let Some(session) = active.get(session_id) { session.send_modify(|directive| directive.terminate = Some(kd_proto::v1::CloseReason::EndedByPolicy)); }
                 },
                 Ok(Event::Disconnected) => { let _ = delegate.events.send(HostEvent::Offline); }
                 Ok(Event::Reconnected) => {
@@ -2400,6 +2493,7 @@ async fn serve(
                 }
                 Err(broadcast::error::RecvError::Lagged(count)) => {
                     let _ = delegate.events.send(HostEvent::Error(format!("missed {count} server events; closing sessions")));
+                    node.resumable.end_all(kd_proto::v1::CloseReason::EndedByPolicy);
                     for session in active.values() { session.send_modify(|directive| directive.terminate = Some(kd_proto::v1::CloseReason::EndedByPolicy)); }
                 }
                 Err(broadcast::error::RecvError::Closed) => invitations = None,
@@ -2952,7 +3046,7 @@ async fn run_host(
     let windows = (!agent_verified).then(|| callbacks.windows_sessions.clone()).flatten().map(|provider| {
         Rc::new(WindowsConnection {
             shared: callbacks.clone(), provider, peer: peer.clone(), session_id: session_id.clone(),
-            force_confirmation: scope_permissions.is_some(), password: Cell::new((None, None)), approved: Cell::new(None),
+            force_confirmation: scope_permissions.is_some(), password: Cell::new((None, None)), approved: Rc::default(),
             selected_console: watch::channel(None).0,
             #[cfg(all(windows, feature = "screen", feature = "input"))]
             virtual_console: watch::channel(None).0,
@@ -2983,7 +3077,8 @@ async fn run_host(
         scope_permissions: scope_permissions.clone(),
         controller_platform: Cell::new(crate::Platform::Unspecified),
         approval: Cell::new(crate::SessionApproval::Automatic),
-        password: Cell::new(None),
+        password: Cell::new((None, None)),
+        resumed: RefCell::new(None),
         windows: windows.clone(),
         service_desktop,
         switch_claim: Cell::new(None),
@@ -3348,6 +3443,29 @@ async fn run_host(
     // session that only forwards ports must survive that, so it follows no login.
     let windows = windows.filter(|_| !candidate.session.ready().expect("authenticated").tunnel_only());
     directive_sender.send_modify(|directive| directive.ceiling = Some(ceiling.clone()));
+    let mut record = node.resumable.start(
+        delegate.resumed.take(),
+        &session_id,
+        delegate.peer.public_key,
+        agent_verified || scope_permissions.is_some(),
+        crate::resume::Observed::new(
+            &candidate.session,
+            windows.as_ref().map(|windows| windows.approved.clone()),
+        ),
+        crate::resume::Authorization {
+            permissions: ceiling.clone(),
+            approval: delegate.approval.get(),
+            password: delegate.password.get(),
+            login: None,
+            desktop: service_desktop.map(|(epoch, _)| epoch),
+        },
+    );
+    if let Some(ending) = record.ending() {
+        directive_sender.send_modify(|directive| {
+            directive.terminate = Some(ending.reason());
+            directive.disconnected_by = ending.disconnected_by;
+        });
+    }
     let mut desired = ceiling.clone();
     let mut local_permissions = directive_sender.subscribe();
     let deferred = (service_desktop.is_none() && windows.is_none() && prepared.is_none() && !ceiling.iter().any(|p| matches!(p, Permission::View | Permission::Input | Permission::Annotation)) && requested.iter().any(|p| matches!(p, Permission::View | Permission::Input | Permission::Annotation)) && !agent_verified).then(|| resource_factory.clone());
@@ -3485,7 +3603,7 @@ async fn run_host(
     #[cfg(feature = "screen")]
     let unattended = delegate.approval.get() == crate::SessionApproval::Automatic;
     // Knowing the fixed password or owning the device means lasting access to this desktop.
-    let disconnects_others = delegate.password.get() == Some(PasswordKind::Fixed)
+    let disconnects_others = delegate.password.get().0 == Some(PasswordKind::Fixed)
         || invitation.as_ref().is_some_and(|incoming| incoming.controller_owns_device);
     let selected_console = windows.as_ref().map(|windows| windows.selected_console.subscribe());
     let (driver, handle) = HostSession::new_async(candidate.session, resources, Box::new(delegate)).await?;
@@ -3798,7 +3916,10 @@ async fn run_host(
                     ended_app_view = directive.end_app_view;
                     handle.end_app_view().await?;
                 }
-                if let Some(grants) = directive.permissions { desired = grants; }
+                if let Some(grants) = directive.permissions {
+                    desired = grants;
+                    record.authorization.permissions.clone_from(&desired);
+                }
                 let allowed = policy.borrow().permissions.clone();
                 let grants = desired.iter().copied().filter(|p| ceiling.contains(p) && requested.contains(p) && allowed.contains(p) && (*p != Permission::Agent || agent_verified) && scope_permissions.as_ref().is_none_or(|scopes| scopes.contains(p)) && (!agent_verified || ceiling.contains(p) && desired.contains(&Permission::Agent) && allowed.contains(&Permission::Agent))).collect();
                 handle.set_permissions(grants).await?;

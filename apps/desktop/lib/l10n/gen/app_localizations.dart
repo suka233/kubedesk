@@ -13209,10 +13209,16 @@ abstract class AppLocalizations {
   /// **'You can connect again once it is switched back on and the app is running.'**
   String get sessionEndedHostShutdownHint;
 
+  /// No description provided for @sessionEndedConnectionLost.
+  ///
+  /// In en, this message translates to:
+  /// **'You were disconnected for too long, so the other side ended this session.'**
+  String get sessionEndedConnectionLost;
+
   /// No description provided for @sessionEndedPeerSessionLost.
   ///
   /// In en, this message translates to:
-  /// **'The other device lost this session, possibly after the app restarted. Connect again to continue.'**
+  /// **'The session was lost and could not be restored. Connect again to continue.'**
   String get sessionEndedPeerSessionLost;
 
   /// No description provided for @sessionEndedByPolicy.

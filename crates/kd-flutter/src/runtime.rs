@@ -3764,6 +3764,10 @@ impl Root {
                 let _ = reply.send(result);
             }
             Command::ReconnectServer(reply) => {
+                // Viewer sessions run in this process even when the service hosts.
+                if let Some(desk) = &self.desk {
+                    desk.core_node().reconnect_server();
+                }
                 if let Some(service) = &self.service {
                     let client = service.client.clone();
                     tokio::task::spawn_local(async move {
@@ -3778,9 +3782,6 @@ impl Root {
                         let _ = reply.send(result);
                     });
                     return;
-                }
-                if let Some(desk) = &self.desk {
-                    desk.core_node().reconnect_server();
                 }
                 let _ = reply.send(Ok(()));
             }
@@ -4836,6 +4837,7 @@ async fn session_loop(
     let mut assistance = assistance::State::default();
     let mut background = false;
     let mut reason = "remote".to_owned();
+    let mut disconnected_by = None;
     let mut close_reply = None;
     let mut replacement: Option<(kd_sdk::RemoteSession, Option<Reply<()>>)> = None;
     'session: loop {
@@ -5660,9 +5662,11 @@ async fn session_loop(
                 }
             } => {
                 let Some(frame) = frame else {
-                    if session.close_reason() != Some("peer_session_lost") { break; }
-                    reason = "peer_session_lost".into();
-                    let Some(reconnect) = reconnect.as_ref().filter(|target| target.unattended && app_view_display.is_none()) else { break; };
+                    if !session.connection_lost() { break; }
+                    // The numbers that windows of an application go by end with the connection. A
+                    // phone has none of these windows: its one picture goes back to the desktop.
+                    let phone = cfg!(any(target_os = "android", target_os = "ios"));
+                    let Some(reconnect) = reconnect.as_ref().filter(|target| target.unattended && (phone || app_view_display.is_none())) else { break; };
                     match_jobs.clear();
                     match_transition = None;
                     match_source = None;
@@ -5677,7 +5681,13 @@ async fn session_loop(
                     emit(NativeEvent { kind: "reconnect_authenticating".into(), session_id: id.clone(), ..Default::default() });
                     match wait_for_reconnect!(reconnect.desk.reconnect_lost_session(&session, &reconnect.target, options)) {
                         Some(Ok(next)) => { replacement = Some((next, None)); continue; }
-                        Some(Err(error)) => tracing::debug!(%error, "could not reopen the lost viewer session"),
+                        Some(Err(error)) => {
+                            tracing::debug!(%error, "could not reopen the lost viewer session");
+                            if let kd_sdk::Error::SessionNotResumable { reason: ended, disconnected_by: by } = error {
+                                reason = ended.into();
+                                disconnected_by = by;
+                            }
+                        }
                         None => {},
                     }
                     break;
@@ -5800,7 +5810,7 @@ async fn session_loop(
     {
         reason = ended.into();
     }
-    let disconnected_by = session.disconnected_by();
+    let disconnected_by = disconnected_by.or_else(|| session.disconnected_by());
     assistance = assistance::State::default();
     assistance.emit(&id);
     textures.clear().await;
@@ -6212,6 +6222,40 @@ mod tests {
         assert!(!app_view_event_is_current(&state, 1));
         assert!(app_view_event_is_current(&state, 2));
         assert!(!app_view_event_is_current(&state, 3));
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_reopened_tells_who_disconnected_it() {
+        use kd_sdk::unstable_internal::internal::{
+            kd_proto::v1::{Close, CloseReason},
+            kd_session,
+        };
+        for (reason, by, expected) in [
+            (
+                CloseReason::DisconnectedByHost,
+                Some("Laptop"),
+                "disconnected_by_participant",
+            ),
+            (
+                CloseReason::DisconnectedByHost,
+                None,
+                "disconnected_by_host",
+            ),
+            (CloseReason::Unspecified, None, "peer_session_lost"),
+        ] {
+            let error = kd_session::Error::SessionNotResumable(Close {
+                reason: reason as i32,
+                disconnected_by: by.map(Into::into),
+            });
+            let kd_sdk::Error::SessionNotResumable {
+                reason,
+                disconnected_by,
+            } = error.into()
+            else {
+                panic!("expected a refusal");
+            };
+            assert_eq!((reason, disconnected_by.as_deref()), (expected, by));
+        }
     }
 
     #[test]
@@ -7159,18 +7203,16 @@ mod tests {
             .unwrap();
             assert_eq!(system.0.load(Ordering::SeqCst), 1);
             host.stop().await.unwrap();
-            host = host_node
-                .host(kd_sdk::HostOptions {
-                    approval: kd_sdk::Approval::Auto,
-                    pattern: true,
-                    assistance: kd_sdk::AssistanceOptions {
-                        system: system.clone(),
-                        ..Default::default()
-                    },
+            let host_options = || kd_sdk::HostOptions {
+                approval: kd_sdk::Approval::Auto,
+                pattern: true,
+                assistance: kd_sdk::AssistanceOptions {
+                    system: system.clone(),
                     ..Default::default()
-                })
-                .await
-                .unwrap();
+                },
+                ..Default::default()
+            };
+            host = host_node.host(host_options()).await.unwrap();
             tokio::time::timeout(Duration::from_secs(10), reconnected)
                 .await
                 .unwrap()
@@ -7213,6 +7255,59 @@ mod tests {
                     .unwrap();
                 assert!(frame > reconnect);
             });
+
+            // A session in the background that loses its connection comes back without a picture.
+            let background = async |down| {
+                let mut request = command("background");
+                request.down = down;
+                let (reply, received) = oneshot::channel();
+                sender.send((request, reply, 0)).await.unwrap();
+                received.await.unwrap().unwrap();
+            };
+            background(true).await;
+            let address = host_node.local_addr().unwrap();
+            // Nothing is left that could tell the viewer.
+            drop((local, consent, host, host_node));
+            tokio::time::timeout(Duration::from_secs(6), async {
+                while std::net::UdpSocket::bind(address).is_err() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the old device did not shut down");
+            let host_node = KubeDesk::builder()
+                .data_dir(host_dir.path())
+                .server("")
+                .listen(address)
+                .build()
+                .unwrap();
+            let mut host = host_node.host(host_options()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while TEST_EVENTS.with(|events| {
+                    events
+                        .borrow()
+                        .iter()
+                        .filter(|event| event.kind == "reconnected")
+                        .count()
+                }) < 2
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the lost session did not come back");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let paused = SUBMITTED.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(SUBMITTED.load(Ordering::Relaxed), paused);
+            background(false).await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while SUBMITTED.load(Ordering::Relaxed) < paused + 10 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the picture did not come back with the page");
             let (reply, cancelled) = oneshot::channel();
             sender.send((restart(), reply, 0)).await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {

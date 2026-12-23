@@ -189,6 +189,7 @@ pub struct RemoteSession {
     traffic: kd_session::runtime::SessionTraffic,
     recovery: Option<tokio::sync::watch::Receiver<kd_session::runtime::MigrationStatus>>,
     _paths: Option<crate::paths::PathMonitor>,
+    local_close: tokio::sync::watch::Receiver<Option<wire::CloseReason>>,
     viewer: kd_session::runtime::ViewerHandle,
     frames: kd_session::runtime::FrameReceiver,
     features: crate::FeatureHandle,
@@ -229,6 +230,7 @@ struct ViewerAttempt<'a> {
     password: Option<&'a str>,
     fixed_only: bool,
     unattended_only: bool,
+    lost_session: Option<[u8; 32]>,
     expected_key: Option<PublicIdentity>,
     prefer_one_time: bool,
     password_choice: Rc<Cell<PasswordChoice>>,
@@ -371,14 +373,16 @@ impl Node {
             .await
     }
 
-    /// Opens a fresh session to a pinned device using only noninteractive authorization.
-    /// A server device ID may use its saved fixed password. Direct addresses use host policy alone.
+    /// Opens a fresh session in place of a lost one using only noninteractive authorization. The
+    /// host may still hold the authorization of the lost session. Otherwise a server device ID may
+    /// use its saved fixed password, and direct addresses use host policy alone.
     pub async fn connect_unattended(
         self: &Arc<Self>,
         target: &str,
-        expected_key: [u8; 32],
+        lost: &RemoteSession,
         mut config: ConnectConfig,
     ) -> Result<RemoteSession> {
+        let expected_key = lost.peer.public_key;
         config.accept_new_key = false;
         config.delegate = None;
         config.connect_code.clear();
@@ -386,6 +390,7 @@ impl Node {
         let attempt = ViewerAttempt {
             expected_key: Some(PublicIdentity::from_bytes(expected_key)?),
             unattended_only: true,
+            lost_session: lost.recovery_id(),
             ..Default::default()
         };
         if let Ok(address) = target.parse() {
@@ -797,6 +802,7 @@ impl Node {
         }
         hello.platform = crate::node::platform() as i32;
         hello.unattended_only = attempt.unattended_only;
+        hello.lost_session = attempt.lost_session.map(Vec::from).unwrap_or_default();
         hello.participant_is_cli = config.command_line;
         hello.participant_name = config
             .account_display_name
@@ -1002,6 +1008,7 @@ impl Node {
                 )
             });
         let recovery = candidate.session.migration_status();
+        let local_close = candidate.session.local_close();
         let paths = crate::paths::start(
             self,
             &candidate.session,
@@ -1138,6 +1145,7 @@ impl Node {
             traffic,
             recovery,
             _paths: paths,
+            local_close,
             viewer,
             frames,
             chat,
@@ -1809,6 +1817,12 @@ impl RemoteSession {
     pub fn group_chat(&self) -> Option<crate::GroupChat> {
         self.features.group_chat()
     }
+    pub(crate) fn recovery_id(&self) -> Option<[u8; 32]> {
+        self._paths
+            .as_ref()
+            .map(crate::paths::PathMonitor::recovery_id)
+    }
+
     /// Stable UI close reason when the peer or transport has ended this session.
     pub fn close_reason(&self) -> Option<&'static str> {
         use kd_session::runtime::SessionEnd;
@@ -1848,6 +1862,16 @@ impl RemoteSession {
             kd_session::runtime::SessionEnd::DisconnectedBy(name) => Some(name),
             _ => None,
         }
+    }
+    /// Loses the connection without telling the host.
+    #[cfg(test)]
+    pub(crate) fn abandon(&mut self) {
+        self.task.take().expect("running session").abort();
+    }
+    /// Whether the session ended because its connection was lost, and neither side closed it.
+    pub fn connection_lost(&self) -> bool {
+        matches!(self.close_reason(), Some("peer_session_lost" | "network"))
+            && self.local_close.borrow().is_none()
     }
     /// Current authenticated link health.
     pub fn link_status(&self) -> crate::LinkStatus {

@@ -61,15 +61,15 @@ abstract final class AppRoutes {
   static Future<void> openHostEntry(BuildContext context) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const HostEntryPage()));
 
-  /// Adds [session], opened by connecting to [target], to the open sessions and shows its
-  /// remote screen. Completes when the session page is left.
+  /// Adds [session] to the open sessions and shows its remote screen; [request] is how to
+  /// connect to it again. Completes when the session page is left.
   static Future<void> openSession(
     BuildContext context,
     RemoteSession session, {
-    String? target,
+    ConnectRequest? request,
     bool replace = false,
   }) {
-    final open = OpenSessions.instance.add(session, target: target);
+    final open = OpenSessions.instance.add(session, request: request);
     return showSession(context, open, replace: replace);
   }
 

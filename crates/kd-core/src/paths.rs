@@ -53,6 +53,9 @@ pub(crate) struct PathMonitor {
 }
 
 impl PathMonitor {
+    pub(crate) fn recovery_id(&self) -> [u8; 32] {
+        self.id
+    }
     pub(crate) fn ended_by_policy(&self) -> bool {
         self.policy_ended.load(Ordering::Acquire)
     }
@@ -171,6 +174,8 @@ struct ProposedLink {
 }
 
 const OVERLAY_UPGRADE_COOLDOWN: Duration = Duration::from_secs(30);
+/// Long enough for a checked path to turn out to be dead.
+const CHECKED_FOR: Duration = Duration::from_secs(5);
 
 impl ProposedLink {
     async fn try_install(
@@ -224,6 +229,8 @@ async fn monitor(
     let mut attempts = FuturesUnordered::<BoxFuture<'static, Result<ProposedLink>>>::new();
     let mut observed_path = None;
     let mut overlay_upgrade_after = None;
+    let mut checks = node.connection_checks();
+    let mut checked_until = None;
     loop {
         let Some(current) = recovery.status() else {
             return;
@@ -234,6 +241,9 @@ async fn monitor(
             attempts.clear();
             if !current.connected && current.preference == PathPreference::Overlay {
                 overlay_upgrade_after = Some(Instant::now() + OVERLAY_UPGRADE_COOLDOWN);
+            }
+            if !current.connected && checked_until.is_some_and(|until| until > Instant::now()) {
+                tick.reset_immediately();
             }
         }
         tokio::select! {
@@ -260,6 +270,13 @@ async fn monitor(
                 if options.role == Role::Device {
                     if let Err(error) = recovery.accept(Box::new(link)).await { tracing::debug!(%error, "replacement direct path rejected"); }
                 } else { link.close("controller initiates path recovery"); }
+            }
+            Ok(()) = checks.changed(), if options.role == Role::Controller => {
+                // Attempts from before a suspension would only hold up a fresh round.
+                attempts.clear();
+                recovery.check();
+                checked_until = Some(Instant::now() + CHECKED_FOR);
+                if !current.connected { tick.reset_immediately(); }
             }
             Some(result) = attempts.next(), if !attempts.is_empty() => {
                 match result {

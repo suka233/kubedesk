@@ -486,6 +486,7 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
                 }),
                 require_all: true,
                 passwords: vec![],
+                lost_session_end: None,
             }
         ),
         session!(

@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use kd_crypto::{KnownPeers, PublicIdentity, TofuResult};
 use kd_proto::NegotiatedCapabilities;
 use kd_proto::v1::{
-    AuthApprovalPending, AuthChoice, AuthMethod, AuthResult, AuthStatus, ChannelKind, CloseReason,
-    Hello, PasswordKind, Permission, SessionMessage, session_message::Payload,
+    AuthApprovalPending, AuthChoice, AuthMethod, AuthResult, AuthStatus, ChannelKind, Close,
+    CloseReason, Hello, PasswordKind, Permission, SessionMessage, session_message::Payload,
 };
 
 use super::{SecureSession, SessionEnd, SessionInfo, SessionReady, media::video_codecs, message};
@@ -64,6 +64,17 @@ pub struct ApprovalRequest {
     pub windows_session_hint: Option<super::WindowsSessionSelector>,
 }
 
+/// What the host still holds for a controller whose connection was lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resumption {
+    /// Continue with these permissions, without a password or local approval.
+    Granted(Vec<Permission>),
+    /// Authenticate as usual. Carries why the session the controller named cannot continue.
+    Unavailable(CloseReason),
+    /// The session was ended on purpose and must not come back without a person asking for it.
+    Refused(Close),
+}
+
 /// Host callbacks run on the thread polling the session, with bounded approval time.
 #[async_trait(?Send)]
 pub trait HostDelegate {
@@ -73,6 +84,11 @@ pub trait HostDelegate {
     }
     /// Makes the local authorization decision. The caller applies the policy timeout.
     async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision;
+    /// Continues a session of the authenticated controller whose connection was lost.
+    /// `lost` is its recovery identifier, or empty if the controller did not name one.
+    async fn resume(&self, _lost: &[u8], _requested: &[Permission]) -> Result<Resumption> {
+        Ok(Resumption::Unavailable(CloseReason::Unspecified))
+    }
     /// Atomically consumes a switch credential for the authenticated Noise identity.
     fn redeem_switch_credential(&self, _peer: PublicIdentity, _credential: &[u8]) -> Result<()> {
         Err(Error::Authentication(AuthStatus::InvalidCredentials))
@@ -299,6 +315,13 @@ impl SecureSession {
             } else {
                 None
             };
+            let resumption = if second_screen.is_none() {
+                delegate
+                    .resume(&peer_hello.lost_session, &requested)
+                    .await?
+            } else {
+                Resumption::Unavailable(CloseReason::Unspecified)
+            };
             self.host_policy_auth(
                 policy,
                 delegate,
@@ -306,6 +329,7 @@ impl SecureSession {
                 &request,
                 &peer_hello,
                 windows_session_hint,
+                resumption,
             )
             .await?
         } else {
@@ -352,6 +376,7 @@ impl SecureSession {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn host_policy_auth(
         &self,
         policy: SharedAuthPolicy,
@@ -360,13 +385,31 @@ impl SecureSession {
         raw_permissions: &[i32],
         hello: &Hello,
         windows_session_hint: Option<super::WindowsSessionSelector>,
+        resumption: Resumption,
     ) -> Result<AuthResult> {
-        let (mut auth, challenge) =
-            HostAuth::begin(self.auth_context(), policy.clone(), raw_permissions)?;
+        let (mut auth, mut challenge) = match resumption {
+            Resumption::Unavailable(_) => {
+                HostAuth::begin(self.auth_context(), policy.clone(), raw_permissions)?
+            }
+            _ => HostAuth::resume(self.auth_context(), policy.clone(), raw_permissions)?,
+        };
+        challenge.lost_session_end = match &resumption {
+            Resumption::Granted(_) | Resumption::Unavailable(CloseReason::Unspecified) => None,
+            Resumption::Unavailable(reason) => Some(Close {
+                reason: *reason as i32,
+                ..Default::default()
+            }),
+            Resumption::Refused(end) => Some(end.clone()),
+        };
         let sender = self.control_sender();
         sender
             .send(message(Payload::AuthChallenge(challenge)))
             .await?;
+        match resumption {
+            Resumption::Granted(grants) => return auth.complete(ApprovalDecision::Allow(grants)),
+            Resumption::Refused(_) => return auth.complete(ApprovalDecision::Deny),
+            Resumption::Unavailable(_) => {}
+        }
         if auth.needs_password() {
             match self.recv_auth().await?.payload {
                 Some(Payload::AuthChoice(choice))
@@ -449,17 +492,26 @@ impl SecureSession {
             hello.video_decode_feedback &= !options.disable_decode_feedback;
         }
         let mut guard = self.cancellation_guard();
+        let mut lost_session_end = None;
         let result = tokio::time::timeout(Duration::from_secs(60), async {
             delegate.show_sas(&self.info).await;
             if matches!(self.info.tofu, TofuResult::Changed { .. }) {
                 let approved = delegate.confirm_peer_key_changed(&self.info).await;
                 self.confirm_peer_key(approved, known_peers)?;
             }
-            self.viewer_auth_inner(&mut hello, delegate).await
+            self.viewer_auth_inner(&mut hello, delegate, &mut lost_session_end)
+                .await
         })
         .await
         .map_err(|_| Error::Timeout)
-        .and_then(|result| result);
+        .and_then(|result| result)
+        .map_err(|error| match (error, lost_session_end) {
+            (
+                Error::Authentication(AuthStatus::Denied | AuthStatus::InvalidCredentials),
+                Some(end),
+            ) => Error::SessionNotResumable(end),
+            (error, _) => error,
+        });
         guard.disarm();
         match result {
             Ok(ready) => {
@@ -478,6 +530,7 @@ impl SecureSession {
         &mut self,
         hello: &mut Hello,
         delegate: &dyn ViewerDelegate,
+        lost_session_end: &mut Option<Close>,
     ) -> Result<SessionReady> {
         let switch_auth = !hello.switch_credential.is_empty();
         let peer_hello = self.exchange_hello(hello).await?;
@@ -546,6 +599,7 @@ impl SecureSession {
             }
             _ => return Err(Error::Protocol("expected authentication challenge")),
         };
+        lost_session_end.clone_from(&challenge.lost_session_end);
         let offered = ViewerAuth::password_options(&challenge)?;
         let password = if offered.is_empty() {
             None
@@ -571,6 +625,8 @@ impl SecureSession {
             ViewerAuth::begin(self.auth_context(), &challenge, password, &request)?
         };
         if let Some(pake) = pake {
+            // From here on a refusal is about the password.
+            *lost_session_end = None;
             sender.send(message(Payload::AuthPake(pake))).await?;
         }
         loop {

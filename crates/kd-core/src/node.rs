@@ -108,11 +108,13 @@ pub struct Node {
     pub(crate) policy: SharedAuthPolicy,
     pub(crate) routes: Arc<Routes>,
     pub(crate) recoveries: Arc<Mutex<HashMap<[u8; 32], crate::paths::RecoveryRegistration>>>,
+    pub(crate) resumable: Arc<crate::resume::Registry>,
     hosted_session_ids: HostedSessionIds,
     pub(crate) direct: tokio::sync::Mutex<mpsc::Receiver<QuicLink>>,
     pub(crate) hosting: Arc<AtomicBool>,
     pub(crate) control: tokio::sync::Mutex<Option<Arc<ControlConnection>>>,
     pub(crate) reconnect: ReconnectTrigger,
+    checks: watch::Sender<()>,
     pub(crate) connection_failures: Arc<ConnectionFailures>,
     registration_retry_reason: Mutex<Option<&'static str>>,
     registration: tokio::sync::Mutex<()>,
@@ -249,11 +251,13 @@ impl Node {
                 policy: Arc::new(Mutex::new(policy)),
                 routes,
                 recoveries: Arc::new(Mutex::new(HashMap::new())),
+                resumable: Arc::default(),
                 hosted_session_ids: HostedSessionIds::default(),
                 direct: tokio::sync::Mutex::new(direct),
                 hosting,
                 control: tokio::sync::Mutex::new(None),
                 reconnect: ReconnectTrigger::default(),
+                checks: watch::channel(()).0,
                 connection_failures: Arc::default(),
                 registration_retry_reason: Mutex::new(None),
                 registration: tokio::sync::Mutex::new(()),
@@ -585,14 +589,23 @@ impl Node {
         }
     }
 
-    /// Interrupts an outstanding retry wait. An active dial or link is left alone.
+    /// Interrupts outstanding retry waits and has the links in use checked at once: a link that
+    /// does not answer within seconds is replaced. An active dial is left alone. Call this when
+    /// the user asks for it and when the application returns to the foreground, where links can
+    /// have died unnoticed while the process was suspended.
     pub fn reconnect_server(&self) {
+        self.checks.send_replace(());
         self.reconnect.reconnect_now();
         if let Ok(control) = self.control.try_lock()
             && let Some(control) = control.as_ref()
         {
             control.reconnect_now();
         }
+    }
+
+    /// Observes the calls to `reconnect_server`.
+    pub fn connection_checks(&self) -> watch::Receiver<()> {
+        self.checks.subscribe()
     }
 
     /// The last policy refusal during automatic registration, including while redialing.

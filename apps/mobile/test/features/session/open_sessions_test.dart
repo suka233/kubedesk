@@ -535,6 +535,156 @@ void main() {
     });
   });
 
+  group('a session that was lost', () {
+    const peers = ['office-pc', 'mac-mini', 'build-box', 'spare-pc'];
+
+    /// All of [peers], left for the home page.
+    Future<List<MockRemoteSession>> openAll(WidgetTester tester, MockKubeDeskClient client) async {
+      final sessions = <MockRemoteSession>[];
+      for (final peer in peers) {
+        sessions.add(await _connect(tester, client, peer));
+        await _back(tester);
+      }
+      await _letNotesGo(tester);
+      return sessions;
+    }
+
+    Finder card(String peerId) => find.byKey(
+      ObjectKey(OpenSessions.instance.all.firstWhere((s) => s.session.peerId == peerId)),
+    );
+
+    void says(String peerId, String status) => expect(
+      find.descendant(of: card(peerId), matching: find.text(status)),
+      findsOneWidget,
+      reason: '$peerId is $status',
+    );
+
+    testWidgets('comes back by itself, each on its own, and stays in the background', (
+      tester,
+    ) async {
+      final client = await _pumpHome(tester);
+      final [office, mac, build, spare] = await openAll(tester, client);
+      final all = OpenSessions.instance.all;
+      for (final s in [office, mac, build, spare]) {
+        s.simulateReopening();
+      }
+      await settle(tester);
+      for (final peer in peers) {
+        says(peer, 'Reconnecting');
+      }
+
+      office.simulateReopened();
+      build.simulateReopened();
+      mac.mockEndSession(KdErrorCode.connectionLost);
+      await settle(tester);
+      says('office-pc', 'Connected');
+      says('build-box', 'Connected');
+      says('mac-mini', 'Disconnected');
+      says('spare-pc', 'Reconnecting');
+      expect(OpenSessions.instance.all, all);
+      expect((office.background, build.background), (true, true));
+
+      // The one that is still coming back can be given up without the others.
+      await tester.tap(card('spare-pc'));
+      await settle(tester);
+      expect(find.text('Restoring the connection…'), findsOneWidget);
+      await tester.tap(find.text('Cancel and disconnect'));
+      await settle(tester);
+      expect(_page, findsNothing);
+      expect(spare.currentState.isClosed, isTrue);
+      expect((office.currentState.isClosed, build.currentState.isClosed), (false, false));
+      expect(OpenSessions.instance.all, all.where((s) => s.session != spare));
+
+      await tester.tap(card('office-pc'));
+      await settle(tester);
+      expect(_shownPeer, 'office-pc');
+      expect(find.text('Restoring the connection…'), findsNothing);
+      expect((office.background, build.background), (false, true));
+      await _letNotesGo(tester);
+    });
+
+    testWidgets('and could not be restored only says so on its card', (tester) async {
+      final client = await _pumpHome(tester);
+      final [office, ...] = await openAll(tester, client);
+      final home = ModalRoute.of(tester.element(find.byType(HomePage)))!;
+      office.simulateReopening();
+      await settle(tester);
+      office.mockEndSession(KdErrorCode.disconnectedByHost);
+      await settle(tester);
+      says('office-pc', 'Disconnected');
+      expect(home.isCurrent, isTrue);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text('Session ended'), findsNothing);
+    });
+
+    testWidgets('is connected again in its place, however many others there are', (tester) async {
+      final client = await _pumpHome(tester);
+      final [_, mac, ...] = await openAll(tester, client);
+      mac.mockEndSession(KdErrorCode.connectionLost);
+      await settle(tester);
+      await _connect(tester, client, 'fifth-pc');
+      await _back(tester);
+      await _letNotesGo(tester);
+      expect(OpenSessions.instance.full, isTrue);
+
+      await tester.tap(card('mac-mini'));
+      await settle(tester);
+      List<String> names() => [for (final s in OpenSessions.instance.all) s.name];
+      final before = names();
+      expect(before, hasLength(5));
+      await tester.tap(find.text('Reconnect'));
+      await settle(tester);
+      expect(find.text('Session ended'), findsNothing);
+      expect(_shownPeer, 'mac-mini');
+      expect(names(), before);
+      expect(OpenSessions.instance.current!.session, client.mockSessions.last);
+
+      // It is one of the open sessions like any other.
+      await _back(tester);
+      says('mac-mini', 'Connected');
+      expect(client.mockSessions.last.background, isTrue);
+      client.mockSessions.last.mockEndSession(KdErrorCode.connectionLost);
+      await settle(tester);
+      says('mac-mini', 'Disconnected');
+      await _letNotesGo(tester);
+    });
+
+    test('is replaced where it is in the list', () async {
+      final sessions = OpenSessions();
+      final [first, second, third] = [
+        for (final peer in ['a', 'b', 'c']) sessions.add(_session(peer)),
+      ];
+      final next = _session('b');
+      sessions.replace(second, next);
+      expect(sessions.all.map((s) => s.session), [third.session, next, first.session]);
+      expect(sessions.current, third);
+      sessions.all.toList().forEach(sessions.close);
+    });
+
+    test('has the whole screen on the phone again', () async {
+      final session = MockRemoteSession(
+        options: const MockOptions.test(
+          platform: DevicePlatform.android,
+          workspaceSupported: true,
+        ),
+        sessionId: 'windows-1',
+        peerId: 'office-pc',
+        peerName: 'Office PC',
+      );
+      final open = OpenSession(session)..attach(Object());
+      final left = open.workspace!;
+      unawaited(left.enter());
+      expect(open.inWorkspace, isTrue);
+      session.simulateReopening();
+      session.simulateReopened();
+      await pumpEventQueue();
+      expect(open.inWorkspace, isFalse);
+      expect(open.workspace, isNot(anyOf(isNull, same(left))));
+      expect(open.engine.mode, MobilePrefs.instance.touchMode);
+      open.close();
+    });
+  });
+
   test('a page that comes before the old one has gone keeps the session in front', () async {
     final session = _session('office-pc');
     final open = OpenSession(session);

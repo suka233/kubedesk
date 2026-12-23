@@ -93,7 +93,7 @@ mod windows_sessions;
 #[cfg(feature = "recording")]
 pub use recording::RecordingFile;
 
-pub use auth::{ApprovalRequest, HostDelegate, SWITCH_PERMISSIONS, ViewerDelegate};
+pub use auth::{ApprovalRequest, HostDelegate, Resumption, SWITCH_PERMISSIONS, ViewerDelegate};
 pub use features::{
     ClipboardFactory, FeatureAvailability, FeatureLease, FileBackend, NativeTerminal,
     SpawnedTerminal, TerminalBackend, TerminalProcess,

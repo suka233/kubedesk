@@ -50,6 +50,9 @@ pub enum Error {
     /// The authenticated peer no longer has the logical session to resume.
     #[error("peer no longer has the session to resume")]
     PeerSessionLost,
+    /// The host refused to reopen a lost session without a person at the controller.
+    #[error("the lost session cannot be reopened: {:?}", .0.reason())]
+    SessionNotResumable(kd_proto::v1::Close),
     #[error("operation timed out")]
     Timeout,
     #[error("send queue is full")]

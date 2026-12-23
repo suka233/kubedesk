@@ -220,6 +220,8 @@ message Hello {
   bool kvm = 940;
   // Admission to a service-owned near endpoint, before feature authentication.
   NearHello near = 980;
+  // Recovery identifier of the session this unattended request replaces after a lost connection.
+  bytes lost_session = 1030;
 }
 
 message NearHello {
@@ -869,6 +871,8 @@ message AuthChallenge {
   bool require_all = 3;
   // Optional alternatives to the legacy single argon2 record.
   repeated PasswordChallenge passwords = 4;
+  // Why Hello.lost_session cannot continue. Host shutdown means that this host does not know it.
+  Close lost_session_end = 1031;
 }
 
 // Selects local approval instead of an offered password when require_all=false.
@@ -1522,6 +1526,8 @@ enum CloseReason {
   CLOSE_REASON_ENDED_BY_POLICY = 9;
   CLOSE_REASON_WINDOWS_SESSION_ENDED = 10;
   CLOSE_REASON_CAST_REPLACED = 1021;
+  // The connection was lost for longer than the host keeps a session's authorization.
+  CLOSE_REASON_CONNECTION_LOST = 1032;
 }
 
 // The host's actual input capability, sent only when it changes.

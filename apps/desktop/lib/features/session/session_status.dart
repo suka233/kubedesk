@@ -41,6 +41,7 @@ String sessionCloseMessage(AppLocalizations l, String? reason, {String? by}) => 
     by == null || by.isEmpty ? l.deviceUnnamed : by,
   ),
   KdErrorCode.hostShutdown => l.sessionEndedHostShutdown,
+  KdErrorCode.connectionLost => l.sessionEndedConnectionLost,
   KdErrorCode.peerSessionLost => l.sessionEndedPeerSessionLost,
   KdErrorCode.endedByPolicy => l.sessionEndedByPolicy,
   KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSession,
@@ -60,7 +61,7 @@ String? sessionCloseHint(AppLocalizations l, String? reason) => switch (reason) 
   KdErrorCode.hostShutdown => l.sessionEndedHostShutdownHint,
   KdErrorCode.endedByPolicy => l.sessionEndedByPolicyHint,
   KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSessionHint,
-  null || 'local' || KdErrorCode.peerSessionLost => null,
+  null || 'local' || KdErrorCode.connectionLost || KdErrorCode.peerSessionLost => null,
   KdErrorCode.notFound ||
   KdErrorCode.wrongPassword ||
   KdErrorCode.rejected ||

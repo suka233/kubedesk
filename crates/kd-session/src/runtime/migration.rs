@@ -160,6 +160,7 @@ struct Inner {
     handles: Mutex<Vec<JoinHandle<()>>>,
     active: Arc<AtomicUsize>,
     recoverable: AtomicBool,
+    check: Notify,
 }
 
 impl Inner {
@@ -381,6 +382,12 @@ impl RecoveryHandle {
     pub fn abort(&self) {
         if let Some(inner) = self.0.upgrade() {
             inner.close("session cancelled");
+        }
+    }
+    /// Asks a connected path for an answer now instead of waiting for the heartbeat timeout.
+    pub fn check(&self) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.check.notify_one();
         }
     }
     /// Transcript identifier used to route a replacement link to its existing session.
@@ -638,6 +645,7 @@ impl MigratingLink {
             handles: Mutex::new(Vec::new()),
             active: Arc::new(AtomicUsize::new(0)),
             recoverable: AtomicBool::new(true),
+            check: Notify::new(),
         });
         let (flow, send, recv) = inner.create_flow(0, false, role == Role::Controller, None)?;
         let announce_path_probe = path_probe_record.is_some();
@@ -712,6 +720,9 @@ impl MigratingLink {
     }
     pub(super) async fn wait_for_recovery(&self) {
         drop(self.inner.recovery.lock().await);
+    }
+    pub(super) async fn check_requested(&self) {
+        self.inner.check.notified().await;
     }
     pub(super) fn heartbeat_timed_out(&self, generation: u64) {
         self.inner

@@ -350,7 +350,18 @@ fn service_retry_fields_and_command_are_supported_without_sending_it_to_older_se
                 ..Default::default()
             };
             let (client, states, mut calls, updates, task) = fake_service(snapshot).await;
-            let mut root = Root::default();
+            let data = tempfile::tempdir().unwrap();
+            let desk = KubeDesk::builder()
+                .data_dir(data.path())
+                .server("")
+                .listen("127.0.0.1:0".parse().unwrap())
+                .build()
+                .unwrap();
+            let own_links = desk.core_node().connection_checks();
+            let mut root = Root {
+                desk: Some(desk),
+                ..Default::default()
+            };
             root.attach_service(client, states).await.unwrap();
             let info = root.info.as_ref().unwrap();
             assert_eq!(info.retry_at_ms, reconnect_supported.then_some(5_000));
@@ -361,6 +372,8 @@ fn service_retry_fields_and_command_are_supported_without_sending_it_to_older_se
             let (reply, result) = oneshot::channel();
             root.command(Command::ReconnectServer(reply)).await;
             result.await.unwrap().unwrap();
+            // The sessions this application controls do not run in the service.
+            assert!(own_links.has_changed().unwrap());
             if reconnect_supported {
                 assert_eq!(
                     calls.recv().await.unwrap(),

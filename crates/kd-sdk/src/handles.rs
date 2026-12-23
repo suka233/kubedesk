@@ -406,6 +406,11 @@ impl RemoteSession {
     pub fn disconnected_by(&self) -> Option<String> {
         self.inner.disconnected_by()
     }
+    /// Whether the session ended because its connection was lost, and neither side closed it.
+    /// `KubeDesk::reconnect_lost_session` can reopen such a session.
+    pub fn connection_lost(&self) -> bool {
+        self.inner.connection_lost()
+    }
     /// Requests authenticated closure without mutably borrowing the event consumer.
     pub async fn request_close(&self) -> Result<()> {
         Ok(self.inner.request_close().await?)

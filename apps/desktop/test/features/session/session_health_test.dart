@@ -457,6 +457,24 @@ void main() {
       expect(find.byIcon(Icons.power_settings_new_rounded), findsWidgets);
     });
 
+    testWidgets('away for too long: says so, and only then', (tester) async {
+      await end(tester, KdErrorCode.connectionLost);
+      expect(
+        find.text('You were disconnected for too long, so the other side ended this session.'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(FilledButton, 'Reconnect'), findsOneWidget);
+    });
+
+    testWidgets('lost without a stated cause: names none', (tester) async {
+      await end(tester, KdErrorCode.peerSessionLost);
+      expect(
+        find.text('The session was lost and could not be restored. Connect again to continue.'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(FilledButton, 'Reconnect'), findsOneWidget);
+    });
+
     testWidgets('a rule ended it: not a network fault, and no reconnect', (tester) async {
       await end(tester, KdErrorCode.endedByPolicy);
       expect(find.text('A server or administrator rule ended this session.'), findsOneWidget);

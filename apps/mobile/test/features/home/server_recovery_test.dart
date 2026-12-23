@@ -5,7 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_mobile/features/home/home_page.dart';
+import 'package:kubedesk_mobile/features/session/session_page.dart';
 import 'package:kubedesk_mobile/features/settings/settings_page.dart';
+import 'package:kubedesk_mobile/shell/routes.dart';
 
 import '../../support/harness.dart';
 import '../account/_account_harness.dart';
@@ -306,6 +308,23 @@ void main() {
       // Quiet: no progress in the header and no message.
       expect(find.byKey(const ValueKey('my-devices-refresh')), findsOneWidget);
       expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('coming back to a session has its connections checked as well', (tester) async {
+      final client = await _pumpHome(tester);
+      final session = MockRemoteSession(
+        options: const MockOptions.test(platform: DevicePlatform.android),
+        sessionId: 's1',
+        peerId: 'office-pc',
+        peerName: 'Office PC',
+      );
+      unawaited(AppRoutes.openSession(tester.element(find.byType(HomePage)), session));
+      await settle(tester);
+      expect(find.byType(SessionPage), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(client.reconnectCalls, 1);
     });
 
     testWidgets('signed out, coming back still reconnects and asks for no list', (tester) async {

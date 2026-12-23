@@ -925,7 +925,7 @@ impl ViewerHandle {
 enum Inbound {
     Frame(video::FrameDelivery),
     Dropped,
-    Cursor(usize, Payload),
+    Cursor(usize, Box<Payload>),
     CursorEnded,
     Error(Error),
     VideoEnded(usize),
@@ -2022,7 +2022,7 @@ impl ViewerSession {
                                 let mut receiver = receiver;
                                 loop {
                                     match receiver.recv().await {
-                                        Ok(message) => if let Some(payload) = message.payload && incoming.send(Inbound::Cursor(channel,payload)).await.is_err() { return; },
+                                        Ok(message) => if let Some(payload) = message.payload && incoming.send(Inbound::Cursor(channel,Box::new(payload))).await.is_err() { return; },
                                         Err(Error::EmptyChannel) => { let _ = _keepalive.finish().await; let _ = incoming.send(Inbound::CursorEnded).await; return; },
                                         Err(error) => { let _ = incoming.send(Inbound::Error(error)).await; return; }
                                     }
@@ -2389,7 +2389,7 @@ impl ViewerSession {
                         Inbound::Dropped => stats.dropped_frames += 1,
                         Inbound::Cursor(channel,payload) => {
                             match active_cursor {Some(active) if active != channel => return Err(Error::Protocol("multiple cursor streams")),None=>active_cursor=Some(channel),_=>{}}
-                            if desktop_active && self.grants.borrow().contains(&Permission::View) { self.cursor_event(payload)?; }
+                            if desktop_active && self.grants.borrow().contains(&Permission::View) { self.cursor_event(*payload)?; }
                         }
                         Inbound::CursorEnded => cursor_candidates -= 1,
                         Inbound::Error(_) if self.session.end() != SessionEnd::Open => return Ok(()),

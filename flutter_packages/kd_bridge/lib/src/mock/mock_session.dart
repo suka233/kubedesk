@@ -133,7 +133,7 @@ class MockRemoteSession
     _resetMouse();
     _syncInputSource();
     if (options.workspaceSupported) {
-      _workspace = MockWorkspace(
+      _newWorkspace = () => MockWorkspace(
         () => !_viewOnly,
         options.workspaceClipboardWrite,
         () {
@@ -148,7 +148,9 @@ class MockRemoteSession
         demoChinese: options.demoData?.chinese,
         paintDemoWindow: options.demoData == null ? null : _paintDemoWindow,
       );
+      _workspace = _newWorkspace();
     }
+
     final defaults =
         options.platform == DevicePlatform.android || options.platform == DevicePlatform.ios
         ? const [VideoCodec.h264, VideoCodec.vp9]
@@ -244,6 +246,7 @@ class MockRemoteSession
     return VideoCodecSwitchResult.sent;
   }
 
+  late final MockWorkspace Function() _newWorkspace;
   MockWorkspace? _workspace;
   final _elevationChanges = StreamController<ElevationState>.broadcast();
   final _windowsChanges = StreamController<WindowsSessionsState>.broadcast();
@@ -2170,6 +2173,23 @@ class MockRemoteSession
 
   /// The link works again.
   void simulateLinkRecovered() => simulateLinkStatus(LinkStatus.good);
+
+  /// The session is lost and the core opens it again by itself, until
+  /// [simulateReopened] or [mockEndSession].
+  void simulateReopening() => _setState(const SessionState(SessionStateKind.authenticating));
+
+  /// It is a new session with the other computer, which has put its windows back.
+  void simulateReopened() {
+    _appViewEvents.add(const AppViewState());
+    _appViews.keys.toList().forEach(
+      (id) => _endAppView(AppViewEndReason.disconnected, appViewId: id),
+    );
+    if (_workspace case final old?) {
+      _workspace = _newWorkspace();
+      old.dispose();
+    }
+    _setState(const SessionState(SessionStateKind.connected));
+  }
 
   /// The other computer reports that it cannot apply the input it was granted
   /// ([issue]), or that it can again (null).
