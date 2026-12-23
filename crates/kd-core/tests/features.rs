@@ -517,6 +517,66 @@ fn server_inactivity_policy_is_enforced_and_intersects_live_host_preferences() {
 }
 
 #[tokio::test]
+async fn the_device_owner_can_disconnect_others_without_the_fixed_password() {
+    LocalSet::new()
+        .run_until(async {
+            let root = tempfile::tempdir().unwrap();
+            let (server, router, token, address) = fixture(root.path()).await;
+            let (_, account) = call(&router, "GET", "/auth/me", &token, None).await;
+            let device = node(root.path(), "host", &address);
+            let mut host = device
+                .host(HostConfig {
+                    id: Some("owned-device".into()),
+                    approval: Approval::Auto,
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let viewer = node(root.path(), "viewer", &address);
+            for owned in [false, true] {
+                if owned {
+                    let (_, devices) = call(&router, "GET", "/devices", &token, None).await;
+                    let devices = devices["items"].as_array().unwrap();
+                    assert_eq!(devices.len(), 2, "{devices:?}");
+                    for device in devices {
+                        let (status, body) = call(
+                            &router,
+                            "PATCH",
+                            &format!("/devices/{}", device["id"].as_str().unwrap()),
+                            &token,
+                            Some(json!({"owner_id":account["id"]})),
+                        )
+                        .await;
+                        assert_eq!(status, 200, "{body}");
+                    }
+                }
+                let mut session = viewer
+                    .connect(
+                        "owned-device",
+                        ConnectConfig {
+                            path: ConnectionPath::DirectOnly,
+                            permissions: vec![P::View, P::Input],
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let mut presence = session.collaboration().unwrap().changes();
+                let mut state = presence.latest();
+                while state.self_id.is_none() {
+                    state = presence.changed().await.unwrap();
+                }
+                assert_eq!(state.can_disconnect, Some(owned));
+                session.close().await.unwrap();
+            }
+            host.stop().await.unwrap();
+            server.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn server_policy_revokes_live_clipboard_and_termination_uses_session_id() {
     LocalSet::new()
         .run_until(async {

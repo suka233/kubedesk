@@ -11,6 +11,7 @@ pub(super) struct Member {
     pub peer: Peer,
     pub displays: DisplayMap,
     pub can_view: bool,
+    pub trusted: bool,
     release: Release,
     activity: Option<watch::Receiver<Option<Instant>>>,
     pointer: Option<Location>,
@@ -35,6 +36,7 @@ impl Member {
             peer,
             displays,
             can_view,
+            trusted: false,
             release,
             activity,
             pointer: None,
@@ -51,6 +53,17 @@ impl Member {
     pub(super) fn can_control(&self) -> bool {
         self.participant.can_input && self.kind() == ParticipantKind::Remote
     }
+
+    pub(super) fn can_disconnect(&self) -> bool {
+        self.trusted && self.can_view && self.can_control()
+    }
+}
+
+/// What a participant keeps open on the desktop.
+#[derive(PartialEq)]
+struct DesktopUse {
+    app_views: Vec<String>,
+    window_match: bool,
 }
 
 pub(super) struct Room {
@@ -68,6 +81,7 @@ pub(super) struct Room {
     next_color: u32,
     local: Participant,
     desktop_pointer: Option<Location>,
+    desktop_use: BTreeMap<u64, DesktopUse>,
     #[cfg(feature = "audio")]
     pub voice: Arc<VoiceRoom>,
     #[cfg(feature = "audio")]
@@ -92,6 +106,7 @@ impl Room {
             requests: BTreeSet::new(),
             next_color: 0,
             desktop_pointer: None,
+            desktop_use: BTreeMap::new(),
             #[cfg(feature = "audio")]
             voice: Arc::new(VoiceRoom::default()),
             #[cfg(feature = "audio")]
@@ -173,10 +188,21 @@ impl Room {
             };
             (mode, self.holder, self.since_ms)
         };
-        let participants: Vec<_> = std::iter::once(&self.local)
+        let can_disconnect = self_id
+            .and_then(|id| self.members.get(&id))
+            .is_some_and(Member::can_disconnect);
+        let mut participants: Vec<_> = std::iter::once(&self.local)
             .chain(self.members.values().map(|member| &member.participant))
             .map(|participant| self.update_participant(participant.clone()))
             .collect();
+        if can_disconnect {
+            for participant in &mut participants {
+                if let Some(used) = self.desktop_use.get(&participant.id) {
+                    participant.app_views.clone_from(&used.app_views);
+                    participant.window_match = used.window_match;
+                }
+            }
+        }
         PresenceState {
             voice_active: participants.iter().any(|participant| participant.in_voice),
             participants,
@@ -185,6 +211,7 @@ impl Room {
             holder_id,
             since_ms,
             requesting_ids: self.requests.iter().copied().collect(),
+            can_disconnect: Some(can_disconnect),
             holder_position: None,
             holder_display_id: holder_id.and_then(|_| {
                 let member = self.members.get(&self_id?)?;
@@ -207,6 +234,27 @@ impl Room {
             };
         }
         participant
+    }
+
+    pub fn refresh_use(&mut self, match_window: &MatchWindowSlot, app_view: &AppViewSlot) -> bool {
+        let matched = match_window.participant();
+        let current: BTreeMap<_, _> = self
+            .members
+            .keys()
+            .map(|&id| {
+                let used = DesktopUse {
+                    app_views: app_view.app_names(id),
+                    window_match: matched == Some(id),
+                };
+                (id, used)
+            })
+            .filter(|(_, used)| used.window_match || !used.app_views.is_empty())
+            .collect();
+        if current == self.desktop_use {
+            return false;
+        }
+        self.desktop_use = current;
+        true
     }
 
     #[cfg(feature = "audio")]

@@ -1292,6 +1292,65 @@ async fn controller_registration_can_connect_without_being_listed_or_reachable()
     fixture.server.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn incoming_connection_tells_whether_the_controller_account_owns_the_device() {
+    let fixture = TestServer::new().await;
+    let (alice, alice_token) = fixture.user("alice").await;
+    let (bob, _) = fixture.user("bob").await;
+    let (_host, host_id, mut events) = fixture.device("Studio").await;
+    let (controller, controller_id, _) = fixture.device("Laptop").await;
+    let assign = async |id: &str, owner: &Value| {
+        let (status, body, _) = fixture
+            .call(
+                "PATCH",
+                &format!("/devices/{id}"),
+                Some(json!({"owner_id":owner})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+
+    for (host_owner, controller_owner, expected) in [
+        (&Value::Null, &Value::Null, false),
+        (&alice["id"], &Value::Null, false),
+        (&alice["id"], &bob["id"], false),
+        (&alice["id"], &alice["id"], true),
+    ] {
+        assign(&host_id, host_owner).await;
+        assign(&controller_id, controller_owner).await;
+        controller.connect_request(&host_id, vec![]).await.unwrap();
+        assert_eq!(
+            incoming(&mut events).await.controller_owns_device,
+            expected,
+            "host owner {host_owner}, controller owner {controller_owner}"
+        );
+    }
+
+    // A connection code created by the owner does not make its holder the owner.
+    assign(&controller_id, &bob["id"]).await;
+    let (status, code, _) = call(
+        &fixture.router,
+        "POST",
+        "/integrations/sessions",
+        Some(&alice_token),
+        Some(json!({"device_id":host_id,"scopes":["view"],"ttl_seconds":60})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{code}");
+    controller
+        .connect_request_with_code(
+            &host_id,
+            vec![],
+            code["connect_code"].as_str().unwrap().into(),
+        )
+        .await
+        .unwrap();
+    let invitation = incoming(&mut events).await;
+    assert!(invitation.server_authorized);
+    assert!(!invitation.controller_owns_device);
+    fixture.server.shutdown().await.unwrap();
+}
+
 async fn termination_event(events: &mut tokio::sync::broadcast::Receiver<Event>, id: &str) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

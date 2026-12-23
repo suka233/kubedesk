@@ -1838,7 +1838,15 @@ impl RemoteSession {
             SessionEnd::Closed(CloseReason::WindowsSessionEnded) => Some("windows_session_ended"),
             SessionEnd::Closed(CloseReason::CastReplaced) => Some("replaced"),
             SessionEnd::Closed(_) => Some("remote"),
+            SessionEnd::DisconnectedBy(_) => Some("disconnected_by_participant"),
             SessionEnd::Disconnected(_) => Some("network"),
+        }
+    }
+    /// Display name of the controller that disconnected this session, if one did.
+    pub fn disconnected_by(&self) -> Option<String> {
+        match self.viewer.end() {
+            kd_session::runtime::SessionEnd::DisconnectedBy(name) => Some(name),
+            _ => None,
         }
     }
     /// Current authenticated link health.

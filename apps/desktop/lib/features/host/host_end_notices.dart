@@ -11,6 +11,9 @@ enum HostEndCause {
   /// The person at this computer disconnected it.
   endedHere,
 
+  /// Another controller disconnected it.
+  participant,
+
   /// This app, the background service or the computer shut down.
   hostShutdown,
 
@@ -43,6 +46,7 @@ enum HostEndCause {
 HostEndCause hostEndCauseOf(String reason) => switch (reason) {
   HostSessionEndReason.normal => HostEndCause.controllerLeft,
   HostSessionEndReason.disconnectedByHost => HostEndCause.endedHere,
+  HostSessionEndReason.disconnectedByParticipant => HostEndCause.participant,
   HostSessionEndReason.hostShutdown => HostEndCause.hostShutdown,
   HostSessionEndReason.idleTimeout => HostEndCause.idle,
   HostSessionEndReason.endedByPolicy => HostEndCause.policy,
@@ -62,6 +66,7 @@ class HostEndNotice {
     required this.controller,
     required this.at,
     this.idleMinutes = 0,
+    this.by,
   });
 
   final HostEndCause cause;
@@ -75,6 +80,9 @@ class HostEndNotice {
   /// For an idle ending: the limit in force (the stricter of the local and the
   /// server value), 0 when it is not known.
   final int idleMinutes;
+
+  /// The name of the controller that disconnected this one, for that ending.
+  final String? by;
 
   /// Endings the person caused or expects need only a glance, not a notice that
   /// stays.
@@ -167,6 +175,7 @@ class HostEndNotices extends ChangeNotifier {
       idleMinutes: cause == HostEndCause.idle && limits.isNotEmpty
           ? limits.reduce((a, b) => a < b ? a : b)
           : 0,
+      by: end.disconnectedBy,
     );
     notifyListeners();
   }

@@ -1676,6 +1676,24 @@ void main() {
       ),
     );
     expect(remote.currentState.closeReason, KdErrorCode.disconnectedByHost);
+    expect(remote.currentState.closedBy, isNull);
+  });
+
+  test('a session ended by another controller names it', () {
+    final remote = session();
+    addTearDown(remote.disposeStreams);
+    remote.handleEvent(
+      const rust.NativeEvent(
+        kind: 'closed',
+        sessionId: 'session-one',
+        operationId: '',
+        peerId: '',
+        permissions: [],
+        text: '{"reason":"disconnected_by_participant","disconnected_by":"Phone"}',
+      ),
+    );
+    expect(remote.currentState.closeReason, KdErrorCode.disconnectedByParticipant);
+    expect(remote.currentState.closedBy, 'Phone');
   });
 
   test('macOS screen lock status can change independently from input health', () async {

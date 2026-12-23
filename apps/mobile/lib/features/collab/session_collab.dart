@@ -74,15 +74,20 @@ class SessionCollab extends ChangeNotifier {
     Duration Function()? clock,
     Stream<Set<SessionPermission>>? grants,
     Set<SessionPermission>? granted,
+    Stream<List<RemoteDisplay>>? displays,
+    List<RemoteDisplay> currentDisplays = const [],
   }) : _clock = clock ?? collabClockOverride ?? _wallClock() {
     scene = CollabScene(_clock);
     _state = access.state;
     _mayView = granted?.contains(SessionPermission.view) ?? true;
     target.value = _mayView ? access.holderPosition : null;
+    _matched = _hasMatch(currentDisplays);
+    use = DesktopUseNotice(_clock)..update(_state, matched: _matched);
     _subs.addAll([
       access.changes.listen(_onState),
       access.holderPositions.listen(_onCursor),
       if (grants != null) grants.listen(_onGrants),
+      if (displays != null) displays.listen(_onDisplays),
       access.pointers.listen(scene.movePointer),
       access.signals.listen(scene.addSignal),
       access.notices.listen(_onNotice),
@@ -100,6 +105,8 @@ class SessionCollab extends ChangeNotifier {
       clock: clock,
       grants: assistance?.permissionChanges,
       granted: assistance?.grantedPermissions,
+      displays: session.displays,
+      currentDisplays: session.currentDisplays,
     );
   }
 
@@ -194,6 +201,28 @@ class SessionCollab extends ChangeNotifier {
   bool get localShown => _state.mode == CollaborationMode.local || _state.holderId == 0;
 
   CollaborationParticipant? get holder => person(_state.holderId);
+
+  // Others at the computer when this phone connected ---------------------------
+
+  /// The card about others who were already using the computer.
+  late final DesktopUseNotice use;
+  bool _matched = false;
+
+  /// This phone never matches its own window, so a matched display is somebody else's.
+  static bool _hasMatch(List<RemoteDisplay> displays) =>
+      displays.any((d) => d.kind == RemoteDisplayKind.windowMatch);
+
+  void _onDisplays(List<RemoteDisplay> displays) {
+    _matched = _hasMatch(displays);
+    use.update(_state, matched: _matched);
+    _changed();
+  }
+
+  /// Leaves the others alone.
+  void dismissUse() {
+    use.dismiss();
+    _changed();
+  }
 
   // Voice --------------------------------------------------------------------
 
@@ -294,6 +323,7 @@ class SessionCollab extends ChangeNotifier {
     // The cursor of the operator does not come with the snapshot: it has a stream of its own,
     // so that its motion rebuilds nothing. A snapshot that says nothing new leaves things alone.
     if (_sameState(previous, state)) return;
+    use.update(state, matched: _matched);
     scene.retain({for (final p in state.participants) p.id});
     if (!multi) scene.clear();
     _reconcile();
@@ -311,6 +341,8 @@ class SessionCollab extends ChangeNotifier {
         a.followOperator != b.followOperator ||
         a.followTargetDisplayId != b.followTargetDisplayId ||
         a.voiceActive != b.voiceActive ||
+        a.canDisconnectOthers != b.canDisconnectOthers ||
+        a.disconnectSupported != b.disconnectSupported ||
         !listEquals(a.requestingIds, b.requestingIds) ||
         a.participants.length != b.participants.length) {
       return false;
@@ -327,7 +359,9 @@ class SessionCollab extends ChangeNotifier {
           x.speaking != y.speaking ||
           x.inVoice != y.inVoice ||
           x.voiceMuted != y.voiceMuted ||
-          x.voiceMutedByHost != y.voiceMutedByHost) {
+          x.voiceMutedByHost != y.voiceMutedByHost ||
+          x.matchingWindow != y.matchingWindow ||
+          !listEquals(x.remoteApps, y.remoteApps)) {
         return false;
       }
     }
@@ -497,6 +531,19 @@ class SessionCollab extends ChangeNotifier {
 
   Future<void> answer(int participantId, {required bool accept}) =>
       _run(() => access.answerRequest(participantId, accept: accept));
+
+  /// Ends the sessions of [people]. The buttons wait until they are gone, which is when
+  /// their windows and displays are back.
+  Future<void> disconnect(List<CollaborationParticipant> people) => _run(() async {
+    final ids = {for (final p in people) p.id};
+    bool gone(CollaborationState state) => !state.participants.any((p) => ids.contains(p.id));
+    for (final id in ids.where((id) => person(id) != null)) {
+      await access.disconnectParticipant(id);
+    }
+    if (!gone(access.state)) {
+      await access.changes.firstWhere(gone).timeout(const Duration(seconds: 10));
+    }
+  });
 
   Future<void> _run(Future<void> Function() command) async {
     if (_busy) return;

@@ -91,7 +91,97 @@ void main() {
       await close(tester);
     }, skip: !canShoot);
 
+    // Taking the computer over from others -----------------------------------
+
+    void inUse(CollabTestSession s, Map<String, int> ids) {
+      s.room.simulateDisconnectPermission(true);
+      s.room.simulateUse(ids['Mira']!, remoteApps: ['Notes', 'Mail'], matchingWindow: true);
+    }
+
+    testWidgets('others use the computer on connecting $look', (tester) async {
+      await open(tester, language: language, theme: theme, prepare: inUse);
+      await later(tester, 400);
+      await saveShot(tester, 'in-use-$look');
+      await close(tester);
+    }, skip: !canShoot);
+
     if (!main) continue;
+
+    testWidgets('others use the computer, two people, landscape $look', (tester) async {
+      await open(
+        tester,
+        language: language,
+        theme: theme,
+        size: const Size(844, 390),
+        prepare: (s, ids) {
+          inUse(s, ids);
+          s.room.simulateUse(ids['Jun']!, remoteApps: ['Browser']);
+        },
+      );
+      await later(tester, 400);
+      await saveShot(tester, 'in-use-landscape-$look');
+      await close(tester);
+    }, skip: !canShoot);
+
+    testWidgets('others use the computer, not allowed to end it $look', (tester) async {
+      await open(
+        tester,
+        language: language,
+        theme: theme,
+        others: 1,
+        prepare: (s, ids) {
+          s.room.simulateDisconnectPermission(false);
+          s.simulateMatchWindowOccupancy(ids['Mira']);
+        },
+      );
+      await later(tester, 400);
+      await saveShot(tester, 'in-use-not-allowed-$look');
+      await close(tester);
+    }, skip: !canShoot);
+
+    testWidgets('a click held back, may take over $look', (tester) async {
+      final (session, _) = await open(
+        tester,
+        language: language,
+        theme: theme,
+        prepare: (s, ids) {
+          s.room.simulateDisconnectPermission(true);
+          s.room.simulateHolder(ids['Mira'], locked: true);
+        },
+      );
+      session.room.simulateBlocked();
+      await later(tester, 400);
+      await saveShot(tester, 'blocked-take-over-$look');
+      await close(tester);
+    }, skip: !canShoot);
+
+    testWidgets('list, may disconnect others $look', (tester) async {
+      final (session, _) = await open(
+        tester,
+        language: language,
+        theme: theme,
+        prepare: (s, ids) {
+          inUse(s, ids);
+          s.room.simulateHolder(ids['Mira'], locked: true);
+        },
+      );
+      await tester.tap(find.byType(CollabPill));
+      await later(tester, 500);
+      await saveShot(tester, 'panel-disconnect-$look');
+      final mira = session.room.state.participants.firstWhere((p) => p.displayName == 'Mira');
+      await tester.tap(find.byKey(ValueKey('collab-disconnect-${mira.id}')));
+      await later(tester, 500);
+      await saveShot(tester, 'panel-disconnect-confirm-$look');
+      await close(tester);
+    }, skip: !canShoot);
+
+    testWidgets('disconnected by another controller $look', (tester) async {
+      final (session, _) = await open(tester, language: language, theme: theme);
+      session.simulateParticipantDisconnect('Mira');
+      await later(tester, 500);
+      await saveShot(tester, 'ended-by-participant-$look');
+      await close(tester);
+    }, skip: !canShoot);
 
     testWidgets('bar, eight people $look', (tester) async {
       await open(

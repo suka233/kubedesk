@@ -86,6 +86,7 @@ Future<_Scene> _open(
   String language, {
   int people = 0,
   FakeControlSwitch? controlSwitch,
+  void Function(CollabSession session, List<int> ids)? prepare,
 }) async {
   final clock = TestClock();
   final session = CollabSession();
@@ -93,6 +94,7 @@ Future<_Scene> _open(
     for (final (name, platform) in _cast.take(people))
       session.mockCollaboration.simulateJoin(name, platform: platform),
   ];
+  prepare?.call(session, ids);
   shotSize(tester, _window);
   CollaborationLive.of(session, clock: clock.call);
   await tester.pumpWidget(
@@ -307,6 +309,52 @@ void main() {
       await tester.tap(find.text(words.$2));
       await tester.pumpAndSettle();
       await saveShot(tester, 'power-confirm-$name');
+      await scene.finish();
+    }, skip: !canShoot);
+
+    testWidgets('taking over from others ($name)', (tester) async {
+      Future<_Scene> open({required bool allowed, int people = 2}) => _open(
+        tester,
+        brightness,
+        language,
+        people: people,
+        prepare: (session, ids) {
+          final room = session.mockCollaboration..simulateDisconnectPermission(allowed);
+          if (allowed) {
+            room.simulateUse(ids[0], remoteApps: ['Notes', 'Mail'], matchingWindow: true);
+          }
+          session.simulateMatchWindowOccupancy(ids[0]);
+        },
+      );
+
+      var scene = await open(allowed: true);
+      await scene.calm();
+      await saveShot(tester, 'in-use-$name');
+      scene.room.simulateHolder(scene.ids[0], locked: true);
+      await scene.calm();
+      await _openPanel(tester);
+      await saveShot(tester, 'panel-disconnect-$name');
+      await tester.tap(find.byKey(ValueKey('collab-disconnect-${scene.ids[1]}')));
+      await tester.pumpAndSettle();
+      await saveShot(tester, 'disconnect-confirm-$name');
+      await scene.finish();
+
+      scene = await open(allowed: false, people: 1);
+      await scene.calm();
+      await saveShot(tester, 'in-use-not-allowed-$name');
+      await scene.finish();
+
+      scene = await _open(tester, brightness, language, people: 2);
+      scene.room
+        ..simulateDisconnectPermission(true)
+        ..simulateHolder(scene.ids[0], locked: true);
+      await scene.calm();
+      scene.room.simulateBlocked();
+      await scene.calm();
+      await saveShot(tester, 'blocked-take-over-$name');
+      scene.session.simulateParticipantDisconnect('Mia Chen');
+      await scene.calm();
+      await saveShot(tester, 'ended-by-participant-$name');
       await scene.finish();
     }, skip: !canShoot);
   }

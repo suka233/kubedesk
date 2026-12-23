@@ -2853,6 +2853,114 @@ abstract class AppLocalizations {
   /// **'{count} connected'**
   String hostCollabCount(int count);
 
+  /// Card shown right after connecting: another device already uses the computer. {what} lists collabUseApps and collabUseMatch
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is using: {what}'**
+  String collabInUse(String name, String what);
+
+  /// Same, when it is not known which of several devices it is
+  ///
+  /// In en, this message translates to:
+  /// **'Someone else is using: {what}'**
+  String collabInUseSomeone(String what);
+
+  /// Part of collabInUse: the remote applications a device has open
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{remote app} other{remote apps}} {apps}'**
+  String collabUseApps(int count, String apps);
+
+  /// Part of collabInUse: the computer's screen follows the size of that device's window
+  ///
+  /// In en, this message translates to:
+  /// **'window size matching'**
+  String get collabUseMatch;
+
+  /// Under a device in the list of people. {what} as in collabInUse
+  ///
+  /// In en, this message translates to:
+  /// **'Using {what}'**
+  String collabUsing(String what);
+
+  /// No description provided for @collabInUseHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Taking over disconnects them and puts this computer’s windows and displays back.'**
+  String get collabInUseHint;
+
+  /// No description provided for @collabInUseNotAllowed.
+  ///
+  /// In en, this message translates to:
+  /// **'To take over, connect with the fixed password, or sign in to the account that owns this computer.'**
+  String get collabInUseNotAllowed;
+
+  /// No description provided for @collabActionTakeOver.
+  ///
+  /// In en, this message translates to:
+  /// **'Take over'**
+  String get collabActionTakeOver;
+
+  /// No description provided for @collabActionTakeOverFrom.
+  ///
+  /// In en, this message translates to:
+  /// **'Take over from {name}'**
+  String collabActionTakeOverFrom(String name);
+
+  /// No description provided for @collabActionUseTogether.
+  ///
+  /// In en, this message translates to:
+  /// **'Use together'**
+  String get collabActionUseTogether;
+
+  /// No description provided for @collabActionDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get collabActionDisconnect;
+
+  /// No description provided for @collabActionDisconnectFor.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect {name}'**
+  String collabActionDisconnectFor(String name);
+
+  /// No description provided for @collabDisconnectTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect {name}?'**
+  String collabDisconnectTitle(String name);
+
+  /// No description provided for @collabTakeOverTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Take over from {name}?'**
+  String collabTakeOverTitle(String name);
+
+  /// No description provided for @collabDisconnectBody.
+  ///
+  /// In en, this message translates to:
+  /// **'They are disconnected right away and do not reconnect by themselves. If they use remote apps or window size matching, this computer’s windows and displays go back.'**
+  String get collabDisconnectBody;
+
+  /// No description provided for @sessionEndedByParticipant.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is also controlling this computer and disconnected you.'**
+  String sessionEndedByParticipant(String name);
+
+  /// No description provided for @sessionEndedByParticipantHint.
+  ///
+  /// In en, this message translates to:
+  /// **'You can connect again if you still need this computer.'**
+  String get sessionEndedByParticipantHint;
+
+  /// Notice at the host when one controller ended the session of another
+  ///
+  /// In en, this message translates to:
+  /// **'{by} disconnected {name}.'**
+  String hostEndByParticipant(String by, String name);
+
   /// Product name shown in window titles.
   ///
   /// In en, this message translates to:

@@ -383,7 +383,7 @@ async fn cast_sender_requires_the_receivers_capability_before_sending_new_messag
             .unwrap();
         let result = pair.host.recv_control().await;
         assert!(
-            matches!(result, Ok(message) if matches!(message.payload, Some(Payload::Close(close)) if close.reason() == CloseReason::AuthFailed))
+            matches!(result, Ok(message) if matches!(&message.payload, Some(Payload::Close(close)) if close.reason() == CloseReason::AuthFailed))
         );
     };
     let request = CastRequest {

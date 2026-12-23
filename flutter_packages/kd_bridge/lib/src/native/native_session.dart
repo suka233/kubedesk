@@ -1245,7 +1245,8 @@ class NativeRemoteSession
             AnnotationState(supported: true, closed: true, revision: _annotation.revision + 1),
           );
         }
-        _markClosed(event.text);
+        final (:reason, :by) = nativeEndReason(event.text);
+        _markClosed(reason, by: by);
     }
   }
 
@@ -1409,7 +1410,7 @@ class NativeRemoteSession
     _displayEvents.add(currentDisplays);
   }
 
-  void _markClosed(String reason) {
+  void _markClosed(String reason, {String? by}) {
     _updateCompanion(const {'available': false, 'enabled': false});
     _updateGameMode(null);
     if (_workspace?.currentTarget != null) _workspace?.update('null');
@@ -1421,7 +1422,7 @@ class NativeRemoteSession
     _appView.reset();
     _appWindows.reset();
     _appActivity.reset();
-    _state = SessionState(SessionStateKind.closed, closeReason: reason);
+    _state = SessionState(SessionStateKind.closed, closeReason: reason, closedBy: by);
     _states.add(_state);
   }
 

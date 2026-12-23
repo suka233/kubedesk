@@ -4112,7 +4112,10 @@ impl Root {
                 }
             }
             Ok(HostEvent::SessionEnded {
-                session_id, reason_code, ..
+                session_id,
+                reason_code,
+                disconnected_by,
+                ..
             }) => {
                 self.host_peers.remove(&session_id);
                 self.close_agent_confirmations(Some(&session_id));
@@ -4121,7 +4124,7 @@ impl Root {
                 emit(NativeEvent {
                     kind: "host_ended".into(),
                     session_id,
-                    text: reason_code.into(),
+                    text: end_text(reason_code, disconnected_by),
                     ..Default::default()
                 });
             }
@@ -5797,6 +5800,7 @@ async fn session_loop(
     {
         reason = ended.into();
     }
+    let disconnected_by = session.disconnected_by();
     assistance = assistance::State::default();
     assistance.emit(&id);
     textures.clear().await;
@@ -5813,7 +5817,7 @@ async fn session_loop(
     emit(NativeEvent {
         kind: "closed".into(),
         session_id: id,
-        text: reason,
+        text: end_text(&reason, disconnected_by),
         ..Default::default()
     });
     closes.close();
@@ -5822,6 +5826,14 @@ async fn session_loop(
     }
     while let Some(reply) = closes.recv().await {
         let _ = reply.send(result.clone());
+    }
+}
+
+/// The end reason, as JSON with the controller's name when another controller ended the session.
+pub(crate) fn end_text(reason: &str, disconnected_by: Option<String>) -> String {
+    match disconnected_by {
+        Some(by) => serde_json::json!({"reason": reason, "disconnected_by": by}).to_string(),
+        None => reason.into(),
     }
 }
 

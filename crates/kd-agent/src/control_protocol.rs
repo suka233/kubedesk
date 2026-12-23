@@ -257,6 +257,9 @@ pub struct EndedSession {
     pub reason: String,
     #[serde(default)]
     pub reason_code: Option<String>,
+    /// Display name of the controller that disconnected this one, if one did.
+    #[serde(default)]
+    pub disconnected_by: Option<String>,
 }
 
 /// An authenticated incoming session and its immutable approval ceiling.

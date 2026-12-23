@@ -169,6 +169,19 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
+    testWidgets('one controller disconnecting another is told with both names', (tester) async {
+      final client = await _pump(tester);
+      final info = client.simulateHostSession(controllerName: 'Alice Chen');
+      await _flush(tester);
+      client.simulateHostSessionEnd(
+        info.sessionId,
+        HostSessionEndReason.disconnectedByParticipant,
+        'Bob Li',
+      );
+      await _flush(tester);
+      expect(find.text('Bob Li disconnected Alice Chen.'), findsOneWidget);
+    });
+
     testWidgets('speaks Chinese and fits a small phone in dark mode', (tester) async {
       final client = await _pump(
         tester,
@@ -199,6 +212,10 @@ void main() {
       expect(hostEndCauseOf(HostSessionEndReason.idleTimeout), HostEndCause.idle);
       expect(hostEndCauseOf(HostSessionEndReason.internalError), HostEndCause.internalError);
       expect(hostEndCauseOf(HostSessionEndReason.disconnectedByHost), HostEndCause.endedHere);
+      expect(
+        hostEndCauseOf(HostSessionEndReason.disconnectedByParticipant),
+        HostEndCause.participant,
+      );
       expect(hostEndCauseOf(HostSessionEndReason.hostShutdown), HostEndCause.hostShutdown);
       expect(hostEndCauseOf(HostSessionEndReason.endedByPolicy), HostEndCause.policy);
       expect(hostEndCauseOf(HostSessionEndReason.network), HostEndCause.network);

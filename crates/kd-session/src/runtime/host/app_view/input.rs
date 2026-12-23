@@ -877,6 +877,40 @@ impl HostSession {
         }
     }
 
+    /// Whether typing on the desktop would land in another participant's application on its
+    /// own display, which this controller is not looking at.
+    fn keyboard_in_other_app_view(&self) -> bool {
+        let Some(backend) = &self.app_view_backend else {
+            return false;
+        };
+        let member = self.collaboration();
+        let owner = member.peer().id();
+        let slot = member.app_view_slot();
+        let views = slot.current.borrow();
+        let mut others = views.values().filter(|app| app.owner != owner).peekable();
+        if others.peek().is_none() {
+            return false;
+        }
+        let Some(front) = backend.foreground() else {
+            return false;
+        };
+        let mut others = others.filter(|app| app.target.pid == front.pid).peekable();
+        if others.peek().is_none() {
+            return false;
+        }
+        // The application may also have a window on the shared desktop.
+        backend
+            .desktop_windows()
+            .ok()
+            .and_then(|windows| {
+                windows
+                    .into_iter()
+                    .find(|window| window.owner.pid == front.pid)
+            })
+            .and_then(|window| backend.window_display(&window))
+            .is_some_and(|display| others.any(|app| app.snapshot.id == display))
+    }
+
     pub(in crate::runtime::host) fn filter_app_view_input(
         &self,
         payload: &Payload,
@@ -927,7 +961,10 @@ impl HostSession {
                     return Ok(true);
                 };
                 if !input.focus.app_view {
-                    if !input.keys.skip_edge(key, down) {
+                    if down && self.keyboard_in_other_app_view() {
+                        input_blocked("key", focused_display, "other_app_view_foreground");
+                        input.keys.suppress(key, down);
+                    } else if !input.keys.skip_edge(key, down) {
                         key.inject(injector, down)?;
                     }
                     return Ok(true);
@@ -946,6 +983,10 @@ impl HostSession {
                 }
                 input.release(injector)?;
                 input.keys.suppress(key, down);
+                Ok(true)
+            }
+            Payload::TextInput(_) if !input.focus.app_view && self.keyboard_in_other_app_view() => {
+                input_blocked("text", focused_display, "other_app_view_foreground");
                 Ok(true)
             }
             Payload::TextInput(_) if input.focus.app_view => {

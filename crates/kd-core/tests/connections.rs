@@ -911,6 +911,120 @@ async fn app_approval_modes_distinguish_fixed_one_time_and_passwordless_requests
         .await;
 }
 
+#[cfg(all(feature = "screen", feature = "input"))]
+#[tokio::test]
+async fn only_a_fixed_password_lets_a_controller_disconnect_another() {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let fixed = "example fixed password";
+            let device = node(&directory, "host", Some(""));
+            let mut host = device
+                .host(HostConfig {
+                    approval: Approval::Mode(ApprovalMode::PasswordDirect),
+                    one_time: true,
+                    password: Some(fixed.into()),
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let mut events = host.subscribe();
+            let mut sessions = Vec::new();
+            let control = [Permission::View, Permission::Input];
+            for (name, password, permissions, trusted) in [
+                ("Workstation", Some(fixed), &control[..], true),
+                ("Guest", None, &control, false),
+                ("Tablet", Some(fixed), &control[..1], false),
+                ("Phone", Some(fixed), &control, true),
+            ] {
+                let viewer = node(&directory, name, Some(""));
+                let connect = viewer.connect_direct(
+                    device.local_addr().unwrap(),
+                    None,
+                    ConnectConfig {
+                        password: Some(match password {
+                            Some(fixed) => fixed.to_owned(),
+                            None => host.refresh_one_time_password().unwrap(),
+                        }),
+                        account_display_name: Some(name.into()),
+                        permissions: permissions.to_vec(),
+                        ..Default::default()
+                    },
+                );
+                tokio::pin!(connect);
+                let session = loop {
+                    tokio::select! {
+                        session = &mut connect => break session.unwrap(),
+                        // The one-time password is tried as the fixed one first, which fails.
+                        event = host.next_event() => {
+                            if let HostEvent::ConnectionRequest(request) = event.unwrap() {
+                                assert!(host.approve(request.request_id, true));
+                            }
+                        }
+                    }
+                };
+                let presence = session.collaboration().unwrap();
+                let mut changes = presence.changes();
+                let mut state = changes.latest();
+                while state.self_id.is_none() {
+                    state = changes.changed().await.unwrap();
+                }
+                assert_eq!(state.can_disconnect, Some(trusted), "{name}");
+                sessions.push((session, presence, state.self_id.unwrap()));
+            }
+            let [(workstation, holder, target), guest, tablet, phone] =
+                <[_; 4]>::try_from(sessions).ok().unwrap();
+            holder.request_control().await.unwrap();
+            holder.set_locked(true).await.unwrap();
+            for (_, presence, _) in [&guest, &tablet] {
+                assert!(matches!(
+                    presence.disconnect(target).await,
+                    Err(kd_session::Error::PermissionDenied)
+                ));
+            }
+            assert_eq!(workstation.close_reason(), None);
+
+            phone.1.disconnect(target).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), workstation.wait_closed())
+                .await
+                .unwrap();
+            assert_eq!(
+                workstation.close_reason(),
+                Some("disconnected_by_participant")
+            );
+            assert_eq!(workstation.disconnected_by().as_deref(), Some("Phone"));
+            let ended = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let HostEvent::SessionEnded {
+                        session_id,
+                        reason_code,
+                        disconnected_by,
+                        ..
+                    } = events.recv().await.unwrap()
+                    {
+                        break (session_id, reason_code, disconnected_by);
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                ended,
+                (
+                    workstation.session_id().to_owned(),
+                    "disconnected_by_participant",
+                    Some("Phone".into())
+                )
+            );
+            for (session, ..) in [&guest, &tablet, &phone] {
+                assert_eq!(session.close_reason(), None);
+            }
+            host.stop().await.unwrap();
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn auto_selects_direct_and_relay_only_delivers_thirty_frames() {
     LocalSet::new()

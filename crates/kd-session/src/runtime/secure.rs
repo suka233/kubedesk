@@ -161,7 +161,20 @@ impl SessionReady {
 pub enum SessionEnd {
     Open,
     Closed(CloseReason),
+    /// Another controller of the same desktop ended the session. Carries its display name.
+    DisconnectedBy(String),
     Disconnected(String),
+}
+
+impl From<&Close> for SessionEnd {
+    fn from(close: &Close) -> Self {
+        match (close.reason(), &close.disconnected_by) {
+            (CloseReason::DisconnectedByHost, Some(name)) => {
+                Self::DisconnectedBy(super::collaboration_display_name(name))
+            }
+            (reason, _) => Self::Closed(reason),
+        }
+    }
 }
 
 impl SessionEnd {
@@ -180,6 +193,7 @@ impl SessionEnd {
             Self::Closed(CloseReason::EndedByPolicy) => "ended_by_policy",
             Self::Closed(CloseReason::WindowsSessionEnded) => "windows_session_ended",
             Self::Closed(CloseReason::CastReplaced) => "replaced",
+            Self::DisconnectedBy(_) => "disconnected_by_participant",
             Self::Disconnected(_) => "network",
         }
     }
@@ -207,6 +221,10 @@ mod end_tests {
         ] {
             assert_eq!(SessionEnd::Closed(reason).code(), code);
         }
+        assert_eq!(
+            SessionEnd::DisconnectedBy("Alex".into()).code(),
+            "disconnected_by_participant"
+        );
         assert_eq!(
             SessionEnd::Disconnected("transport diagnostic".into()).code(),
             "network"
@@ -296,7 +314,10 @@ struct Lifetime {
     link: Arc<dyn Link>,
     migration: Option<Arc<MigratingLink>>,
     end: watch::Sender<SessionEnd>,
-    peer_close: watch::Sender<Option<CloseReason>>,
+    peer_close: watch::Sender<Option<Close>>,
+    /// The controller that had this session disconnected. A missing acknowledgement
+    /// must not turn that into a lost connection.
+    disconnected_by: OnceLock<String>,
     close_sent: AtomicBool,
     events: broadcast::Sender<SessionEvent>,
     traffic: SessionTraffic,
@@ -344,7 +365,11 @@ impl Lifetime {
         }
     }
     fn end(&self, end: SessionEnd) {
-        if matches!(end, SessionEnd::Closed(_))
+        let end = match self.disconnected_by.get() {
+            Some(name) => SessionEnd::DisconnectedBy(name.clone()),
+            None => end,
+        };
+        if matches!(end, SessionEnd::Closed(_) | SessionEnd::DisconnectedBy(_))
             && let Some(migration) = &self.migration
         {
             migration.disable_recovery();
@@ -362,8 +387,8 @@ impl Lifetime {
         // An authenticated Close may be followed immediately by transport close,
         // while its echo write is still waking the control receiver. Preserve
         // that proven reason when another I/O task observes the disconnect first.
-        if let Some(reason) = *self.peer_close.borrow() {
-            self.end(SessionEnd::Closed(reason));
+        if let Some(close) = &*self.peer_close.borrow() {
+            self.end(close.into());
             return;
         }
         self.end(SessionEnd::Disconnected(error.to_string()));
@@ -741,11 +766,16 @@ impl MessageReceiver {
                 self.lifetime.received();
                 self.lifetime.activity(&message, false);
                 if let Some(Payload::Close(close)) = &message.payload {
-                    let reason = CloseReason::try_from(close.reason)
-                        .ok()
-                        .filter(|reason| *reason != CloseReason::Unspecified)
-                        .ok_or(Error::Protocol("invalid close reason"))?;
-                    self.lifetime.peer_close.send_replace(Some(reason));
+                    if close.reason() == CloseReason::Unspecified {
+                        return Err(Error::Protocol("invalid close reason"));
+                    }
+                    let mut close = close.clone();
+                    if self.lifetime.media_host.load(Ordering::Relaxed) {
+                        // A controller cannot name somebody else as the one who ended it.
+                        close.disconnected_by = None;
+                    }
+                    let end = SessionEnd::from(&close);
+                    self.lifetime.peer_close.send_replace(Some(close));
                     if let Some(migration) = &self.lifetime.migration {
                         migration.disable_recovery();
                     }
@@ -765,10 +795,10 @@ impl MessageReceiver {
                                 let _ =
                                     tokio::time::timeout(CLOSE_TIMEOUT, sender.send_wait(close))
                                         .await;
-                                lifetime.end(SessionEnd::Closed(reason));
+                                lifetime.end(end);
                             });
                     } else {
-                        self.lifetime.end(SessionEnd::Closed(reason));
+                        self.lifetime.end(end);
                     }
                 }
                 return Ok(message);
@@ -969,7 +999,7 @@ fn make_channel(
         }
         };
         run.await;
-        if matches!(*lifetime.end.borrow(), SessionEnd::Closed(_)) {
+        if matches!(*lifetime.end.borrow(), SessionEnd::Closed(_) | SessionEnd::DisconnectedBy(_)) {
             // Keep stream halves alive until the close initiator receives the ack.
             // Dropping an unfinished transport half sends RESET and can erase it.
             lifetime.link.closed().await;
@@ -1467,6 +1497,7 @@ impl SecureSession {
             migration,
             end: watch::channel(SessionEnd::Open).0,
             peer_close: watch::channel(None).0,
+            disconnected_by: OnceLock::new(),
             close_sent: AtomicBool::new(false),
             events: events.clone(),
             traffic: SessionTraffic(Arc::new(counters)),
@@ -1818,7 +1849,7 @@ impl SecureSession {
     pub fn ended(&self) -> watch::Receiver<SessionEnd> {
         self.lifetime.end.subscribe()
     }
-    pub(super) fn peer_close(&self) -> watch::Receiver<Option<CloseReason>> {
+    pub(super) fn peer_close(&self) -> watch::Receiver<Option<Close>> {
         self.lifetime.peer_close.subscribe()
     }
     /// Waits for the current physical transport to close, even during session recovery.
@@ -2074,6 +2105,12 @@ impl SecureSession {
         self.exchange_close(reason).await
     }
 
+    /// Closes the session on behalf of another controller of the same desktop.
+    pub(super) async fn disconnect_by(&self, name: String) -> Result<()> {
+        let _ = self.lifetime.disconnected_by.set(name);
+        self.close(CloseReason::DisconnectedByHost).await
+    }
+
     /// Exchanges the exact reason selected for the wire.
     pub(super) async fn exchange_close(&self, reason: CloseReason) -> Result<()> {
         if reason == CloseReason::Unspecified {
@@ -2089,6 +2126,7 @@ impl SecureSession {
                     .control
                     .send_wait(message(Payload::Close(Close {
                         reason: reason as i32,
+                        disconnected_by: self.lifetime.disconnected_by.get().cloned(),
                     })))
                     .await;
                 if self.lifetime.peer_close.borrow().is_none() {

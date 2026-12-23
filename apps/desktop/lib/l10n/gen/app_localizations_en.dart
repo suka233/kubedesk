@@ -1649,6 +1649,90 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String collabInUse(String name, String what) {
+    return '$name is using: $what';
+  }
+
+  @override
+  String collabInUseSomeone(String what) {
+    return 'Someone else is using: $what';
+  }
+
+  @override
+  String collabUseApps(int count, String apps) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'remote apps',
+      one: 'remote app',
+    );
+    return '$_temp0 $apps';
+  }
+
+  @override
+  String get collabUseMatch => 'window size matching';
+
+  @override
+  String collabUsing(String what) {
+    return 'Using $what';
+  }
+
+  @override
+  String get collabInUseHint =>
+      'Taking over disconnects them and puts this computer’s windows and displays back.';
+
+  @override
+  String get collabInUseNotAllowed =>
+      'To take over, connect with the fixed password, or sign in to the account that owns this computer.';
+
+  @override
+  String get collabActionTakeOver => 'Take over';
+
+  @override
+  String collabActionTakeOverFrom(String name) {
+    return 'Take over from $name';
+  }
+
+  @override
+  String get collabActionUseTogether => 'Use together';
+
+  @override
+  String get collabActionDisconnect => 'Disconnect';
+
+  @override
+  String collabActionDisconnectFor(String name) {
+    return 'Disconnect $name';
+  }
+
+  @override
+  String collabDisconnectTitle(String name) {
+    return 'Disconnect $name?';
+  }
+
+  @override
+  String collabTakeOverTitle(String name) {
+    return 'Take over from $name?';
+  }
+
+  @override
+  String get collabDisconnectBody =>
+      'They are disconnected right away and do not reconnect by themselves. If they use remote apps or window size matching, this computer’s windows and displays go back.';
+
+  @override
+  String sessionEndedByParticipant(String name) {
+    return '$name is also controlling this computer and disconnected you.';
+  }
+
+  @override
+  String get sessionEndedByParticipantHint =>
+      'You can connect again if you still need this computer.';
+
+  @override
+  String hostEndByParticipant(String by, String name) {
+    return '$by disconnected $name.';
+  }
+
+  @override
   String get appName => 'KubeDesk';
 
   @override

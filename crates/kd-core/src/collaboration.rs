@@ -14,6 +14,7 @@ pub fn participant(value: &Participant) -> Value {
         "kind": value.kind, "color": value.color, "can_input": value.can_input, "speaking": value.speaking,
         "in_voice": value.in_voice, "voice_muted": value.voice_muted,
         "voice_muted_by_host": value.voice_muted_by_host,
+        "app_views": value.app_views, "window_match": value.window_match,
     })
 }
 
@@ -24,6 +25,7 @@ pub fn state(value: &PresenceState) -> Value {
         "mode": value.mode, "self_id": value.self_id, "holder_id": value.holder_id,
         "since_ms": value.since_ms, "requesting_ids": value.requesting_ids,
         "holder_display_id": value.holder_display_id, "voice_active": value.voice_active,
+        "can_disconnect": value.can_disconnect,
     })
 }
 

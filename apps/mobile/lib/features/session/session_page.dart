@@ -1117,6 +1117,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                 if (ended)
                   EndedOverlay(
                     reason: _live.state.value.closeReason,
+                    closedBy: _live.state.value.closedBy,
                     peerName: nameOrId(_session.peerName, _session.peerId),
                     onBack: _leave,
                   ),

@@ -244,6 +244,8 @@ pub enum HostEvent {
         reason: String,
         /// Stable machine-readable reason for the host panel.
         reason_code: &'static str,
+        /// Display name of the controller that disconnected this one, if one did.
+        disconnected_by: Option<String>,
     },
     /// An incoming attempt was refused without opening a session.
     Rejected(HostRejection),
@@ -384,6 +386,22 @@ struct PendingDecision {
 }
 type Approvals = Arc<Mutex<HashMap<u64, PendingDecision>>>;
 type ActiveSessions = Arc<Mutex<HashMap<String, watch::Sender<Directive>>>>;
+
+/// Ends an active session for the local user, or for the named controller.
+fn disconnect(active: &ActiveSessions, session_id: &str, by: Option<String>) -> bool {
+    active
+        .lock()
+        .expect("active sessions poisoned")
+        .get(session_id)
+        .is_some_and(|sender| {
+            sender.send_modify(|value| {
+                value.terminate = Some(kd_proto::v1::CloseReason::DisconnectedByHost);
+                value.disconnected_by = by;
+            });
+            true
+        })
+}
+
 static NEXT_APPROVAL_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 /// Controls a running host. Drop cancels; `stop` closes sessions gracefully.
@@ -786,16 +804,7 @@ impl HostHandle {
     }
     /// Disconnects only the specified real host session. False means it is no longer active.
     pub fn disconnect_session(&self, session_id: &str) -> bool {
-        self.active
-            .lock()
-            .expect("active sessions poisoned")
-            .get(session_id)
-            .is_some_and(|sender| {
-                sender.send_modify(|value| {
-                    value.terminate = Some(kd_proto::v1::CloseReason::DisconnectedByHost)
-                });
-                true
-            })
+        disconnect(&self.active, session_id, None)
     }
 
     /// Queues removal of the virtual display owned by this incoming session.
@@ -1218,6 +1227,8 @@ impl Node {
             collaboration.set_local_activity(0, local_input::activity());
         }
         let active = ActiveSessions::default();
+        let sessions = active.clone();
+        collaboration.on_disconnect(move |id, by| disconnect(&sessions, id, Some(by)));
         let approvals = Arc::new(Mutex::new(HashMap::new()));
         self.cast_policy.send_replace(initial_policy.clone());
         let effective = watch::channel(initial_policy).0;
@@ -1572,6 +1583,7 @@ struct Delegate {
     scope_permissions: Option<Vec<Permission>>,
     controller_platform: Cell<crate::Platform>,
     approval: Cell<crate::SessionApproval>,
+    password: Cell<Option<PasswordKind>>,
     windows: Option<Rc<WindowsConnection>>,
     service_desktop: Option<(u64, ServiceDesktopAccess)>,
     switch_claim: Cell<Option<[u8; 32]>>,
@@ -1829,6 +1841,7 @@ impl HostDelegate for Delegate {
         }
         let (mode, first_contact) = self.approval_for(&request);
         let password = request.password_kind;
+        self.password.set(password);
         if !matches!(mode, Approval::Deny)
             && let Some(reason) = self.desktop_refusal(mode, password)
         {
@@ -2071,6 +2084,10 @@ impl HostDelegate for Delegate {
             peer_id: self.peer.id.clone(),
             reason: format!("{end:?}"),
             reason_code: end.code(),
+            disconnected_by: match end {
+                SessionEnd::DisconnectedBy(name) => Some(name.clone()),
+                _ => None,
+            },
         });
     }
 }
@@ -2121,6 +2138,7 @@ fn install_password(
 #[derive(Clone, Default)]
 struct Directive {
     terminate: Option<kd_proto::v1::CloseReason>,
+    disconnected_by: Option<String>,
     permissions: Option<Vec<Permission>>,
     ceiling: Option<Vec<Permission>>,
     remove_virtual_display: Option<u64>,
@@ -2965,6 +2983,7 @@ async fn run_host(
         scope_permissions: scope_permissions.clone(),
         controller_platform: Cell::new(crate::Platform::Unspecified),
         approval: Cell::new(crate::SessionApproval::Automatic),
+        password: Cell::new(None),
         windows: windows.clone(),
         service_desktop,
         switch_claim: Cell::new(None),
@@ -3465,6 +3484,9 @@ async fn run_host(
     });
     #[cfg(feature = "screen")]
     let unattended = delegate.approval.get() == crate::SessionApproval::Automatic;
+    // Knowing the fixed password or owning the device means lasting access to this desktop.
+    let disconnects_others = delegate.password.get() == Some(PasswordKind::Fixed)
+        || invitation.as_ref().is_some_and(|incoming| incoming.controller_owns_device);
     let selected_console = windows.as_ref().map(|windows| windows.selected_console.subscribe());
     let (driver, handle) = HostSession::new_async(candidate.session, resources, Box::new(delegate)).await?;
     if grants_changed {
@@ -3473,6 +3495,7 @@ async fn run_host(
         handle.set_permissions(ceiling.clone()).await?;
     }
     let mut driver = driver.with_collaboration(callbacks.collaboration.clone(), session_id.clone());
+    if disconnects_others { driver = driver.with_disconnect_others(); }
     #[cfg(all(target_os = "macos", feature = "screen", feature = "input"))]
     if remote_virtual_displays {
         driver = driver.with_virtual_displays(Box::new(virtual_display::Backend::new(
@@ -3749,7 +3772,14 @@ async fn run_host(
             }
             _ = stopped.changed() => { handle.close(kd_proto::v1::CloseReason::HostShutdown).await?; break driver.await.map(|_| ()).map_err(Error::from); }
             Ok(_) = switch_cancelled.wait_for(|cancelled| *cancelled) => { handle.close(kd_proto::v1::CloseReason::Normal).await?; break driver.await.map(|_| ()).map_err(Error::from); }
-            reason = &mut local_terminated => { handle.close(reason).await?; break driver.await.map(|_| ()).map_err(Error::from); }
+            reason = &mut local_terminated => {
+                let by = directive_sender.borrow().disconnected_by.clone();
+                match by {
+                    Some(name) => handle.disconnect_by(name).await?,
+                    None => handle.close(reason).await?,
+                }
+                break driver.await.map(|_| ()).map_err(Error::from);
+            }
             reason = &mut terminated => { handle.close(reason).await?; break driver.await.map(|_| ()).map_err(Error::from); }
             _ = &mut agent_expired => { handle.close(kd_proto::v1::CloseReason::EndedByPolicy).await?; break driver.await.map(|_| ()).map_err(Error::from); }
             _ = &mut agent_disabled => { handle.close(kd_proto::v1::CloseReason::EndedByPolicy).await?; break driver.await.map(|_| ()).map_err(Error::from); }

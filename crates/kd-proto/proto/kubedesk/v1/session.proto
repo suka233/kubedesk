@@ -489,6 +489,10 @@ message Participant {
   bool in_voice = 8;
   bool voice_muted = 9;
   bool voice_muted_by_host = 10;
+  // What this participant keeps open on the desktop. Sent only to recipients
+  // whose state has can_disconnect set.
+  repeated string app_views = 11;
+  bool window_match = 12;
 }
 
 enum ControlMode {
@@ -511,6 +515,9 @@ message PresenceState {
   bool voice_active = 8;
   // Display containing the operator's cursor, in the recipient's layout.
   optional uint64 holder_display_id = 9;
+  // Whether the recipient may use PRESENCE_ACTION_DISCONNECT on other controllers.
+  // Absent from hosts without that action.
+  optional bool can_disconnect = 10;
 }
 
 message PresencePoint {
@@ -539,6 +546,8 @@ enum PresenceAction {
   PRESENCE_ACTION_HIDE_POINTER = 8;
   PRESENCE_ACTION_SIGNAL = 9;
   PRESENCE_ACTION_CANCEL_REQUEST = 10;
+  // Ends the named participant's session. The host decides who may do this.
+  PRESENCE_ACTION_DISCONNECT = 11;
 }
 
 message PresenceCommand {
@@ -1532,6 +1541,9 @@ message HostInputStatus {
 // Terminates the session and its feature streams.
 message Close {
   CloseReason reason = 1;
+  // With DISCONNECTED_BY_HOST: another controller ended the session, and this is
+  // its display name. Older peers only see the reason.
+  optional string disconnected_by = 1040;
 }
 
 // One complete encoded access unit on the reliable stream for this display.

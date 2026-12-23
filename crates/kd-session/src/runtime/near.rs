@@ -61,8 +61,8 @@ pub async fn forward_near_session(
     };
     // Stream and datagram operations can fail as soon as the originating link
     // closes. Its authenticated reason is available independently of the control queue.
-    let network_close = *network_close.borrow();
-    let desktop_close = *desktop_close.borrow();
+    let network_close = network_close.borrow().as_ref().map(|close| close.reason());
+    let desktop_close = desktop_close.borrow().as_ref().map(|close| close.reason());
     let peer_reason = network_close.or(desktop_close);
     let reason = peer_reason.or(stopped).or(match &result {
         // Closing the other carrier without a Close message preserves the network loss.

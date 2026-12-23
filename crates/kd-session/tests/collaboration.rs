@@ -239,6 +239,71 @@ fn pen(rgba: u32, fade_after_ms: u32) -> AnnotationStyle {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_disconnect_by_another_controller_keeps_its_reason_without_an_acknowledgement() {
+    LocalSet::new()
+        .run_until(async {
+            let lab = Lab::new();
+            let mut pair = pair(MemoryOptions::default()).await;
+            let grants = [Permission::View, Permission::Input];
+            lab.authenticate(&mut pair, "Workstation", &grants, false)
+                .await;
+            let ui = HostUi::default();
+            let callbacks = ui.callbacks.clone();
+            let (host, control) = HostSession::new(
+                pair.host,
+                resources(lab.actions.clone(), 320, 180),
+                Box::new(ui),
+            )
+            .unwrap();
+            let host = tokio::task::spawn_local(
+                host.with_collaboration(lab.collaboration.clone(), "Workstation".into())
+                    .run(),
+            );
+            // The viewer never runs, like one whose network is gone.
+            control.disconnect_by("Phone".into()).await.unwrap();
+            assert!(matches!(host.await.unwrap(), Err(Error::Timeout)));
+            assert_eq!(
+                *callbacks.end.lock().unwrap(),
+                Some(kd_session::runtime::SessionEnd::DisconnectedBy(
+                    "Phone".into()
+                ))
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn only_the_host_names_who_disconnected_a_session() {
+    use kd_session::runtime::SessionEnd;
+
+    let close = wire::SessionMessage {
+        payload: Some(Payload::Close(wire::Close {
+            reason: wire::CloseReason::DisconnectedByHost as i32,
+            disconnected_by: Some("Phone".into()),
+        })),
+    };
+    for from_host in [true, false] {
+        let pair = pair(MemoryOptions::default()).await;
+        let (sender, receiver, expected) = if from_host {
+            let end = SessionEnd::DisconnectedBy("Phone".into());
+            (pair.host, pair.viewer, end)
+        } else {
+            let end = SessionEnd::Closed(wire::CloseReason::DisconnectedByHost);
+            (pair.viewer, pair.host, end)
+        };
+        sender
+            .control_sender()
+            .send_wait(close.clone())
+            .await
+            .unwrap();
+        receiver.recv_control().await.unwrap();
+        let mut ended = receiver.ended();
+        let ended = ended.wait_for(|end| *end != SessionEnd::Open).await;
+        assert_eq!(*ended.unwrap(), expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn shared_ink_preserves_authors_snapshots_fades_and_clear_authority() {
     LocalSet::new().run_until(async {
         let lab = Lab::with_board();

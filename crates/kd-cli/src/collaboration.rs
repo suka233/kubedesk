@@ -281,6 +281,11 @@ async fn execute(
                 )
                 .await?
         }
+        "disconnect" => {
+            presence()?
+                .disconnect(integer("participant_id")?.try_into()?)
+                .await?
+        }
         "pointer" => presence()?.move_pointer(point()?)?,
         "hide" => presence()?.hide_pointer().await?,
         "signal" => presence()?.signal(point()?).await?,

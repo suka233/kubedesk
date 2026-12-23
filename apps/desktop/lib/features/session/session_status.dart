@@ -22,8 +22,8 @@ KdTone qualityTone(SessionStats s) {
 }
 
 /// Message for the reason a session closed (a [KdErrorCode], `local` or
-/// `remote`).
-String sessionCloseMessage(AppLocalizations l, String? reason) => switch (reason) {
+/// `remote`). [by] is the other controller that ended it, for that reason.
+String sessionCloseMessage(AppLocalizations l, String? reason, {String? by}) => switch (reason) {
   null || 'local' => l.sessionEndedLocal,
   'remote' => l.sessionEndedRemote,
   KdErrorCode.offline => l.sessionEndedOffline,
@@ -37,6 +37,9 @@ String sessionCloseMessage(AppLocalizations l, String? reason) => switch (reason
   KdErrorCode.network => l.sessionEndedNetwork,
   KdErrorCode.permissionDenied => l.sessionEndedPermissionDenied,
   KdErrorCode.disconnectedByHost => l.sessionEndedDisconnectedByHost,
+  KdErrorCode.disconnectedByParticipant => l.sessionEndedByParticipant(
+    by == null || by.isEmpty ? l.deviceUnnamed : by,
+  ),
   KdErrorCode.hostShutdown => l.sessionEndedHostShutdown,
   KdErrorCode.peerSessionLost => l.sessionEndedPeerSessionLost,
   KdErrorCode.endedByPolicy => l.sessionEndedByPolicy,
@@ -53,6 +56,7 @@ String? sessionCloseHint(AppLocalizations l, String? reason) => switch (reason) 
   KdErrorCode.network => l.sessionEndedNetworkHint,
   KdErrorCode.permissionDenied => l.sessionEndedPermissionDeniedHint,
   KdErrorCode.disconnectedByHost => l.sessionEndedDisconnectedByHostHint,
+  KdErrorCode.disconnectedByParticipant => l.sessionEndedByParticipantHint,
   KdErrorCode.hostShutdown => l.sessionEndedHostShutdownHint,
   KdErrorCode.endedByPolicy => l.sessionEndedByPolicyHint,
   KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSessionHint,
@@ -74,7 +78,8 @@ IconData sessionCloseIcon(String? reason) => switch (reason) {
   KdErrorCode.permissionDenied || KdErrorCode.rejected => Icons.block_rounded,
   KdErrorCode.peerKeyChanged || KdErrorCode.serverKeyMismatch => Icons.gpp_maybe_outlined,
   KdErrorCode.wrongPassword => Icons.key_off_outlined,
-  KdErrorCode.disconnectedByHost => Icons.person_off_outlined,
+  KdErrorCode.disconnectedByHost ||
+  KdErrorCode.disconnectedByParticipant => Icons.person_off_outlined,
   KdErrorCode.hostShutdown => Icons.power_settings_new_rounded,
   KdErrorCode.endedByPolicy => Icons.policy_outlined,
   KdErrorCode.windowsSessionEnded => Icons.person_off_outlined,
@@ -93,7 +98,9 @@ bool sessionCloseOffersReconnect(String? reason) => switch (reason) {
 /// chose, a warning for one nobody chose.
 KdTone sessionCloseTone(String? reason) => switch (reason) {
   null || 'local' || 'remote' => KdTone.neutral,
-  KdErrorCode.disconnectedByHost || KdErrorCode.hostShutdown => KdTone.neutral,
+  KdErrorCode.disconnectedByHost ||
+  KdErrorCode.disconnectedByParticipant ||
+  KdErrorCode.hostShutdown => KdTone.neutral,
   KdErrorCode.endedByPolicy || KdErrorCode.windowsSessionEnded => KdTone.warning,
   _ => KdTone.danger,
 };

@@ -633,7 +633,7 @@ enum SessionStateKind { connecting, authenticating, waitingApproval, connected, 
 
 @immutable
 class SessionState {
-  const SessionState(this.kind, {this.closeReason});
+  const SessionState(this.kind, {this.closeReason, this.closedBy});
 
   final SessionStateKind kind;
 
@@ -643,14 +643,20 @@ class SessionState {
   /// [KdErrorCode.endedByPolicy] instead of `remote`.
   final String? closeReason;
 
+  /// With [KdErrorCode.disconnectedByParticipant]: the other controller's display name.
+  final String? closedBy;
+
   bool get isClosed => kind == SessionStateKind.closed;
 
   @override
   bool operator ==(Object other) =>
-      other is SessionState && other.kind == kind && other.closeReason == closeReason;
+      other is SessionState &&
+      other.kind == kind &&
+      other.closeReason == closeReason &&
+      other.closedBy == closedBy;
 
   @override
-  int get hashCode => Object.hash(kind, closeReason);
+  int get hashCode => Object.hash(kind, closeReason, closedBy);
 }
 
 enum LinkPath { direct, relayQuic, relayWs }
@@ -1394,11 +1400,14 @@ class HostSecuritySettings {
 /// The host-side reason for a completed incoming session.
 @immutable
 class HostSessionEnd {
-  const HostSessionEnd({required this.sessionId, required this.reason});
+  const HostSessionEnd({required this.sessionId, required this.reason, this.disconnectedBy});
   final String sessionId;
 
   /// A stable code from [HostSessionEndReason].
   final String reason;
+
+  /// With [HostSessionEndReason.disconnectedByParticipant]: that controller's display name.
+  final String? disconnectedBy;
 }
 
 /// Stable reasons for the end of an incoming session.
@@ -1423,6 +1432,9 @@ abstract final class HostSessionEndReason {
 
   /// The local host operator disconnected the session.
   static const disconnectedByHost = KdErrorCode.disconnectedByHost;
+
+  /// Another controller of this computer disconnected the session.
+  static const disconnectedByParticipant = KdErrorCode.disconnectedByParticipant;
 
   /// The host app, service, or computer shut down.
   static const hostShutdown = KdErrorCode.hostShutdown;

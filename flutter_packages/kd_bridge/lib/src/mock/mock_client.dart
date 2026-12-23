@@ -722,7 +722,11 @@ class MockKubeDeskClient extends KubeDeskClient
       simulateHostSessionEnd(sessionId, HostSessionEndReason.disconnectedByHost);
 
   /// Ends an incoming session. Tests can supply a reason from an older bridge.
-  void simulateHostSessionEnd(String sessionId, [String reason = HostSessionEndReason.normal]) {
+  void simulateHostSessionEnd(
+    String sessionId, [
+    String reason = HostSessionEndReason.normal,
+    String? disconnectedBy,
+  ]) {
     _voice.ended(sessionId, hosted: true);
     _camera.ended(sessionId, hosted: true);
     final before = _hostSessions.length;
@@ -735,7 +739,9 @@ class MockKubeDeskClient extends KubeDeskClient
     _hostChats.remove(sessionId)?.dispose();
     if (_hostSessions.length != before) {
       _hostController.add(currentHostSessions);
-      _hostEnds.add(HostSessionEnd(sessionId: sessionId, reason: reason));
+      _hostEnds.add(
+        HostSessionEnd(sessionId: sessionId, reason: reason, disconnectedBy: disconnectedBy),
+      );
     }
   }
 

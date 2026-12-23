@@ -199,6 +199,9 @@ impl HostCollaborationHandle {
 /// A release callback tied to the input injector on its owner thread.
 type Release = Rc<dyn Fn() -> kd_input::Result<()>>;
 
+/// Ends the named session for the controller with the given display name.
+type Disconnect = Rc<dyn Fn(&str, String) -> bool>;
+
 #[derive(Clone, Default)]
 struct Access {
     desktop: Option<u64>,
@@ -248,6 +251,7 @@ struct HostState {
     captures: capture::SharedCaptures,
     match_window: MatchWindowSlot,
     app_view: AppViewSlot,
+    disconnect: Option<Disconnect>,
 }
 
 /// Owner-thread collaboration arbiter. Share one instance between all host sessions.
@@ -284,6 +288,7 @@ impl CollaborationHost {
             captures: capture::SharedCaptures::default(),
             match_window: MatchWindowSlot::default(),
             app_view: AppViewSlot::default(),
+            disconnect: None,
         })));
         let handle = HostCollaborationHandle {
             changes: CollaborationChanges(observed),
@@ -292,6 +297,12 @@ impl CollaborationHost {
             chat: shared.chat.clone(),
         };
         (host, handle)
+    }
+
+    /// Installs the host's way to end a session for another controller. It receives the
+    /// session ID and that controller's name, and reports whether the session was active.
+    pub fn on_disconnect(&self, disconnect: impl Fn(&str, String) -> bool + 'static) {
+        self.0.borrow_mut().disconnect = Some(Rc::new(disconnect));
     }
 
     /// Runs local application commands and expires native input priority.
@@ -363,7 +374,11 @@ impl CollaborationHost {
         let now = Instant::now();
         let mut changed = false;
         let HostState {
-            physical, rooms, ..
+            physical,
+            rooms,
+            match_window,
+            app_view,
+            ..
         } = &mut *host;
         rooms.retain(|desktop, room| {
             if room.members.is_empty() {
@@ -371,6 +386,7 @@ impl CollaborationHost {
             }
             let activity = physical.get(desktop).and_then(|clock| *clock.borrow());
             changed |= room.update_local(activity, now);
+            changed |= room.refresh_use(match_window, app_view);
             #[cfg(feature = "audio")]
             {
                 changed |= room.refresh_voice();
@@ -418,6 +434,7 @@ impl CollaborationHost {
             host: self.clone(),
             peer,
             session_id,
+            can_disconnect: false,
             desktop: None,
             participant: Participant {
                 id,
@@ -610,6 +627,8 @@ pub(super) struct Membership {
     host: CollaborationHost,
     peer: Peer,
     session_id: String,
+    /// The host trusts this controller to disconnect others while it may use the input.
+    pub(super) can_disconnect: bool,
     desktop: Option<u64>,
     participant: Participant,
 }
@@ -676,7 +695,7 @@ impl Membership {
             .rooms
             .entry(desktop)
             .or_insert_with(|| Room::new(desktop, shared));
-        let participant = room.join(Member::new(
+        let mut member = Member::new(
             self.session_id.clone(),
             self.participant.clone(),
             self.peer.clone(),
@@ -684,7 +703,9 @@ impl Membership {
             grants.contains(&wire::Permission::View),
             release,
             activity,
-        ));
+        );
+        member.trusted = self.can_disconnect;
+        let participant = room.join(member);
         room.notice(Event::Joined, participant.clone(), None, Some(self.peer.id));
         host.shared.chat.attach(
             desktop,
@@ -765,8 +786,43 @@ impl Membership {
     }
 
     pub(super) fn command(&self, command: wire::PresenceCommand) -> wire::PresenceResult {
+        if command.action() == wire::PresenceAction::Disconnect {
+            return self.disconnect(command.participant_id);
+        }
         self.update(|room, id, now| room.command(id, command, now))
             .unwrap_or(wire::PresenceResult::Denied)
+    }
+
+    fn disconnect(&self, target: u64) -> wire::PresenceResult {
+        use wire::PresenceResult as Status;
+
+        let host = self.host.0.borrow();
+        let Some((room, disconnect)) = self
+            .desktop
+            .and_then(|desktop| host.rooms.get(&desktop))
+            .zip(host.disconnect.as_ref())
+        else {
+            return Status::Denied;
+        };
+        let actor = &room.members[&self.peer.id];
+        if !actor.can_disconnect() || target == self.peer.id || target == LOCAL_ID {
+            return Status::Denied;
+        }
+        let Some(member) = room.members.get(&target) else {
+            return Status::Stale;
+        };
+        let name = &actor.participant.display_name;
+        if !disconnect(&member.session_id, name.clone()) {
+            return Status::Stale;
+        }
+        tracing::info!(
+            session_id = %member.session_id,
+            controller = %member.participant.display_name,
+            by_session_id = %self.session_id,
+            by = %name,
+            "controller disconnected by another controller"
+        );
+        Status::Ok
     }
 
     fn update<T>(&self, f: impl FnOnce(&mut Room, u64, Instant) -> (T, bool)) -> Option<T> {

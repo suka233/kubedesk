@@ -1,5 +1,6 @@
 import 'assistance.dart';
 import 'client.dart';
+import 'errors.dart';
 import 'session.dart';
 
 /// Presentation platform reported by the participant.
@@ -44,6 +45,8 @@ class CollaborationParticipant {
     this.inVoice = false,
     this.voiceMuted = false,
     this.voiceMutedByHost = false,
+    this.remoteApps = const [],
+    this.matchingWindow = false,
   });
 
   /// Opaque participant ID. Zero identifies the local user on each desktop.
@@ -75,6 +78,14 @@ class CollaborationParticipant {
 
   /// Whether the host's mute is still in effect for this participant.
   final bool voiceMutedByHost;
+
+  /// Names of the remote applications this participant has open.
+  /// Only reported when [CollaborationState.canDisconnectOthers] is true.
+  final List<String> remoteApps;
+
+  /// Whether this participant matches the desktop to their window.
+  /// Only reported when [CollaborationState.canDisconnectOthers] is true.
+  final bool matchingWindow;
 }
 
 /// Roster and control status for the current desktop.
@@ -91,6 +102,8 @@ class CollaborationState {
     this.holderDisplayId,
     this.followOperator = true,
     this.voiceActive = false,
+    this.disconnectSupported = false,
+    this.canDisconnectOthers = false,
   });
 
   /// Whether the peer negotiated collaboration.
@@ -142,6 +155,13 @@ class CollaborationState {
 
   /// Whether a group call is in progress on the controlled desktop.
   final bool voiceActive;
+
+  /// Whether the host lets trusted controllers end the sessions of others at all.
+  final bool disconnectSupported;
+
+  /// Whether this controller is trusted to do so with
+  /// [SessionCollaborationAccess.disconnectParticipant].
+  final bool canDisconnectOthers;
 }
 
 class CollaborationPoint {
@@ -228,6 +248,12 @@ abstract interface class SessionCollaborationAccess {
 
   /// Accepts or rejects a pending request by its participant ID.
   Future<void> answerRequest(int participantId, {required bool accept});
+
+  /// Ends another controller's session, returning the windows and displays it changed.
+  /// Its user is told who did it, and it does not reconnect by itself. Completes once
+  /// the host has accepted; the participant leaves the roster shortly afterwards.
+  /// Fails with [KdErrorCode.permissionDenied] unless [CollaborationState.canDisconnectOthers].
+  Future<void> disconnectParticipant(int participantId);
 
   /// Sends a spectator pointer via the collaboration channel.
   Future<void> movePointer(CollaborationPoint point);

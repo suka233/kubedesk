@@ -497,12 +497,14 @@ impl Panel {
                 session_id,
                 reason,
                 reason_code,
+                disconnected_by,
                 ..
             } => self.change(|state| {
                 state.ended_sessions.push(EndedSession {
                     id: session_id.clone(),
                     reason,
                     reason_code: Some(reason_code.into()),
+                    disconnected_by,
                 });
                 if state.ended_sessions.len() > 50 {
                     state.ended_sessions.remove(0);

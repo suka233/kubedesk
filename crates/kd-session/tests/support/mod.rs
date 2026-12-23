@@ -137,6 +137,7 @@ pub struct Callbacks {
     pub refreshed: AtomicUsize,
     pub sas: Mutex<Vec<String>>,
     pub changed: AtomicUsize,
+    pub end: Mutex<Option<SessionEnd>>,
 }
 
 #[derive(Clone)]
@@ -172,8 +173,9 @@ impl HostDelegate for HostUi {
     async fn session_started(&self, _: &SessionInfo, _: &[Permission]) {
         self.callbacks.started.fetch_add(1, Ordering::SeqCst);
     }
-    async fn session_ended(&self, _: &SessionEnd) {
+    async fn session_ended(&self, end: &SessionEnd) {
         self.callbacks.ended.fetch_add(1, Ordering::SeqCst);
+        *self.callbacks.end.lock().unwrap() = Some(end.clone());
     }
 }
 

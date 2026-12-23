@@ -53,6 +53,7 @@ String secondEndedText(AppLocalizations l, String? reason) => switch (reason) {
   'local' || 'normal' => l.secondEndedLocal,
   'remote' ||
   KdErrorCode.disconnectedByHost ||
+  KdErrorCode.disconnectedByParticipant ||
   KdErrorCode.hostShutdown ||
   KdErrorCode.endedByPolicy => l.secondEndedRemote,
   KdErrorCode.network => l.sessionEndedNetwork,

@@ -402,6 +402,10 @@ impl RemoteSession {
     pub fn close_reason(&self) -> Option<&'static str> {
         self.inner.close_reason()
     }
+    /// Display name of the controller that disconnected this session, if one did.
+    pub fn disconnected_by(&self) -> Option<String> {
+        self.inner.disconnected_by()
+    }
     /// Requests authenticated closure without mutably borrowing the event consumer.
     pub async fn request_close(&self) -> Result<()> {
         Ok(self.inner.request_close().await?)

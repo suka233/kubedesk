@@ -23,6 +23,7 @@ import '../chat/chat_feed.dart';
 import '../chat/chat_panel.dart';
 import '../collaboration/collaboration_live.dart';
 import '../collaboration/collaboration_notices.dart';
+import '../collaboration/collaboration_takeover.dart';
 import '../collaboration/participant_avatar.dart';
 import '../collaboration/participant_style.dart';
 import '../connect/connect_flow.dart';
@@ -1226,7 +1227,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   /// Whether each of the notices is up, in the order they are stacked.
   List<bool> get _noticesShown => [
-    _collab?.cardsShown ?? false,
+    (_collab?.cardsShown ?? false) || _inUseShown,
     _windows?.noticeShown ?? false,
     _elevation?.noticeShown ?? false,
     _switch?.noticeShown ?? false,
@@ -1235,12 +1236,15 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _roleNote != null,
   ];
 
+  /// The card about others who were using the computer already, for the whole desktop only.
+  bool get _inUseShown => !_secondary && _live.connected && (_collab?.use.open ?? false);
+
   /// Room the notices under the toolbar take: a row each, and a card (with its
   /// countdown) for every request for control.
   double get _noticesHeight {
     final cards = (_collab?.requestCards.length ?? 0).clamp(0, 3);
     final others = _noticesShown.skip(1).where((shown) => shown).length;
-    return cards * 88.0 + others * 56.0;
+    return cards * 88.0 + others * 56.0 + (_inUseShown ? 88.0 : 0);
   }
 
   Widget _notices(BuildContext context) {
@@ -1262,7 +1266,16 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // A request for control is waited for, so it comes first.
+            if (_collab case final collab?)
+              SessionNoticeSwitcher(
+                child: _inUseShown
+                    ? Padding(
+                        padding: EdgeInsets.only(bottom: collab.cardsShown ? KdTokens.s8 : 0),
+                        child: ComputerInUseCard(live: collab),
+                      )
+                    : null,
+              ),
+            // A request for control is waited for, so it comes before the rest.
             if (_collab case final collab?) ControlRequestCards(live: collab),
             if (_windows case final windows?)
               Padding(
@@ -1747,6 +1760,17 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                         key: ValueKey('collab-hint-${collab.hint!.key}'),
                         hint: collab.hint!,
                         onRequest: () => unawaited(_requestCollaborationControl()),
+                        onTakeOver:
+                            collab.hint!.locked && collab.state.canDisconnect(collab.hint!.operator)
+                            ? () => unawaited(
+                                confirmDisconnect(
+                                  context,
+                                  collab,
+                                  collab.hint!.operator,
+                                  takeOver: true,
+                                ),
+                              )
+                            : null,
                       ),
               ),
             ),

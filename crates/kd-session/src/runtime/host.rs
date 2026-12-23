@@ -599,6 +599,7 @@ impl CongestionController {
 pub(super) enum HostCommand {
     Permissions(Vec<Permission>),
     Close(CloseReason),
+    DisconnectBy(String),
     IdleTimeout(u32),
     RemoveVirtualDisplay(u64),
     EndMatchWindow,
@@ -645,6 +646,13 @@ impl HostHandle {
     pub async fn close(&self, reason: CloseReason) -> Result<()> {
         self.commands
             .send(HostCommand::Close(reason))
+            .await
+            .map_err(|_| Error::Closed)
+    }
+    /// Ends the session for another controller, whose name the remote user is shown.
+    pub async fn disconnect_by(&self, name: String) -> Result<()> {
+        self.commands
+            .send(HostCommand::DisconnectBy(name))
             .await
             .map_err(|_| Error::Closed)
     }
@@ -1243,6 +1251,15 @@ impl HostSession {
             ready.peer_participant_platform,
             kind,
         ));
+        self
+    }
+
+    /// Lets this controller disconnect the other ones while it holds the Input grant.
+    pub fn with_disconnect_others(mut self) -> Self {
+        self.collaboration
+            .as_mut()
+            .expect("collaboration initialized")
+            .can_disconnect = true;
         self
     }
 
@@ -3024,6 +3041,7 @@ impl HostSession {
                             }
                         }
                         Some(HostCommand::Close(reason)) => { self.session.close(reason).await?; return Ok(()); }
+                        Some(HostCommand::DisconnectBy(name)) => { self.session.disconnect_by(name).await?; return Ok(()); }
                         Some(HostCommand::Permissions(updated)) => {
                             if updated.iter().any(|value| !ceiling.contains(value)) { return Err(Error::PermissionDenied); }
                             if !updated.contains(&Permission::View) {

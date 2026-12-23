@@ -1559,5 +1559,21 @@ void main() {
     expect(ends.map((end) => (end.sessionId, end.reason)), [
       for (final reason in reasons.values) ...[('old', reason), ('new', reason)],
     ]);
+    expect(ends.map((end) => end.disconnectedBy), everyElement(isNull));
+  });
+
+  test('a host session ended by another controller names it', () async {
+    await client.start(dataDir: directory.path);
+    final ends = <HostSessionEnd>[];
+    final subscription = client.hostSessionEnds.listen(ends.add);
+    addTearDown(subscription.cancel);
+    api.emit(
+      'host_ended',
+      '{"reason":"disconnected_by_participant","disconnected_by":"Phone"}',
+      sessionId: 'a',
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(ends.single.reason, HostSessionEndReason.disconnectedByParticipant);
+    expect(ends.single.disconnectedBy, 'Phone');
   });
 }

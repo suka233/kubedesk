@@ -503,7 +503,11 @@ impl SecureSession {
                 Ok(ready)
             }
             Err(error) => {
-                let peer_close = *self.peer_close().borrow();
+                let peer_close = self
+                    .peer_close()
+                    .borrow()
+                    .as_ref()
+                    .map(|close| close.reason());
                 let _ = self.close(CloseReason::AuthFailed).await;
                 self.shutdown().await;
                 Err(cast_auth_error(

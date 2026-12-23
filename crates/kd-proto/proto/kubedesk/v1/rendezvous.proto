@@ -117,6 +117,8 @@ message IncomingConnection {
   // Socket-observed controller IP on the authenticated control connection.
   // Empty when unavailable; candidates and forwarded HTTP headers are not trusted.
   string controller_source_ip = 10;
+  // The controller is registered to the account that owns the target device.
+  bool controller_owns_device = 11;
 }
 
 // Reason a pending connection request could not produce a plan.

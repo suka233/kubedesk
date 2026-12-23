@@ -66,15 +66,19 @@ class MockRemoteSession
         AppViewActivityAccess {
   final MockSessionCollaboration? _customCollaboration;
   late final mockCollaboration =
-      _customCollaboration ??
-      MockSessionCollaboration(
-        viewerName: viewerName,
-        platform: CollaborationPlatform.values.byName(
-          options.platform == DevicePlatform.unknown ? 'unknown' : options.platform.name,
-        ),
-        canInput: grantedPermissions.contains(SessionPermission.input),
-        onPower: (action, reconnect) => power(action, reconnect: reconnect),
-      );
+      (_customCollaboration ??
+            MockSessionCollaboration(
+              viewerName: viewerName,
+              platform: CollaborationPlatform.values.byName(
+                options.platform == DevicePlatform.unknown ? 'unknown' : options.platform.name,
+              ),
+              canInput: grantedPermissions.contains(SessionPermission.input),
+              onPower: (action, reconnect) => power(action, reconnect: reconnect),
+            ))
+        ..onDisconnect = (id) {
+          if (_matchWindowOccupant == id) simulateMatchWindowOccupancy(null);
+          if (_appViewOccupant == id) simulateAppViewOccupancy(null);
+        };
 
   @override
   SessionCollaborationAccess get sessionCollaboration => mockCollaboration;
@@ -2703,6 +2707,10 @@ class MockRemoteSession
   /// Pretends the person at the other computer pressed Disconnect.
   void simulateHostDisconnect() => _finish(KdErrorCode.disconnectedByHost);
 
+  /// Pretends another controller of the same computer disconnected this session.
+  void simulateParticipantDisconnect(String by) =>
+      _finish(KdErrorCode.disconnectedByParticipant, by: by);
+
   /// Pretends the other computer's app or service quit, or the machine shut down.
   void simulateHostShutdown() => _finish(KdErrorCode.hostShutdown);
 
@@ -2721,11 +2729,11 @@ class MockRemoteSession
   @override
   Future<void> close() async => _finish('local');
 
-  void _finish(String reason) {
+  void _finish(String reason, {String? by}) {
     if (_closed) return;
     simulateMatchWindowEnd();
     simulateAppViewEnd(AppViewEndReason.disconnected);
-    _setState(SessionState(SessionStateKind.closed, closeReason: reason));
+    _setState(SessionState(SessionStateKind.closed, closeReason: reason, closedBy: by));
     _closed = true;
     unawaited(setPeerAlsoSecondScreen(false).whenComplete(_companionChanges.close));
     _gameMode.value = const GameModeStatus();

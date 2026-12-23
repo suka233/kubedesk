@@ -131,6 +131,12 @@ impl SessionCollaboration {
         .await
     }
 
+    /// Ends another controller's session. The host grants this to trusted controllers only,
+    /// as reported by `can_disconnect`, and never for the local user or this session.
+    pub async fn disconnect(&self, participant_id: u64) -> Result<()> {
+        self.call(Action::Disconnect, participant_id, None).await
+    }
+
     /// Queues a disposable, non-injecting pointer sample in display-relative fractions.
     pub fn move_pointer(&self, point: PresencePoint) -> Result<()> {
         self.commands
@@ -438,9 +444,13 @@ fn decode(message: wire::SessionMessage) -> Result<Option<Update>> {
     }
 }
 
+fn valid_name(name: &str) -> bool {
+    name.len() <= 128 && !name.chars().any(char::is_control)
+}
+
 fn valid_participant(participant: &Participant) -> bool {
-    participant.display_name.len() <= 128
-        && !participant.display_name.chars().any(char::is_control)
+    valid_name(&participant.display_name)
+        && participant.app_views.iter().all(|name| valid_name(name))
         && participant.color < 8
         && ParticipantKind::try_from(participant.kind).is_ok()
 }

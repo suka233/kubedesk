@@ -68,11 +68,13 @@ class CollaborationLive extends ChangeNotifier {
   CollaborationLive._(this.session, this.access, Duration Function()? clock)
     : _clock = clock ?? _stopwatchClock(),
       _state = access.state {
+    use = DesktopUseNotice(_clock)..update(_state, matched: _matched);
     _subs = [
       access.changes.listen(_onState),
       access.pointers.listen(_onPointer),
       access.notices.listen(_onNotice),
       access.signals.listen(_onSignal),
+      session.displays.listen(_onDisplays),
       session.state.listen(_onSession),
     ];
     _syncRequests(notify: false);
@@ -207,6 +209,30 @@ class CollaborationLive extends ChangeNotifier {
   /// The signals people make with a click, as the computer relays them.
   Stream<CollaborationPointer> get signals => access.signals;
 
+  /// The card about others who were already using the computer when this viewer connected.
+  late final DesktopUseNotice use;
+
+  /// The computer has the size of another viewer's window.
+  bool get _matched {
+    final mine = session.displayAccess?.matchWindow?.matchWindowState.display?.id;
+    return session.currentDisplays.any(
+      (d) => d.kind == RemoteDisplayKind.windowMatch && d.id != mine,
+    );
+  }
+
+  void _onDisplays(List<RemoteDisplay> _) {
+    if (_ended) return;
+    final open = use.open;
+    use.update(_state, matched: _matched);
+    if (use.open != open) notifyListeners();
+  }
+
+  /// Leaves the others alone.
+  void dismissUse() {
+    use.dismiss();
+    notifyListeners();
+  }
+
   /// Whether a notice is up that takes room under the toolbar.
   bool get cardsShown => requestCards.isNotEmpty;
 
@@ -220,6 +246,7 @@ class CollaborationLive extends ChangeNotifier {
     // A snapshot that differs only in what no view shows (an older computer sends
     // one with every cursor sample) does not rebuild the interface.
     if (_sameState(before, next)) return;
+    use.update(next, matched: _matched);
     // Pointers of people who are gone, or of a desktop that was replaced.
     final known = {for (final p in next.participants) p.id};
     final dropped = _tracks.keys.where((id) => !known.contains(id)).toList();
@@ -246,6 +273,8 @@ class CollaborationLive extends ChangeNotifier {
         a.since != b.since ||
         a.followOperator != b.followOperator ||
         a.voiceActive != b.voiceActive ||
+        a.canDisconnectOthers != b.canDisconnectOthers ||
+        a.disconnectSupported != b.disconnectSupported ||
         !listEquals(a.requestingIds, b.requestingIds) ||
         a.participants.length != b.participants.length) {
       return false;
@@ -262,7 +291,9 @@ class CollaborationLive extends ChangeNotifier {
           p.speaking != q.speaking ||
           p.inVoice != q.inVoice ||
           p.voiceMuted != q.voiceMuted ||
-          p.voiceMutedByHost != q.voiceMutedByHost) {
+          p.voiceMutedByHost != q.voiceMutedByHost ||
+          p.matchingWindow != q.matchingWindow ||
+          !listEquals(p.remoteApps, q.remoteApps)) {
         return false;
       }
     }
@@ -368,6 +399,7 @@ class CollaborationLive extends ChangeNotifier {
     _toasts.clear();
     _cards.clear();
     _hint = null;
+    use.dismiss();
     _tracks.clear();
     pointerChanges.changed();
     notifyListeners();
@@ -496,6 +528,19 @@ class CollaborationLive extends ChangeNotifier {
   /// Takes the request back. The wait goes away when the computer says so, and
   /// not before: it follows the request.
   Future<bool> cancelRequest() => _run(access.cancelRequest);
+
+  /// Ends the sessions of [people]. The buttons wait until they are gone, which is when
+  /// their windows and displays are back.
+  Future<bool> disconnect(List<CollaborationParticipant> people) => _run(() async {
+    final ids = {for (final p in people) p.id};
+    bool gone(CollaborationState state) => !state.participants.any((p) => ids.contains(p.id));
+    for (final id in ids.where((id) => _state.byId(id) != null)) {
+      await access.disconnectParticipant(id);
+    }
+    if (!gone(access.state)) {
+      await access.changes.firstWhere(gone).timeout(const Duration(seconds: 10));
+    }
+  });
 
   /// Says that [person] cleared everything from the shared whiteboard.
   void announceInkCleared(CollaborationParticipant person) {

@@ -933,6 +933,80 @@ class AppLocalizationsZh extends AppLocalizations {
   String get collabHostNoInput => '仅查看';
 
   @override
+  String collabInUse(String name, String what) {
+    return '$name 正在使用：$what';
+  }
+
+  @override
+  String collabInUseSomeone(String what) {
+    return '有人正在使用：$what';
+  }
+
+  @override
+  String collabUseApps(int count, String apps) {
+    return '远程应用 $apps';
+  }
+
+  @override
+  String get collabUseMatch => '画面匹配窗口';
+
+  @override
+  String collabUsing(String what) {
+    return '在用$what';
+  }
+
+  @override
+  String get collabInUseHint => '接管会断开对方，这台电脑的窗口和显示器会恢复原样。';
+
+  @override
+  String get collabInUseNotAllowed => '要接管，请用固定密码连接，或登录这台电脑所属的账号。';
+
+  @override
+  String get collabActionTakeOver => '接管';
+
+  @override
+  String collabActionTakeOverFrom(String name) {
+    return '从 $name 接管';
+  }
+
+  @override
+  String get collabActionUseTogether => '一起使用';
+
+  @override
+  String get collabActionDisconnect => '断开';
+
+  @override
+  String collabActionDisconnectFor(String name) {
+    return '断开 $name';
+  }
+
+  @override
+  String collabDisconnectTitle(String name) {
+    return '断开 $name？';
+  }
+
+  @override
+  String collabTakeOverTitle(String name) {
+    return '从 $name 接管？';
+  }
+
+  @override
+  String get collabDisconnectBody => '对方会立刻断开，也不会自动重连。如果对方在用远程应用或画面匹配窗口，这台电脑的窗口和显示器会恢复原样。';
+
+  @override
+  String sessionEndedByParticipant(String name) {
+    return '$name 也在控制这台电脑，断开了你的连接。';
+  }
+
+  @override
+  String get sessionEndedByParticipantHint => '还需要用这台电脑的话，可以重新连接。';
+
+  @override
+  String hostEndByParticipant(String by, String name) {
+    return '$by 断开了 $name 的连接。';
+  }
+
+  @override
   String get appName => 'KubeDesk';
 
   @override

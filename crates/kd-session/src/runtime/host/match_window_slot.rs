@@ -149,6 +149,15 @@ impl MatchWindowSlot {
         self.0.borrow().owner.clone()
     }
 
+    /// Participant that owns the match, if any.
+    pub(in crate::runtime) fn participant(&self) -> Option<u64> {
+        self.0
+            .borrow()
+            .owner
+            .as_ref()
+            .map(|owner| owner.participant)
+    }
+
     pub(super) fn occupant(&self, participant: u64) -> Option<u64> {
         let state = self.0.borrow();
         state

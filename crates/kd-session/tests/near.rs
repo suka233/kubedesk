@@ -166,6 +166,7 @@ async fn cast_handoff_preserves_close_when_media_and_control_end_together() {
                 .send_wait(SessionMessage {
                     payload: Some(Payload::Close(wire::Close {
                         reason: reason as i32,
+                        ..Default::default()
                     })),
                 })
                 .await

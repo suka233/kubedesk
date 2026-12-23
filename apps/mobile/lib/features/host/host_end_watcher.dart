@@ -16,6 +16,9 @@ enum HostEndCause {
   /// The person holding the phone disconnected it.
   endedHere,
 
+  /// Another controller disconnected it.
+  participant,
+
   /// The app or the phone shut down.
   hostShutdown,
 
@@ -48,6 +51,7 @@ enum HostEndCause {
 HostEndCause hostEndCauseOf(String reason) => switch (reason) {
   HostSessionEndReason.normal => HostEndCause.controllerLeft,
   HostSessionEndReason.disconnectedByHost => HostEndCause.endedHere,
+  HostSessionEndReason.disconnectedByParticipant => HostEndCause.participant,
   HostSessionEndReason.hostShutdown => HostEndCause.hostShutdown,
   HostSessionEndReason.idleTimeout => HostEndCause.idle,
   HostSessionEndReason.endedByPolicy => HostEndCause.policy,
@@ -60,22 +64,31 @@ HostEndCause hostEndCauseOf(String reason) => switch (reason) {
 };
 
 /// The sentence for an ending. [idleMinutes] is the idle limit in force for an
-/// idle ending (0 when it is not known).
-String hostEndText(AppLocalizations l, HostEndCause cause, String name, {int idleMinutes = 0}) =>
-    switch (cause) {
-      HostEndCause.idle =>
-        idleMinutes > 0 ? l.hostEndIdleMinutes(name, idleMinutes) : l.hostEndIdle(name),
-      HostEndCause.policy => l.hostEndPolicy(name),
-      HostEndCause.endedHere => l.hostEndEndedHere(name),
-      HostEndCause.hostShutdown => l.hostEndShutdown(name),
-      HostEndCause.controllerLeft => l.hostEndControllerLeft(name),
-      HostEndCause.network => l.hostEndNetwork(name),
-      HostEndCause.protocolError => l.hostEndProtocol(name),
-      HostEndCause.authFailed => l.hostEndAuth(name),
-      HostEndCause.permissionDenied => l.hostEndPermission(name),
-      HostEndCause.internalError => l.hostEndInternal(name),
-      HostEndCause.other => l.hostEndOther(name),
-    };
+/// idle ending (0 when it is not known); [by] is the controller that disconnected this one.
+String hostEndText(
+  AppLocalizations l,
+  HostEndCause cause,
+  String name, {
+  int idleMinutes = 0,
+  String? by,
+}) => switch (cause) {
+  HostEndCause.participant => l.hostEndByParticipant(
+    by == null || by.isEmpty ? l.deviceUnnamed : by,
+    name,
+  ),
+  HostEndCause.idle =>
+    idleMinutes > 0 ? l.hostEndIdleMinutes(name, idleMinutes) : l.hostEndIdle(name),
+  HostEndCause.policy => l.hostEndPolicy(name),
+  HostEndCause.endedHere => l.hostEndEndedHere(name),
+  HostEndCause.hostShutdown => l.hostEndShutdown(name),
+  HostEndCause.controllerLeft => l.hostEndControllerLeft(name),
+  HostEndCause.network => l.hostEndNetwork(name),
+  HostEndCause.protocolError => l.hostEndProtocol(name),
+  HostEndCause.authFailed => l.hostEndAuth(name),
+  HostEndCause.permissionDenied => l.hostEndPermission(name),
+  HostEndCause.internalError => l.hostEndInternal(name),
+  HostEndCause.other => l.hostEndOther(name),
+};
 
 /// Tells the person holding the phone why an incoming session ended and which
 /// connection attempts were refused. A routine ending (they disconnected, the
@@ -180,6 +193,7 @@ class _HostEndWatcherState extends State<HostEndWatcher> {
       idleMinutes: cause == HostEndCause.idle && limits.isNotEmpty
           ? limits.reduce((a, b) => a < b ? a : b)
           : 0,
+      by: end.disconnectedBy,
     );
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
@@ -189,6 +203,7 @@ class _HostEndWatcherState extends State<HostEndWatcher> {
     }
     final (icon, color) = switch (cause) {
       HostEndCause.idle => (Icons.timer_off_outlined, t.accent),
+      HostEndCause.participant => (Icons.person_off_outlined, t.accent),
       HostEndCause.policy => (Icons.admin_panel_settings_outlined, t.accent),
       HostEndCause.hostShutdown => (Icons.power_settings_new_rounded, t.warning),
       HostEndCause.network => (Icons.wifi_off_rounded, t.warning),

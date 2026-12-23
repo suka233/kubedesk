@@ -18,6 +18,7 @@ export 'src/api/client.dart';
 export 'src/api/collaboration.dart';
 export 'src/api/connect_targets.dart';
 export 'src/api/control_switch.dart';
+export 'src/api/desktop_use.dart';
 export 'src/api/display.dart';
 export 'src/api/elevation.dart';
 export 'src/api/errors.dart';

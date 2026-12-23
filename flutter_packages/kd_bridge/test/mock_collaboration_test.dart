@@ -167,6 +167,22 @@ void main() {
     expect(room.state.requestingIds, isEmpty);
   });
 
+  test('a trusted viewer disconnects others, whatever they locked', () async {
+    final room = MockSessionCollaboration(viewerName: 'Viewer');
+    addTearDown(room.dispose);
+    final other = room.simulateJoin('Other');
+    room.simulateHolder(other, locked: true);
+    Matcher fails(String code) => throwsA(isA<KdError>().having((e) => e.code, 'code', code));
+    await expectLater(room.disconnectParticipant(other), fails(KdErrorCode.permissionDenied));
+    room.simulateDisconnectPermission(true);
+    for (final id in [0, room.state.selfId!]) {
+      await expectLater(room.disconnectParticipant(id), fails(KdErrorCode.permissionDenied));
+    }
+    await room.disconnectParticipant(other);
+    expect(room.state.participants.map((p) => p.id), [0, room.state.selfId]);
+    expect(room.state.mode, CollaborationMode.idle);
+  });
+
   test('operator motion within one display only reaches the cursor stream', () async {
     final room = MockSessionCollaboration(viewerName: 'Viewer');
     addTearDown(room.dispose);

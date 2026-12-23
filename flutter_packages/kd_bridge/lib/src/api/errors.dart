@@ -152,6 +152,9 @@ abstract final class KdErrorCode {
   /// The person at the host ended the session (disconnect button or tray).
   static const disconnectedByHost = 'disconnected_by_host';
 
+  /// Another controller of the same computer ended the session.
+  static const disconnectedByParticipant = 'disconnected_by_participant';
+
   /// The host app or service quit, or the host machine is shutting down.
   static const hostShutdown = 'host_shutdown';
 

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/src/native/generated/api.dart' as rust;
 import 'package:kd_bridge/src/native/native_assistance.dart';
+import 'package:kd_bridge/src/native/native_collaboration.dart';
 import 'package:kd_bridge/src/native/native_session.dart';
 import 'package:kd_bridge/src/native/native_store.dart';
 
@@ -164,6 +165,59 @@ void main() {
       expect(motion.map((point) => point?.x), [0.2, 0.4, null, 0.5]);
     },
   );
+
+  test('native collaboration tells what others use and ends their sessions', () async {
+    final calls = <Map<String, dynamic>>[];
+    final collaboration = NativeSessionCollaboration((request) async {
+      calls.add(request);
+      return '';
+    }, (_) async {});
+    Map<String, Object?> person(int id, [Map<String, Object?> use = const {}]) => {
+      'id': id,
+      'display_name': 'Person $id',
+      'platform': 1,
+      'color': 0,
+      'kind': 0,
+      'can_input': true,
+      'speaking': false,
+      ...use,
+    };
+    void state(Map<String, Object?> other, [Map<String, Object?> grant = const {}]) =>
+        collaboration.receive(
+          'collaboration_state',
+          jsonEncode({
+            'self_id': 1,
+            'mode': 0,
+            'requesting_ids': [],
+            'participants': [person(1), other],
+            ...grant,
+          }),
+        );
+
+    // A host without this ability says nothing about it.
+    state(person(2));
+    expect(collaboration.state.disconnectSupported, isFalse);
+    expect(collaboration.state.canDisconnectOthers, isFalse);
+    expect(collaboration.state.participants.last.remoteApps, isEmpty);
+
+    state(person(2), {'can_disconnect': false});
+    expect(collaboration.state.disconnectSupported, isTrue);
+    expect(collaboration.state.canDisconnectOthers, isFalse);
+
+    state(
+      person(2, {
+        'app_views': ['Browser', 'Mail'],
+        'window_match': true,
+      }),
+      {'can_disconnect': true},
+    );
+    expect(collaboration.state.canDisconnectOthers, isTrue);
+    expect(collaboration.state.participants.last.remoteApps, ['Browser', 'Mail']);
+    expect(collaboration.state.participants.last.matchingWindow, isTrue);
+
+    await collaboration.disconnectParticipant(2);
+    expect(calls.single, {'kind': 'collaboration_disconnect', 'participant_id': 2});
+  });
 
   test(
     'session assistance uses native acknowledgement, maps grants and preserves its identity',

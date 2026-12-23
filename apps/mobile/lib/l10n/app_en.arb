@@ -697,6 +697,111 @@
     }
   },
   "collabHostNoInput": "View only",
+  "collabInUse": "{name} is using: {what}",
+  "@collabInUse": {
+    "description": "Card shown right after connecting: another device already uses the computer. {what} lists collabUseApps and collabUseMatch",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "what": {
+        "type": "String"
+      }
+    }
+  },
+  "collabInUseSomeone": "Someone else is using: {what}",
+  "@collabInUseSomeone": {
+    "description": "Same, when it is not known which of several devices it is",
+    "placeholders": {
+      "what": {
+        "type": "String"
+      }
+    }
+  },
+  "collabUseApps": "{count, plural, =1{remote app} other{remote apps}} {apps}",
+  "@collabUseApps": {
+    "description": "Part of collabInUse: the remote applications a device has open",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "apps": {
+        "type": "String"
+      }
+    }
+  },
+  "collabUseMatch": "window size matching",
+  "@collabUseMatch": {
+    "description": "Part of collabInUse: the computer's screen follows the size of that device's window"
+  },
+  "collabUsing": "Using {what}",
+  "@collabUsing": {
+    "description": "Under a device in the list of people. {what} as in collabInUse",
+    "placeholders": {
+      "what": {
+        "type": "String"
+      }
+    }
+  },
+  "collabInUseHint": "Taking over disconnects them and puts this computer’s windows and displays back.",
+  "collabInUseNotAllowed": "To take over, connect with the fixed password, or sign in to the account that owns this computer.",
+  "collabActionTakeOver": "Take over",
+  "collabActionTakeOverFrom": "Take over from {name}",
+  "@collabActionTakeOverFrom": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabActionUseTogether": "Use together",
+  "collabActionDisconnect": "Disconnect",
+  "collabActionDisconnectFor": "Disconnect {name}",
+  "@collabActionDisconnectFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabDisconnectTitle": "Disconnect {name}?",
+  "@collabDisconnectTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabTakeOverTitle": "Take over from {name}?",
+  "@collabTakeOverTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "collabDisconnectBody": "They are disconnected right away and do not reconnect by themselves. If they use remote apps or window size matching, this computer’s windows and displays go back.",
+  "sessionEndedByParticipant": "{name} is also controlling this computer and disconnected you.",
+  "@sessionEndedByParticipant": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionEndedByParticipantHint": "You can connect again if you still need this computer.",
+  "hostEndByParticipant": "{by} disconnected {name}.",
+  "@hostEndByParticipant": {
+    "description": "Notice at the host when one controller ended the session of another",
+    "placeholders": {
+      "by": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "appName": "KubeDesk",
   "@appName": {
     "description": "Product name shown in window titles."

@@ -1095,6 +1095,7 @@ struct Lab {
     stage: (bool, bool),
     encode_failures: Option<EncodeFailures>,
     clipboards: Option<(Arc<FakeClipboard>, Arc<FakeClipboard>)>,
+    trusted: bool,
     #[cfg(feature = "assist")]
     system: Option<Arc<ScreenLockBackend>>,
 }
@@ -1133,6 +1134,7 @@ impl Lab {
             stage: (false, false),
             encode_failures: None,
             clipboards: None,
+            trusted: false,
             #[cfg(feature = "assist")]
             system: None,
         }
@@ -1279,6 +1281,11 @@ impl Lab {
             )));
         let host = if capabilities.matching {
             host.with_match_window(Box::new(Matching(self.state.clone())))
+        } else {
+            host
+        };
+        let host = if self.trusted {
+            host.with_disconnect_others()
         } else {
             host
         };
@@ -3297,6 +3304,150 @@ async fn remembers_foreground_by_display_and_guards_keys_and_committed_text() {
         };
         assert_eq!(panel.kind, AppViewNoticeKind::SystemWindow);
         peer.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn desktop_typing_never_reaches_another_controllers_hidden_application() {
+    app_lab(async {
+        let lab = Lab::new();
+        let owner = lab.join("Workstation", true, true, true).await;
+        owner.start().await;
+        let other = lab.join("Phone", false, true, true).await;
+        lab.transfer(&other).await;
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.foreground = Some(application(PID));
+            desktop.windows = vec![
+                visible_window(30, PID, 0, -100.0),
+                visible_window(31, EDITOR, 0, 0.0),
+            ];
+        }
+        let typed = async |code: u32, value: &str| {
+            other.input.lock().unwrap().clear();
+            key(&other.viewer, code, wire::KeyState::Down).await;
+            key(&other.viewer, code, wire::KeyState::Up).await;
+            text(&other.viewer, value).await;
+            // The wheel over the desktop still works, and marks the end of this batch.
+            other
+                .viewer
+                .send_input(Payload::MouseWheel(wire::MouseWheel {
+                    delta_y: 1.0,
+                    unit: wire::WheelUnit::Line as i32,
+                    ..Default::default()
+                }))
+                .await
+                .unwrap();
+            loop {
+                let actions = other.input.lock().unwrap().clone();
+                if actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Wheel(..)))
+                {
+                    break actions
+                        .into_iter()
+                        .filter(|action| matches!(action, Action::Key(..) | Action::Text(_)))
+                        .count();
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        assert_eq!(typed(0x04, "hidden").await, 0);
+
+        // A window of the same application on the shared desktop accepts typing.
+        lab.state.lock().unwrap().windows[0].origin.x = 0.0;
+        assert_eq!(typed(0x05, "visible").await, 3);
+
+        // So does any other application.
+        {
+            let mut desktop = lab.state.lock().unwrap();
+            desktop.windows[0].origin.x = -100.0;
+            desktop.foreground = Some(application(EDITOR));
+        }
+        assert_eq!(typed(0x06, "editor").await, 3);
+        other.close().await;
+        owner.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_trusted_controller_sees_what_others_use_and_ends_their_session() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        let owner = lab.join("Workstation", true, true, true).await;
+        owner.start().await;
+        let guest = lab.join("Guest", false, true, true).await;
+        lab.trusted = true;
+        let phone = lab.join("Phone", false, true, true).await;
+        let (requests, mut requested) = tokio::sync::mpsc::unbounded_channel();
+        lab.collaboration
+            .on_disconnect(move |session, by| requests.send((session.to_owned(), by)).is_ok());
+
+        let mut changes = phone.viewer.collaboration().unwrap().changes();
+        let mut state = changes.latest();
+        let used = loop {
+            let used = state
+                .participants
+                .iter()
+                .find(|other| other.id == owner.participant);
+            if let Some(used) = used.filter(|used| !used.app_views.is_empty()) {
+                break used.clone();
+            }
+            state = changes.changed().await.unwrap();
+        };
+        assert_eq!(state.can_disconnect, Some(true));
+        assert_eq!(used.app_views, ["Browser"]);
+        assert!(!used.window_match);
+        for peer in [&owner, &guest] {
+            let state = peer.viewer.collaboration().unwrap().changes().latest();
+            assert_eq!(state.can_disconnect, Some(false));
+            assert!(
+                state
+                    .participants
+                    .iter()
+                    .all(|other| other.app_views.is_empty())
+            );
+        }
+
+        // The operator's lock does not protect it from a trusted controller.
+        lab.transfer(&owner).await;
+        let control = owner.viewer.collaboration().unwrap();
+        control.set_locked(true).await.unwrap();
+        for peer in [&owner, &guest] {
+            let denied = peer
+                .viewer
+                .collaboration()
+                .unwrap()
+                .disconnect(phone.participant)
+                .await;
+            assert!(matches!(denied, Err(kd_session::Error::PermissionDenied)));
+        }
+        let access = phone.viewer.collaboration().unwrap();
+        for unavailable in [phone.participant, 0] {
+            assert!(access.disconnect(unavailable).await.is_err());
+        }
+        assert!(access.disconnect(999).await.is_err());
+        assert!(requested.try_recv().is_err());
+        access.disconnect(owner.participant).await.unwrap();
+        let (session, by) = requested.recv().await.unwrap();
+        assert_eq!(
+            (session.as_str(), by.as_str()),
+            ("Workstation", "Viewer One")
+        );
+
+        owner.panel.disconnect_by(by.clone()).await.unwrap();
+        let end = kd_session::runtime::SessionEnd::DisconnectedBy(by);
+        assert_eq!(owner.viewer.ended().await, end);
+        assert_eq!(owner.host_task.await.unwrap().unwrap(), end);
+        assert_eq!(owner.viewer_task.await.unwrap().unwrap(), end);
+        while changes.latest().participants.len() > 3 {
+            changes.changed().await.unwrap();
+        }
+        assert!(lab.state.lock().unwrap().views.is_empty());
+        phone.close().await;
+        guest.close().await;
     })
     .await;
 }

@@ -43,6 +43,10 @@ String hostEndText(AppLocalizations l, HostEndNotice notice) {
       notice.idleMinutes > 0 ? l.hostEndIdleMinutes(name, notice.idleMinutes) : l.hostEndIdle(name),
     HostEndCause.policy => l.hostEndPolicy(name),
     HostEndCause.endedHere => l.hostEndEndedHere(name),
+    HostEndCause.participant => l.hostEndByParticipant(
+      notice.by == null || notice.by!.isEmpty ? l.deviceUnnamed : notice.by!,
+      name,
+    ),
     HostEndCause.hostShutdown => l.hostEndShutdown(name),
     HostEndCause.controllerLeft => l.hostEndControllerLeft(name),
     HostEndCause.network => l.hostEndNetwork(name),
@@ -67,6 +71,7 @@ class _Bar extends StatelessWidget {
       HostEndCause.idle => (Icons.timer_off_outlined, t.accent),
       HostEndCause.policy => (Icons.admin_panel_settings_outlined, t.accent),
       HostEndCause.endedHere => (Icons.link_off_rounded, t.textSecondary),
+      HostEndCause.participant => (Icons.person_off_outlined, t.accent),
       HostEndCause.hostShutdown => (Icons.power_settings_new_rounded, t.warning),
       HostEndCause.controllerLeft => (Icons.logout_rounded, t.textSecondary),
       HostEndCause.network => (Icons.wifi_off_rounded, t.warning),

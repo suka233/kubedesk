@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
@@ -5,6 +7,7 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../voice/voice_live.dart';
 import 'collaboration_live.dart';
+import 'collaboration_takeover.dart';
 import 'follow_panel.dart';
 import 'participant_avatar.dart';
 import 'participant_style.dart';
@@ -346,9 +349,13 @@ class PersonRow extends StatelessWidget {
     final strong = operating || role == ParticipantRole.requesting;
     final label = l.collabAvatarLabel(mine ? '$name, ${l.collabYouTag}' : name, roleText);
     final voiceText = voiceStateText(l, person);
+    final use = participantUseText(l, person);
     return Semantics(
       container: true,
-      label: voiceText == null ? label : l.voiceGroupRowLabel(label, voiceText),
+      label: [
+        if (voiceText == null) label else l.voiceGroupRowLabel(label, voiceText),
+        if (use != null) l.collabUsing(use),
+      ].join('. '),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         child: Row(
@@ -394,6 +401,13 @@ class PersonRow extends StatelessWidget {
                       ),
                     ],
                   ),
+                  if (use != null)
+                    Text(
+                      l.collabUsing(use),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall!.copyWith(color: t.textSecondary),
+                    ),
                 ],
               ),
             ),
@@ -427,6 +441,23 @@ class PersonRow extends StatelessWidget {
                 onPressed: () => _answer(context, live, person.id, accept: true),
               ),
             ],
+            if (state.canDisconnect(person))
+              TextButton(
+                key: ValueKey('collab-disconnect-${person.id}'),
+                style: TextButton.styleFrom(
+                  foregroundColor: t.danger,
+                  minimumSize: const Size(0, 30),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: live.busy
+                    ? null
+                    : () => unawaited(confirmDisconnect(context, live, person)),
+                child: Semantics(
+                  label: l.collabActionDisconnectFor(name),
+                  excludeSemantics: true,
+                  child: Text(l.collabActionDisconnect),
+                ),
+              ),
           ],
         ),
       ),
@@ -572,6 +603,14 @@ class _Footer extends StatelessWidget {
     }
     final name = participantName(l, operator);
     if (state.locked) {
+      final takeOver = [
+        if (state.canDisconnect(operator))
+          outlined(
+            'collab-take-over',
+            l.collabActionTakeOver,
+            () => unawaited(confirmDisconnect(context, live, operator, takeOver: true)),
+          ),
+      ];
       if (live.waiting) {
         return block(
           l.collabWaiting(name),
@@ -582,6 +621,7 @@ class _Footer extends StatelessWidget {
               () => run(live.cancelRequest),
               first: true,
             ),
+            ...takeOver,
           ],
         );
       }
@@ -589,6 +629,7 @@ class _Footer extends StatelessWidget {
         l.collabHintLocked(name),
         actions: [
           filled('collab-request', l.collabRequest, () => run(live.requestControl), first: true),
+          ...takeOver,
         ],
       );
     }

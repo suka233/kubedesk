@@ -372,6 +372,16 @@ impl AppViewSlot {
         Ok(AppViewReservation(lease))
     }
 
+    /// Names of the applications this participant has open.
+    pub(in crate::runtime) fn app_names(&self, owner: u64) -> Vec<String> {
+        self.current
+            .borrow()
+            .values()
+            .filter(|app| app.owner == owner)
+            .map(|app| crate::runtime::collaboration::display_name(&app.target.app_name))
+            .collect()
+    }
+
     fn clear(&self, owner: u64, id: u64) -> Vec<watch::Receiver<()>> {
         let mut stops = Vec::new();
         self.current.borrow_mut().retain(|key, app| {

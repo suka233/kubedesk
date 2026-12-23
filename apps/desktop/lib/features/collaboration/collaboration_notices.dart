@@ -308,12 +308,20 @@ class _RequestCard extends StatelessWidget {
 /// Why the click that was just made did nothing: whose control it is. When
 /// that control is locked it offers to ask for it.
 class ControlBlockedHint extends StatelessWidget {
-  const ControlBlockedHint({super.key, required this.hint, required this.onRequest});
+  const ControlBlockedHint({
+    super.key,
+    required this.hint,
+    required this.onRequest,
+    this.onTakeOver,
+  });
 
   final BlockedHint hint;
 
   /// Asks the operator for control; offered only for a locked one.
   final VoidCallback onRequest;
+
+  /// Takes over from the operator who locked control; null where this viewer may not.
+  final VoidCallback? onTakeOver;
 
   @override
   Widget build(BuildContext context) {
@@ -386,6 +394,18 @@ class ControlBlockedHint extends StatelessWidget {
                   onPressed: onRequest,
                   child: Text(l.collabRequest),
                 ),
+              if (onTakeOver != null) ...[
+                const SizedBox(width: 6),
+                OutlinedButton(
+                  key: const ValueKey('collab-blocked-take-over'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, KdTokens.compactControlHeight),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  onPressed: onTakeOver,
+                  child: Text(l.collabActionTakeOver),
+                ),
+              ],
             ] else
               const SizedBox(width: 8),
           ],

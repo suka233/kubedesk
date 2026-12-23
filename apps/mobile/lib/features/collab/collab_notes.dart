@@ -7,6 +7,7 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import 'collab_avatar.dart';
 import 'collab_labels.dart';
+import 'collab_takeover.dart';
 import 'session_collab.dart';
 
 /// The short notes under the bar at the top of the picture: who came and went, a
@@ -27,6 +28,11 @@ class CollabNotes extends StatelessWidget {
       final column = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (collab.use.open)
+            _Entrance(
+              key: const ValueKey('in-use'),
+              child: _Slot(child: ComputerInUseCard(collab: collab)),
+            ),
           for (final person in collab.requests)
             _Entrance(
               key: ValueKey('request-${person.id}'),
@@ -109,9 +115,59 @@ class CollabToastCard extends StatelessWidget {
         !collab.iAmRequesting &&
         collab.canInput &&
         !collab.iAmHolder;
-    final name = toast.person == null ? '' : participantName(l, toast.person!);
+    final holder = toast.person;
+    final canTakeOver =
+        toast.kind == CollabToastKind.blocked &&
+        toast.locked &&
+        holder != null &&
+        collab.state.canDisconnect(holder);
+    final name = holder == null ? '' : participantName(l, holder);
     final people = toast.people.take(3).toList();
     final shown = waiting ? l.collabActionWaiting(name) : text;
+    Widget button(String key, String label, VoidCallback onPressed) => TextButton(
+      key: ValueKey('collab-toast-$key'),
+      onPressed: collab.busy ? null : onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: t.accent,
+        minimumSize: const Size(48, 44),
+        padding: const EdgeInsets.symmetric(horizontal: KdTokens.s12),
+      ),
+      child: Text(label),
+    );
+    final ask = canAsk
+        ? button('request', l.collabActionRequest, () => unawaited(collab.requestControl()))
+        : waiting
+        ? button('cancel', l.collabActionCancelRequest, () => unawaited(collab.cancelRequest()))
+        : null;
+    final takeOver = canTakeOver
+        ? button(
+            'take-over',
+            l.collabActionTakeOver,
+            () => unawaited(confirmDisconnect(context, collab, holder, takeOver: true)),
+          )
+        : null;
+    final note = [
+      if (people.isEmpty || toast.kind == CollabToastKind.failed)
+        Icon(toastIcon(toast), size: 20, color: t.warning)
+      else
+        AvatarStack(people: people, size: 22, limit: 3),
+      const SizedBox(width: KdTokens.s8),
+      Flexible(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: KdTokens.s8),
+          // The note says its words once: the live region above carries them.
+          child: ExcludeSemantics(
+            child: Text(
+              shown,
+              style: Theme.of(context).textTheme.labelLarge!.copyWith(
+                color: t.textPrimary,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
     return Semantics(
       liveRegion: true,
       label: shown,
@@ -131,59 +187,28 @@ class CollabToastCard extends StatelessWidget {
             padding: EdgeInsets.fromLTRB(
               KdTokens.s12,
               KdTokens.s4,
-              canAsk || waiting ? KdTokens.s4 : KdTokens.s16,
+              ask != null || canTakeOver ? KdTokens.s4 : KdTokens.s16,
               KdTokens.s4,
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (people.isEmpty || toast.kind == CollabToastKind.failed)
-                  Icon(toastIcon(toast), size: 20, color: t.warning)
-                else
-                  AvatarStack(people: people, size: 22, limit: 3),
-                const SizedBox(width: KdTokens.s8),
-                Flexible(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: KdTokens.s8),
-                    // The note says its words once: the live region above carries them.
-                    child: ExcludeSemantics(
-                      child: Text(
-                        shown,
-                        style: Theme.of(context).textTheme.labelLarge!.copyWith(
-                          color: t.textPrimary,
-                          height: 1.3,
-                        ),
+            child: takeOver == null
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ...note,
+                      if (ask != null) ...[const SizedBox(width: KdTokens.s4), ask],
+                    ],
+                  )
+                // Two buttons do not fit next to the words.
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: KdTokens.s8),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: note),
                       ),
-                    ),
+                      Wrap(alignment: WrapAlignment.center, children: [?ask, takeOver]),
+                    ],
                   ),
-                ),
-                if (canAsk) ...[
-                  const SizedBox(width: KdTokens.s4),
-                  TextButton(
-                    key: const ValueKey('collab-toast-request'),
-                    onPressed: collab.busy ? null : () => unawaited(collab.requestControl()),
-                    style: TextButton.styleFrom(
-                      foregroundColor: t.accent,
-                      padding: const EdgeInsets.symmetric(horizontal: KdTokens.s12),
-                    ),
-                    child: Text(l.collabActionRequest),
-                  ),
-                ],
-                if (waiting) ...[
-                  const SizedBox(width: KdTokens.s4),
-                  TextButton(
-                    key: const ValueKey('collab-toast-cancel'),
-                    onPressed: collab.busy ? null : () => unawaited(collab.cancelRequest()),
-                    style: TextButton.styleFrom(
-                      foregroundColor: t.accent,
-                      minimumSize: const Size(48, 44),
-                      padding: const EdgeInsets.symmetric(horizontal: KdTokens.s12),
-                    ),
-                    child: Text(l.collabActionCancelRequest),
-                  ),
-                ],
-              ],
-            ),
           ),
         ),
       ),

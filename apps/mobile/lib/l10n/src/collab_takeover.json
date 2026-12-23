@@ -1,0 +1,81 @@
+{
+  "collabInUse": {
+    "en": "{name} is using: {what}",
+    "zh": "{name} 正在使用：{what}",
+    "desc": "Card shown right after connecting: another device already uses the computer. {what} lists collabUseApps and collabUseMatch",
+    "placeholders": {"name": "String", "what": "String"}
+  },
+  "collabInUseSomeone": {
+    "en": "Someone else is using: {what}",
+    "zh": "有人正在使用：{what}",
+    "desc": "Same, when it is not known which of several devices it is",
+    "placeholders": {"what": "String"}
+  },
+  "collabUseApps": {
+    "en": "{count, plural, =1{remote app} other{remote apps}} {apps}",
+    "zh": "远程应用 {apps}",
+    "desc": "Part of collabInUse: the remote applications a device has open",
+    "placeholders": {"count": "int", "apps": "String"}
+  },
+  "collabUseMatch": {
+    "en": "window size matching",
+    "zh": "画面匹配窗口",
+    "desc": "Part of collabInUse: the computer's screen follows the size of that device's window"
+  },
+  "collabUsing": {
+    "en": "Using {what}",
+    "zh": "在用{what}",
+    "desc": "Under a device in the list of people. {what} as in collabInUse",
+    "placeholders": {"what": "String"}
+  },
+  "collabInUseHint": {
+    "en": "Taking over disconnects them and puts this computer’s windows and displays back.",
+    "zh": "接管会断开对方，这台电脑的窗口和显示器会恢复原样。"
+  },
+  "collabInUseNotAllowed": {
+    "en": "To take over, connect with the fixed password, or sign in to the account that owns this computer.",
+    "zh": "要接管，请用固定密码连接，或登录这台电脑所属的账号。"
+  },
+  "collabActionTakeOver": {"en": "Take over", "zh": "接管"},
+  "collabActionTakeOverFrom": {
+    "en": "Take over from {name}",
+    "zh": "从 {name} 接管",
+    "placeholders": {"name": "String"}
+  },
+  "collabActionUseTogether": {"en": "Use together", "zh": "一起使用"},
+  "collabActionDisconnect": {"en": "Disconnect", "zh": "断开"},
+  "collabActionDisconnectFor": {
+    "en": "Disconnect {name}",
+    "zh": "断开 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "collabDisconnectTitle": {
+    "en": "Disconnect {name}?",
+    "zh": "断开 {name}？",
+    "placeholders": {"name": "String"}
+  },
+  "collabTakeOverTitle": {
+    "en": "Take over from {name}?",
+    "zh": "从 {name} 接管？",
+    "placeholders": {"name": "String"}
+  },
+  "collabDisconnectBody": {
+    "en": "They are disconnected right away and do not reconnect by themselves. If they use remote apps or window size matching, this computer’s windows and displays go back.",
+    "zh": "对方会立刻断开，也不会自动重连。如果对方在用远程应用或画面匹配窗口，这台电脑的窗口和显示器会恢复原样。"
+  },
+  "sessionEndedByParticipant": {
+    "en": "{name} is also controlling this computer and disconnected you.",
+    "zh": "{name} 也在控制这台电脑，断开了你的连接。",
+    "placeholders": {"name": "String"}
+  },
+  "sessionEndedByParticipantHint": {
+    "en": "You can connect again if you still need this computer.",
+    "zh": "还需要用这台电脑的话，可以重新连接。"
+  },
+  "hostEndByParticipant": {
+    "en": "{by} disconnected {name}.",
+    "zh": "{by} 断开了 {name} 的连接。",
+    "desc": "Notice at the host when one controller ended the session of another",
+    "placeholders": {"by": "String", "name": "String"}
+  }
+}

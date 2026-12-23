@@ -14,9 +14,13 @@ class EndedOverlay extends StatelessWidget {
     required this.reason,
     required this.peerName,
     required this.onBack,
+    this.closedBy,
   });
 
   final String? reason;
+
+  /// The other controller that ended the session, for that reason.
+  final String? closedBy;
   final String peerName;
   final VoidCallback onBack;
 
@@ -35,6 +39,9 @@ class EndedOverlay extends StatelessWidget {
     KdErrorCode.permissionDenied => l.sessionEndedPermissionDenied,
     'video_decode' => l.sessionEndedVideoDecode,
     KdErrorCode.disconnectedByHost => l.sessionEndedDisconnectedByHost,
+    KdErrorCode.disconnectedByParticipant => l.sessionEndedByParticipant(
+      closedBy == null || closedBy!.isEmpty ? l.collabUnnamed : closedBy!,
+    ),
     KdErrorCode.hostShutdown || KdErrorCode.peerSessionLost => l.sessionEndedHostShutdown,
     KdErrorCode.endedByPolicy => l.sessionEndedByPolicy,
     KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSession,
@@ -44,6 +51,7 @@ class EndedOverlay extends StatelessWidget {
   /// What to do next, for the endings the other side chose.
   String? _hint(AppLocalizations l) => switch (reason) {
     KdErrorCode.disconnectedByHost => l.sessionEndedDisconnectedByHostHint,
+    KdErrorCode.disconnectedByParticipant => l.sessionEndedByParticipantHint,
     KdErrorCode.hostShutdown || KdErrorCode.peerSessionLost => l.sessionEndedHostShutdownHint,
     KdErrorCode.endedByPolicy => l.sessionEndedByPolicyHint,
     KdErrorCode.windowsSessionEnded => l.sessionEndedWindowsSessionHint,
@@ -51,7 +59,8 @@ class EndedOverlay extends StatelessWidget {
   };
 
   IconData get _icon => switch (reason) {
-    KdErrorCode.disconnectedByHost => Icons.person_off_outlined,
+    KdErrorCode.disconnectedByHost ||
+    KdErrorCode.disconnectedByParticipant => Icons.person_off_outlined,
     KdErrorCode.hostShutdown => Icons.power_settings_new_rounded,
     KdErrorCode.endedByPolicy => Icons.policy_outlined,
     KdErrorCode.windowsSessionEnded => Icons.person_off_outlined,

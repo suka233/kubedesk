@@ -12,6 +12,14 @@ CollaborationPlatform collaborationPlatform(int value) =>
     ? CollaborationPlatform.values[value]
     : CollaborationPlatform.unknown;
 
+/// Splits the text of a session end event into its reason and, when another controller
+/// ended the session, that controller's name.
+({String reason, String? by}) nativeEndReason(String text) {
+  if (!text.startsWith('{')) return (reason: text, by: null);
+  final value = jsonDecode(text) as Map<String, dynamic>;
+  return (reason: value['reason'] as String, by: value['disconnected_by'] as String?);
+}
+
 CollaborationParticipant nativeCollaborationParticipant(Map<String, dynamic> value) =>
     CollaborationParticipant(
       id: value['id'] as int,
@@ -24,6 +32,10 @@ CollaborationParticipant nativeCollaborationParticipant(Map<String, dynamic> val
       inVoice: value['in_voice'] as bool? ?? false,
       voiceMuted: value['voice_muted'] as bool? ?? false,
       voiceMutedByHost: value['voice_muted_by_host'] as bool? ?? false,
+      remoteApps: List.unmodifiable(
+        (value['app_views'] as List<dynamic>? ?? const []).cast<String>(),
+      ),
+      matchingWindow: value['window_match'] as bool? ?? false,
     );
 
 CollaborationState _state(Map<String, dynamic> value) => CollaborationState(
@@ -45,6 +57,8 @@ CollaborationState _state(Map<String, dynamic> value) => CollaborationState(
   holderDisplayId: value['holder_display_id'] as int?,
   followOperator: value['follow_operator'] as bool? ?? true,
   voiceActive: value['voice_active'] as bool? ?? false,
+  disconnectSupported: value['can_disconnect'] != null,
+  canDisconnectOthers: value['can_disconnect'] as bool? ?? false,
 );
 
 CollaborationPoint? _readPoint(Map<String, dynamic>? point) => point == null
@@ -159,6 +173,9 @@ class NativeSessionCollaboration implements SessionCollaborationAccess {
   @override
   Future<void> answerRequest(int participantId, {required bool accept}) =>
       _command('answer', {'participant_id': participantId, 'allow': accept});
+  @override
+  Future<void> disconnectParticipant(int participantId) =>
+      _command('disconnect', {'participant_id': participantId});
 
   Map<String, Object?> _point(CollaborationPoint point) => {
     'display_id': point.displayId,

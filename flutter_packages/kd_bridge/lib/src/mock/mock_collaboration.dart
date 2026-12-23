@@ -31,6 +31,10 @@ class MockSessionCollaboration implements SessionCollaborationAccess {
   final _people = <int, CollaborationParticipant>{};
   final _voice = <int, ({bool muted, bool byHost, bool speaking})>{};
   final Future<void> Function(RemotePowerAction, bool)? _onPower;
+
+  /// Told when the viewer disconnects a participant, before that one leaves.
+  void Function(int participantId)? onDisconnect;
+  bool? _canDisconnectOthers;
   final _pending = <int>{};
   final _animations = <int, Timer>{};
   final _changes = StreamController<CollaborationState>.broadcast();
@@ -73,6 +77,9 @@ class MockSessionCollaboration implements SessionCollaborationAccess {
     holderDisplayId: holderPosition?.displayId,
     followOperator: _followOperator,
     voiceActive: _supported && _voice.isNotEmpty,
+    disconnectSupported: _supported && _canDisconnectOthers != null,
+    canDisconnectOthers:
+        _supported && (_canDisconnectOthers ?? false) && (_people[_selfId]?.canInput ?? false),
   );
 
   CollaborationParticipant _withVoice(CollaborationParticipant participant) {
@@ -89,6 +96,8 @@ class MockSessionCollaboration implements SessionCollaborationAccess {
       voiceMuted: state.muted,
       voiceMutedByHost: state.byHost,
       speaking: state.speaking,
+      remoteApps: participant.remoteApps,
+      matchingWindow: participant.matchingWindow,
     );
   }
 
@@ -204,6 +213,30 @@ class MockSessionCollaboration implements SessionCollaborationAccess {
     _publish();
     _notices.add(CollaborationNotice(CollaborationNoticeKind.joined, participant));
     return id;
+  }
+
+  /// Changes whether the host lets the mock viewer disconnect other controllers. Null
+  /// stands for a host without this ability.
+  void simulateDisconnectPermission(bool? allowed) {
+    _canDisconnectOthers = allowed;
+    _publish();
+  }
+
+  /// Changes what a participant keeps open on the desktop.
+  void simulateUse(int id, {List<String> remoteApps = const [], bool matchingWindow = false}) {
+    final participant = _people[id];
+    if (participant == null) return;
+    _people[id] = CollaborationParticipant(
+      id: id,
+      displayName: participant.displayName,
+      platform: participant.platform,
+      colorIndex: participant.colorIndex,
+      kind: participant.kind,
+      canInput: participant.canInput,
+      remoteApps: remoteApps,
+      matchingWindow: matchingWindow,
+    );
+    _publish();
   }
 
   /// Removes a participant, ending its pointer animation and any lock it held.
@@ -403,6 +436,16 @@ class MockSessionCollaboration implements SessionCollaborationAccess {
     } else {
       _publish();
     }
+  }
+
+  @override
+  Future<void> disconnectParticipant(int participantId) async {
+    if (!state.canDisconnectOthers || participantId == 0 || participantId == _selfId) {
+      throw const KdError(KdErrorCode.permissionDenied);
+    }
+    if (!_people.containsKey(participantId)) throw const KdError('unavailable');
+    onDisconnect?.call(participantId);
+    simulateLeave(participantId);
   }
 
   @override

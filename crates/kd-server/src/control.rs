@@ -321,9 +321,14 @@ impl ConnectAttempt<'_> {
                      SELECT 1 FROM settings s
                      WHERE s.id = 'tenant:' || d.tenant_id AND s.tenant_id = d.tenant_id
                        AND json_extract(s.value, '$.registration_mode') = 'approval'
-                 ) AS needs_approval
+                 ) AS needs_approval, EXISTS (
+                     SELECT 1 FROM devices c
+                     JOIN users u ON u.id = c.owner_id AND u.tenant_id = c.tenant_id AND u.disabled = 0
+                     WHERE c.pubkey = ? AND c.tenant_id = d.tenant_id AND c.owner_id = d.owner_id
+                 ) AS controller_owns_device
                  FROM devices d WHERE d.id = ?",
             )
+            .bind(key.as_bytes().as_slice())
             .bind(&self.target)
             .fetch_optional(&state.store.pool)
             .await?
@@ -501,6 +506,7 @@ impl ConnectAttempt<'_> {
                     .filter(|_| controller.link.metrics().kind == kd_transport::TransportKind::Quic)
                     .map(|address| address.ip().to_string())
                     .unwrap_or_default(),
+                controller_owns_device: target.get("controller_owns_device"),
             };
             let Ok(permit) = device.outgoing.try_reserve() else {
                 api::activity::finish(state, &session_id, 0, "target_unavailable").await?;

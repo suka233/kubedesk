@@ -843,6 +843,7 @@ impl Peer {
         self.send(
             Payload::Close(wire::Close {
                 reason: wire::CloseReason::Normal as i32,
+                ..Default::default()
             }),
             mux,
         )?;

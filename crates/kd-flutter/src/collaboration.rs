@@ -208,6 +208,8 @@ enum Command {
     Lock { locked: bool },
     #[serde(rename = "collaboration_answer")]
     Answer { participant_id: u64, allow: bool },
+    #[serde(rename = "collaboration_disconnect")]
+    Disconnect { participant_id: u64 },
     #[serde(rename = "collaboration_pointer")]
     Pointer { display_id: u64, x: f32, y: f32 },
     #[serde(rename = "collaboration_hide")]
@@ -244,6 +246,7 @@ pub(crate) async fn call(
             participant_id,
             allow,
         } => api.answer(participant_id, allow).await,
+        Command::Disconnect { participant_id } => api.disconnect(participant_id).await,
         Command::Pointer { display_id, x, y } => {
             api.move_pointer(PresencePoint { display_id, x, y })
         }

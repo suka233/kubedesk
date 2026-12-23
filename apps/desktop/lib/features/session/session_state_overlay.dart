@@ -78,6 +78,7 @@ class SessionStateOverlay extends StatelessWidget {
           ColoredBox(color: context.kd.scrim),
           _EndedCard(
             reason: state.closeReason,
+            closedBy: state.closedBy,
             restartTimedOut: restartRequested && state.closeReason == KdErrorCode.timeout,
             onCloseTab: onCloseTab,
             onReconnect: sessionCloseOffersReconnect(state.closeReason) ? onReconnect : null,
@@ -283,12 +284,14 @@ class _ProgressCard extends StatelessWidget {
 class _EndedCard extends StatelessWidget {
   const _EndedCard({
     required this.reason,
+    this.closedBy,
     this.restartTimedOut = false,
     this.onCloseTab,
     this.onReconnect,
   });
 
   final String? reason;
+  final String? closedBy;
   final bool restartTimedOut;
   final VoidCallback? onCloseTab;
   final VoidCallback? onReconnect;
@@ -319,7 +322,9 @@ class _EndedCard extends StatelessWidget {
             Text(l.sessionEndedTitle, style: text.titleMedium),
             const SizedBox(height: 6),
             Text(
-              restartTimedOut ? l.sessionAssistRestartTimedOut : sessionCloseMessage(l, reason),
+              restartTimedOut
+                  ? l.sessionAssistRestartTimedOut
+                  : sessionCloseMessage(l, reason, by: closedBy),
               style: text.bodyMedium!.copyWith(color: t.textSecondary),
               textAlign: TextAlign.center,
             ),

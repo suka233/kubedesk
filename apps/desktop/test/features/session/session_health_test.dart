@@ -482,6 +482,7 @@ void main() {
       final zh = await AppLocalizations.delegate.load(const Locale('zh'));
       for (final reason in [
         KdErrorCode.disconnectedByHost,
+        KdErrorCode.disconnectedByParticipant,
         KdErrorCode.hostShutdown,
         KdErrorCode.endedByPolicy,
       ]) {
@@ -493,6 +494,7 @@ void main() {
       }
       expect(sessionCloseOffersReconnect(KdErrorCode.disconnectedByHost), isFalse);
       expect(sessionCloseOffersReconnect(KdErrorCode.endedByPolicy), isFalse);
+      expect(sessionCloseOffersReconnect(KdErrorCode.disconnectedByParticipant), isTrue);
       expect(sessionCloseOffersReconnect(KdErrorCode.hostShutdown), isTrue);
       expect(sessionCloseOffersReconnect('local'), isFalse);
       expect(sessionCloseOffersReconnect('remote'), isTrue);

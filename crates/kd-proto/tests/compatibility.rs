@@ -591,7 +591,8 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
             "close",
             Close,
             Close {
-                reason: CloseReason::Normal as i32
+                reason: CloseReason::Normal as i32,
+                ..Default::default()
             }
         ),
         session!(

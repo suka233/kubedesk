@@ -973,10 +973,12 @@ class NativeKubeDeskClient
       case 'host_ended':
         _voice.ended(event.sessionId, hosted: true);
         _camera.ended(event.sessionId, hosted: true);
+        final (:reason, :by) = nativeEndReason(event.text);
         _hostEnds.add(
           HostSessionEnd(
             sessionId: event.sessionId,
-            reason: _hostEndReason(event.text),
+            reason: _hostEndReason(reason),
+            disconnectedBy: by,
           ),
         );
         unawaited(_hostChats.remove(event.sessionId)?.dispose());
@@ -1922,6 +1924,7 @@ String _hostEndReason(String reason) => switch (reason) {
   HostSessionEndReason.internalError => HostSessionEndReason.internalError,
   'Closed(DisconnectedByHost)' ||
   HostSessionEndReason.disconnectedByHost => HostSessionEndReason.disconnectedByHost,
+  HostSessionEndReason.disconnectedByParticipant => HostSessionEndReason.disconnectedByParticipant,
   'Closed(HostShutdown)' || HostSessionEndReason.hostShutdown => HostSessionEndReason.hostShutdown,
   'Closed(EndedByPolicy)' ||
   HostSessionEndReason.endedByPolicy => HostSessionEndReason.endedByPolicy,

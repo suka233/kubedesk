@@ -201,7 +201,12 @@ impl ServiceHost {
                         .ended_sessions
                         .iter()
                         .find(|end| end.id == old.id)
-                        .map(|end| end.reason_code.as_ref().unwrap_or(&end.reason).clone())
+                        .map(|end| {
+                            crate::runtime::end_text(
+                                end.reason_code.as_ref().unwrap_or(&end.reason),
+                                end.disconnected_by.clone(),
+                            )
+                        })
                         .unwrap_or_default(),
                     ..Default::default()
                 });

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../session/session_voice.dart';
 import 'collab_avatar.dart';
 import 'collab_labels.dart';
 import 'collab_palette.dart';
+import 'collab_takeover.dart';
 import 'follow_ui.dart';
 import 'session_collab.dart';
 import 'session_follow.dart';
@@ -198,6 +200,7 @@ class CollabRow extends StatelessWidget {
         ? null
         : collabPlatformName(l, person.platform);
     final asking = collab.requests.any((p) => p.id == person.id);
+    final use = participantUseText(l, person);
     return Semantics(
       container: true,
       label: [
@@ -206,6 +209,7 @@ class CollabRow extends StatelessWidget {
         ?platform,
         roleLabel(l, role),
         ?voiceStatusLabel(l, person),
+        if (use != null) l.collabUsing(use),
       ].join(', '),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: KdTokens.s16, vertical: KdTokens.s8),
@@ -271,6 +275,16 @@ class CollabRow extends StatelessWidget {
                               ],
                             ),
                           ),
+                        if (use != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              l.collabUsing(use),
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.bodySmall!.copyWith(color: t.textSecondary),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -279,7 +293,30 @@ class CollabRow extends StatelessWidget {
                     VoiceStatusIcon(person: person),
                     const SizedBox(width: KdTokens.s8),
                   ],
-                  RoleChip(person: person, role: role),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      RoleChip(person: person, role: role),
+                      if (collab.state.canDisconnect(person))
+                        TextButton(
+                          key: ValueKey('collab-disconnect-${person.id}'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: t.danger,
+                            minimumSize: const Size(48, 44),
+                            padding: const EdgeInsets.symmetric(horizontal: KdTokens.s8),
+                          ),
+                          onPressed: collab.busy
+                              ? null
+                              : () => unawaited(confirmDisconnect(context, collab, person)),
+                          child: Semantics(
+                            label: l.collabActionDisconnectFor(name),
+                            excludeSemantics: true,
+                            child: Text(l.collabActionDisconnect),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -506,13 +543,16 @@ class CollabFooter extends StatelessWidget {
                 spinner: true,
               ),
               const SizedBox(height: KdTokens.s12),
-              OutlinedButton(
-                key: const ValueKey('collab-cancel-request'),
-                onPressed: busy ? null : collab.cancelRequest,
-                child: Semantics(
-                  label: l.collabActionCancelRequestFor(name),
-                  excludeSemantics: true,
-                  child: Text(l.collabActionCancelRequest),
+              _withTakeOver(
+                context,
+                OutlinedButton(
+                  key: const ValueKey('collab-cancel-request'),
+                  onPressed: busy ? null : collab.cancelRequest,
+                  child: Semantics(
+                    label: l.collabActionCancelRequestFor(name),
+                    excludeSemantics: true,
+                    child: Text(l.collabActionCancelRequest),
+                  ),
                 ),
               ),
             ],
@@ -524,11 +564,14 @@ class CollabFooter extends StatelessWidget {
           children: [
             _Hint(icon: Icons.lock_rounded, text: l.collabHintLocked(name)),
             const SizedBox(height: KdTokens.s12),
-            FilledButton.icon(
-              key: const ValueKey('collab-request'),
-              onPressed: busy ? null : collab.requestControl,
-              icon: const Icon(Icons.front_hand_outlined, size: 18),
-              label: Text(l.collabActionRequest),
+            _withTakeOver(
+              context,
+              FilledButton.icon(
+                key: const ValueKey('collab-request'),
+                onPressed: busy ? null : collab.requestControl,
+                icon: const Icon(Icons.front_hand_outlined, size: 18),
+                label: Text(l.collabActionRequest, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
             ),
           ],
         );
@@ -550,6 +593,32 @@ class CollabFooter extends StatelessWidget {
           ],
         );
     }
+  }
+
+  /// [ask] with, next to it, taking over from whoever locked control where this phone may.
+  Widget _withTakeOver(BuildContext context, Widget ask) {
+    final l = context.l10n;
+    final holder = collab.holder;
+    if (holder == null || !collab.state.canDisconnect(holder)) return ask;
+    return Row(
+      children: [
+        Expanded(child: ask),
+        const SizedBox(width: KdTokens.s8),
+        Expanded(
+          child: OutlinedButton(
+            key: const ValueKey('collab-take-over'),
+            onPressed: collab.busy
+                ? null
+                : () => unawaited(confirmDisconnect(context, collab, holder, takeOver: true)),
+            child: Semantics(
+              label: l.collabActionTakeOverFrom(participantName(l, holder)),
+              excludeSemantics: true,
+              child: Text(l.collabActionTakeOver),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
