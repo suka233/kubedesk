@@ -1761,6 +1761,48 @@ abstract class AppLocalizations {
   /// **'No picture'**
   String get appIslandStatusNoPicture;
 
+  /// Status in the capsule of the window in front while the connection is slow to answer, instead of the rate the pictures come in at
+  ///
+  /// In en, this message translates to:
+  /// **'Poor connection'**
+  String get appIslandStatusPoor;
+
+  /// Status in the capsule while the connection was lost and is being restored
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting…'**
+  String get appIslandStatusReconnecting;
+
+  /// Status in the capsule after the session has ended
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected'**
+  String get appIslandStatusLost;
+
+  /// Tooltip of the capsule, or of the thin bar, while it is collapsed. In the bar style the status is on the line above it
+  ///
+  /// In en, this message translates to:
+  /// **'Hold to move the window, click to expand'**
+  String get appIslandHintMove;
+
+  /// The same in full screen, where the window cannot be moved
+  ///
+  /// In en, this message translates to:
+  /// **'Click to expand'**
+  String get appIslandHintClick;
+
+  /// Tooltip of the capsule beside its buttons, once it is expanded
+  ///
+  /// In en, this message translates to:
+  /// **'Hold to move the window, double-click to maximize'**
+  String get appIslandHintMaximize;
+
+  /// The same where the window is maximized
+  ///
+  /// In en, this message translates to:
+  /// **'Hold to move the window, double-click to restore'**
+  String get appIslandHintRestore;
+
   /// Name of the button of the capsule that opens its menu
   ///
   /// In en, this message translates to:
@@ -1790,6 +1832,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Ask the other computer to send the whole picture again.'**
   String get appIslandRefreshHint;
+
+  /// Menu entry of the capsule, and title of the setting: how the control at the top of a remote app's window looks while it is collapsed
+  ///
+  /// In en, this message translates to:
+  /// **'Island style'**
+  String get appIslandStyle;
+
+  /// A black capsule with the status in words
+  ///
+  /// In en, this message translates to:
+  /// **'Capsule'**
+  String get appIslandStyleCapsule;
+
+  /// A thin translucent bar without words, which tells the status by its colour and shape
+  ///
+  /// In en, this message translates to:
+  /// **'Thin bar'**
+  String get appIslandStyleBar;
 
   /// Menu entry of the capsule that opens the choice of the side of the window it sits on
   ///
@@ -10010,6 +10070,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remote apps'**
   String get settingsSectionRemoteApps;
+
+  /// Under the title "Island style" in the settings
+  ///
+  /// In en, this message translates to:
+  /// **'How the control at the top of a remote app window looks until you open it.'**
+  String get settingsIslandStyleHint;
+
+  /// Under the choice "Capsule"
+  ///
+  /// In en, this message translates to:
+  /// **'Shows the status in words'**
+  String get settingsIslandCapsuleHint;
+
+  /// Under the choice "Thin bar"
+  ///
+  /// In en, this message translates to:
+  /// **'Shows the status by color and shape'**
+  String get settingsIslandBarHint;
+
+  /// No description provided for @settingsIslandHover.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand on hover'**
+  String get settingsIslandHover;
+
+  /// No description provided for @settingsIslandHoverHint.
+  ///
+  /// In en, this message translates to:
+  /// **'When this is off, click the island to expand it.'**
+  String get settingsIslandHoverHint;
 
   /// No description provided for @settingsKeepInTray.
   ///

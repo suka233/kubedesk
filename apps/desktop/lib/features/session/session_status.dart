@@ -7,6 +7,9 @@ import '../../l10n/l10n.dart';
 import '../../util/labels.dart';
 import '../../util/line_separator.dart';
 
+/// A round trip from here on is a poor connection.
+const int kPoorRttMs = 150;
+
 /// Colour role for the connection quality shown next to the statistics.
 ///
 /// Green: low latency and a smooth picture; amber: usable; red: poor. Before
@@ -14,7 +17,7 @@ import '../../util/line_separator.dart';
 KdTone qualityTone(SessionStats s) {
   if (s.fps <= 0 && s.rttMs <= 0) return KdTone.neutral;
   if (s.rttMs < 60 && s.fps >= 20) return KdTone.success;
-  if (s.rttMs < 150 && s.fps >= 10) return KdTone.warning;
+  if (s.rttMs < kPoorRttMs && s.fps >= 10) return KdTone.warning;
   return KdTone.danger;
 }
 

@@ -32,6 +32,7 @@ import 'package:kubedesk_desktop/features/session/session_page.dart';
 import 'package:kubedesk_desktop/features/settings/settings_remote_apps.dart';
 import 'package:kubedesk_desktop/l10n/l10n.dart';
 import 'package:kubedesk_desktop/shell/app_desktop_memory.dart';
+import 'package:kubedesk_desktop/shell/app_view_memory.dart';
 import 'package:kubedesk_desktop/windowing/desktop_integration.dart';
 import 'package:kubedesk_desktop/windowing/fake_desktop_integration.dart';
 import 'package:kubedesk_desktop/windowing/window_controls.dart';
@@ -538,7 +539,10 @@ void main() {
           appName: zh ? '微信' : 'WeChat',
           deviceName: _device(locale),
         );
-      shotSize(tester, const Size(860, 620));
+      final island = AppViewMemory(
+        islandStyle: zh ? AppIslandStyle.bar : AppIslandStyle.capsule,
+      );
+      shotSize(tester, const Size(860, 920));
       await tester.pumpWidget(
         shotApp(
           Builder(
@@ -549,7 +553,7 @@ void main() {
                   constraints: const BoxConstraints(maxWidth: 720),
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
-                    child: RemoteAppsSettingsSection(memory: memory, isMac: false),
+                    child: RemoteAppsSettingsSection(memory: memory, island: island, isMac: false),
                   ),
                 ),
               ),

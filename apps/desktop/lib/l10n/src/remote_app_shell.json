@@ -139,6 +139,29 @@
     "en": "Remote apps",
     "zh": "远程应用"
   },
+  "settingsIslandStyleHint": {
+    "en": "How the control at the top of a remote app window looks until you open it.",
+    "zh": "远程应用窗口顶部的控件，收起时是什么样子。",
+    "desc": "Under the title \"Island style\" in the settings"
+  },
+  "settingsIslandCapsuleHint": {
+    "en": "Shows the status in words",
+    "zh": "用文字显示状态",
+    "desc": "Under the choice \"Capsule\""
+  },
+  "settingsIslandBarHint": {
+    "en": "Shows the status by color and shape",
+    "zh": "用颜色和形状显示状态",
+    "desc": "Under the choice \"Thin bar\""
+  },
+  "settingsIslandHover": {
+    "en": "Expand on hover",
+    "zh": "鼠标移上去时自动展开"
+  },
+  "settingsIslandHoverHint": {
+    "en": "When this is off, click the island to expand it.",
+    "zh": "关掉后，点击灵动岛才展开。"
+  },
   "settingsKeepInTray": {
     "en": "Keep in the tray when the main window is closed",
     "zh": "关闭主窗口后留在托盘"

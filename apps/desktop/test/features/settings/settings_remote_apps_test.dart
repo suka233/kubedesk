@@ -1,11 +1,14 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kubedesk_desktop/features/session/app_windows/app_window_registry.dart';
 import 'package:kubedesk_desktop/features/settings/settings_page.dart';
 import 'package:kubedesk_desktop/features/settings/settings_remote_apps.dart';
 import 'package:kubedesk_desktop/shell/app_desktop_memory.dart';
+import 'package:kubedesk_desktop/shell/app_view_memory.dart';
+import 'package:kubedesk_desktop/windowing/remote_app_windows.dart';
 
+import '../../windowing/fake_window_host.dart';
 import '../onboarding/_harness.dart';
 import '_settings_harness.dart';
 
@@ -43,6 +46,7 @@ AppDesktopMemory _memory({bool withApps = true}) {
 Future<void> _pump(
   WidgetTester tester,
   AppDesktopMemory? memory, {
+  AppViewMemory? island,
   bool? isMac,
   Locale locale = const Locale('en'),
   Brightness brightness = Brightness.light,
@@ -52,7 +56,7 @@ Future<void> _pump(
     harness(
       SingleChildScrollView(
         padding: const EdgeInsets.all(24),
-        child: RemoteAppsSettingsSection(memory: memory, isMac: isMac),
+        child: RemoteAppsSettingsSection(memory: memory, island: island, isMac: isMac),
       ),
       locale: locale,
       brightness: brightness,
@@ -167,6 +171,88 @@ void main() {
     expect(find.text('远程应用的通知'), findsOneWidget);
     expect(find.textContaining('不保证一条不漏'), findsOneWidget);
     expect(find.text('有快捷方式'), findsOneWidget);
+  });
+
+  testWidgets('the island is a capsule that comes out by itself, and both can be changed', (
+    tester,
+  ) async {
+    const capsule = ValueKey('settings-island-style-capsule');
+    const bar = ValueKey('settings-island-style-bar');
+    final semantics = tester.ensureSemantics();
+    final island = AppViewMemory();
+    await _pump(tester, null, island: island);
+    expect(find.text('Island style'), findsOneWidget);
+    expect(
+      tester.getSemantics(find.byKey(capsule)),
+      isSemantics(label: 'Capsule', isChecked: true),
+    );
+    expect(tester.getSemantics(find.byKey(bar)), isSemantics(label: 'Thin bar', isChecked: false));
+
+    await tester.tap(find.byKey(bar));
+    await tester.pumpAndSettle();
+    expect(island.islandStyle, AppIslandStyle.bar);
+    expect(tester.getSemantics(find.byKey(capsule)), isSemantics(isChecked: false));
+    expect(tester.getSemantics(find.byKey(bar)), isSemantics(isChecked: true));
+
+    const hover = ValueKey('settings-island-hover');
+    expect(tester.widget<Switch>(find.byKey(hover)).value, isTrue);
+    await tester.tap(find.byKey(hover));
+    await tester.pumpAndSettle();
+    expect(island.islandHoverExpand, isFalse);
+    expect(tester.widget<Switch>(find.byKey(hover)).value, isFalse);
+    semantics.dispose();
+  });
+
+  testWidgets('the small windows show the island in their middle', (tester) async {
+    await _pump(tester, null, island: AppViewMemory());
+    for (final style in AppIslandStyle.values) {
+      final option = find.byKey(ValueKey('settings-island-style-${style.name}'));
+      final island = find.descendant(
+        of: option,
+        matching: find.byKey(const ValueKey('app-window-island')),
+      );
+      expect(tester.getCenter(island).dx, moreOrLessEquals(tester.getCenter(option).dx));
+    }
+  });
+
+  testWidgets('the look of the island can be chosen with the keyboard', (tester) async {
+    final island = AppViewMemory();
+    await _pump(tester, null, island: island);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(island.islandStyle, AppIslandStyle.bar);
+  });
+
+  testWidgets('the island is in Chinese too, and in a narrow window', (tester) async {
+    await _pump(tester, null, island: AppViewMemory(), locale: const Locale('zh'));
+    for (final text in ['灵动岛样式', '胶囊', '细条', '鼠标移上去时自动展开']) {
+      expect(find.text(text), findsOneWidget);
+    }
+    tester.view.physicalSize = const Size(420, 900);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the settings page has the island only where apps have windows of their own', (
+    tester,
+  ) async {
+    await TestEnv.create();
+    final registry = RemoteAppViewRegistry();
+    final before = RemoteAppViewRegistry.instance;
+    RemoteAppViewRegistry.instance = registry;
+    AppViewMemory.instance = AppViewMemory();
+    addTearDown(() {
+      RemoteAppViewRegistry.instance = before;
+      AppViewMemory.instance = null;
+    });
+    await pumpSettingsPage(tester);
+    expect(find.text('Island style'), findsNothing);
+    registry.windows = RemoteAppWindows(FakeWindowHost());
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpSettingsPage(tester);
+    expect(find.text('Island style'), findsOneWidget);
   });
 
   testWidgets('is not there where the program has no tray and no notifications to give', (

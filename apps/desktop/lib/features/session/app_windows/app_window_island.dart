@@ -9,11 +9,14 @@ import 'package:kd_bridge/kd_bridge.dart' show QualityKind, QualityPreset;
 import 'package:kd_ui/kd_ui.dart';
 
 import '../../../l10n/l10n.dart';
-import '../../../shell/app_view_memory.dart' show AppIslandDock;
+import '../../../shell/app_view_memory.dart' show AppIslandDock, AppIslandStyle;
 import 'app_window_choice.dart' show RemoteAppWindowChoice;
+import 'app_window_island_bar.dart';
+import 'app_window_link_watch.dart' show AppIslandLink;
 import 'app_window_presence.dart';
 
-export '../../../shell/app_view_memory.dart' show AppIslandDock;
+export '../../../shell/app_view_memory.dart' show AppIslandDock, AppIslandStyle;
+export 'app_window_link_watch.dart' show AppIslandLink;
 
 /// How long the pointer has to rest on the collapsed island before it comes out.
 const Duration kAppIslandHoverDelay = Duration(milliseconds: 300);
@@ -45,6 +48,15 @@ const double kAppIslandExpandedHeight = 38;
 /// edge when it is docked there.
 const double kAppIslandTop = 6;
 const double kAppIslandEdgeGap = 12;
+
+/// In the bar style the island keeps this far below the top edge: on Windows the pointer is
+/// the system's in the strip above, to resize the window with, and never gets here. A window
+/// that cannot be resized by its edge has no such strip, and the bar can be pressed right up
+/// to the top of the screen.
+const double kAppIslandBarTop = 8;
+
+/// What can be pressed of the thin bar, which is much more than what is seen of it.
+const Size kAppIslandBarReach = Size(96, 24);
 
 /// How far from the left edge a capsule keeps where the window has something at its
 /// top-left corner that it must not cover: the plate over the other computer's sharing
@@ -115,13 +127,15 @@ class AppWindowIslandController {
 /// The black capsule at the top of the window of a remote app: it says how the window's
 /// picture comes in, and holds what used to be in the title bar and the toolbar.
 ///
-/// - Collapsed it is a small status line. A press that moves [kAppIslandDragSlop] calls
-///   [onDragStart] once, and the window is the system's to drag from then on; a click
-///   brings it out; a double click calls [onToggleMaximize].
+/// - Collapsed it is a small status line, or in the bar style ([AppIslandStyle.bar]) a thin
+///   translucent bar without words that tells the status by its colour and shape. A press
+///   that moves [kAppIslandDragSlop] calls [onDragStart] once, and the window is the
+///   system's to drag from then on; a click brings it out; a double click calls
+///   [onToggleMaximize].
 /// - Out, it has the buttons to minimize, maximize or restore, open the menu, and close
 ///   the window. It comes out after the pointer has rested on it for
-///   [kAppIslandHoverDelay], and goes back [kAppIslandCollapseDelay] after the pointer has
-///   left, but not while the menu is open or the keyboard is in it.
+///   [kAppIslandHoverDelay] (with [hoverExpand]), and goes back [kAppIslandCollapseDelay]
+///   after the pointer has left, but not while the menu is open or the keyboard is in it.
 /// - The menu has the rarer things: the picture quality, refreshing the picture, the full
 ///   desktop, the keys, where the capsule sits, ending the app's windows here, and quitting
 ///   the app over there. Where the app has windows that are not open here, or can make a new
@@ -146,7 +160,10 @@ class AppWindowIsland extends StatefulWidget {
     this.picture = AppIslandPicture.ready,
     this.sizing = false,
     this.paused = false,
+    this.link = AppIslandLink.good,
     this.maximized = false,
+    this.style = AppIslandStyle.capsule,
+    this.hoverExpand = true,
     this.dock = AppIslandDock.center,
     this.clearLeft = kAppIslandClearLeft,
     this.canQuit = false,
@@ -165,6 +182,7 @@ class AppWindowIsland extends StatefulWidget {
     this.onCloseAll,
     this.onRefresh,
     this.onFullDesktop,
+    this.onStyleChanged,
     this.onDockChanged,
     this.onKeyMappingChanged,
     this.onToggleFullscreen,
@@ -192,8 +210,18 @@ class AppWindowIsland extends StatefulWidget {
   /// The other computer has stopped sending this window's picture.
   final bool paused;
 
+  /// How the connection is. A poor one is told in the window that is in front only: the
+  /// others are sent few pictures anyway.
+  final AppIslandLink link;
+
   /// The window is maximized: the button restores it.
   final bool maximized;
+
+  /// How it looks while it is collapsed.
+  final AppIslandStyle style;
+
+  /// Resting the pointer on it brings it out; without it only a click does.
+  final bool hoverExpand;
 
   /// Which side of the window the capsule sits on.
   final AppIslandDock dock;
@@ -262,6 +290,7 @@ class AppWindowIsland extends StatefulWidget {
   final VoidCallback? onQuit;
   final VoidCallback? onRefresh;
   final VoidCallback? onFullDesktop;
+  final ValueChanged<AppIslandStyle>? onStyleChanged;
   final ValueChanged<AppIslandDock>? onDockChanged;
   final ValueChanged<bool>? onKeyMappingChanged;
   final VoidCallback? onToggleFullscreen;
@@ -350,9 +379,9 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
   }
 
   void _enter() {
-    _hovering = true;
+    setState(() => _hovering = true);
     _collapseTimer?.cancel();
-    if (_expanded || _pointer != null) return;
+    if (_expanded || _pointer != null || !widget.hoverExpand) return;
     _hoverTimer?.cancel();
     _hoverTimer = Timer(kAppIslandHoverDelay, () {
       if (mounted && _hovering && _pointer == null) _expand();
@@ -360,7 +389,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
   }
 
   void _exit() {
-    _hovering = false;
+    setState(() => _hovering = false);
     _hoverTimer?.cancel();
     _scheduleCollapse();
   }
@@ -428,6 +457,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
       widget.onToggleFullscreen != null ||
       (widget.keyMapping != null && widget.onKeyMappingChanged != null) ||
       widget.extraMenuItems.isNotEmpty ||
+      widget.onStyleChanged != null ||
       widget.onDockChanged != null ||
       widget.onCloseAll != null ||
       (widget.canQuit && widget.onQuit != null);
@@ -528,7 +558,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
         builder: (context, box) {
           final span = _Span.of(box.biggest, widget.clearLeft);
           return CustomSingleChildLayout(
-            delegate: _IslandLayout(dock: widget.dock, span: span),
+            delegate: _IslandLayout(dock: widget.dock, span: span, top: _top - _reachAbove),
             child: Theme(
               data: _menuTheme(Theme.of(context)),
               child: MenuAnchor(
@@ -549,11 +579,38 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
     );
   }
 
+  bool get _bar => widget.style == AppIslandStyle.bar;
+
+  double get _top => _bar ? kAppIslandBarTop : kAppIslandTop;
+
+  /// How much of the room above the bar can be pressed as well: all of it where the window
+  /// has no edge there to be resized by.
+  double get _reachAbove => _bar && (widget.maximized || widget.fullscreen) ? _top : 0;
+
+  /// The pointer says that what is under it can be moved (which it cannot in full screen).
+  /// Windows has no hand for it, only the four arrows, and a Mac no arrows, only the hand.
+  MouseCursor get _cursor => switch (defaultTargetPlatform) {
+    _ when widget.fullscreen => SystemMouseCursors.click,
+    TargetPlatform.windows => SystemMouseCursors.move,
+    _ => _grabbing ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+  };
+
+  /// What a click and a drag do, and before it the status where it is not there in words. (A
+  /// window in full screen cannot be moved.)
+  String _hint(AppLocalizations l, _Status status) {
+    final fixed = widget.fullscreen;
+    return [
+      if (fixed || (_bar && !_expanded)) status.label,
+      if (!_expanded)
+        fixed ? l.appIslandHintClick : l.appIslandHintMove
+      else if (!fixed)
+        widget.maximized ? l.appIslandHintRestore : l.appIslandHintMaximize,
+    ].join('\n');
+  }
+
   Widget _capsule(BuildContext context, _Status status, _Span span, Duration motion) {
-    const t = KdTokens.dark;
-    final expanded = _expanded;
-    final text = _textStyle(context, status.color);
-    final budget = span.roomFor(widget.dock) - (expanded ? _expandedFixed : _collapsedFixed);
+    final thin = _bar && !_expanded;
+    final near = _hovering || _grabbing;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -569,7 +626,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
       child: MouseRegion(
         onEnter: (_) => _enter(),
         onExit: (_) => _exit(),
-        cursor: _grabbing ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+        cursor: _cursor,
         child: Listener(
           key: const ValueKey('app-window-island'),
           behavior: HitTestBehavior.opaque,
@@ -577,78 +634,134 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
           onPointerMove: _move,
           onPointerUp: _up,
           onPointerCancel: _cancel,
-          child: DecoratedBox(
-            decoration: ShapeDecoration(
-              color: Colors.black,
-              shape: StadiumBorder(
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.14), width: 0.5),
-              ),
-              shadows: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.38),
-                  blurRadius: 14,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: AnimatedSize(
-              duration: motion,
-              curve: KdTokens.curve,
-              alignment: Alignment.centerLeft,
-              child: SizedBox(
-                height: expanded ? kAppIslandExpandedHeight : kAppIslandCollapsedHeight,
-                child: Padding(
-                  padding: const EdgeInsets.only(left: _padStart),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _StatusMark(status: status, size: _dotSize),
-                        if (budget >= _minTextWidth) ...[
-                          const SizedBox(width: _markGap),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: budget),
-                            child: Text(
-                              status.label,
-                              key: const ValueKey('app-island-status'),
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.ellipsis,
-                              style: text,
-                            ),
-                          ),
-                        ],
-                        if (expanded)
-                          _Reveal(
-                            motion: motion,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const SizedBox(width: 8),
-                                Container(
-                                  width: 1,
-                                  height: 14,
-                                  color: t.textPrimary.withValues(alpha: 0.2),
+          child: Tooltip(
+            message: _hint(context.l10n, status),
+            excludeFromSemantics: true,
+            triggerMode: TooltipTriggerMode.manual,
+            // Where resting on it brings it out, it is not to say something at the same time.
+            waitDuration: widget.hoverExpand ? _hintDelay : null,
+            child: ConstrainedBox(
+              constraints: _bar
+                  ? BoxConstraints(
+                      minWidth: math.min(kAppIslandBarReach.width, span.roomFor(widget.dock)),
+                      minHeight: _reachAbove + kAppIslandBarReach.height,
+                    )
+                  : const BoxConstraints(),
+              child: Padding(
+                padding: EdgeInsets.only(top: _reachAbove),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: TweenAnimationBuilder<Decoration>(
+                    tween: DecorationTween(
+                      end: _face(thin: thin, near: near),
+                    ),
+                    duration: motion,
+                    curve: KdTokens.curve,
+                    builder: (context, face, child) => DecoratedBox(decoration: face, child: child),
+                    child: AnimatedSize(
+                      duration: motion,
+                      curve: KdTokens.curve,
+                      alignment: _bar ? Alignment.center : Alignment.centerLeft,
+                      child: thin
+                          ? Semantics(
+                              label: status.label,
+                              child: Padding(
+                                padding: const EdgeInsets.all(_barPad),
+                                child: AppIslandBar(
+                                  key: const ValueKey('app-island-bar'),
+                                  shape: status.shape,
+                                  color: status.barColor,
+                                  near: near,
                                 ),
-                                const SizedBox(width: 6),
-                                Row(
-                                  key: _buttons,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: _buttonRow(context),
-                                ),
-                                const SizedBox(width: _padEndOut),
-                              ],
-                            ),
-                          )
-                        else
-                          const SizedBox(width: _padEnd),
-                      ],
+                              ),
+                            )
+                          : _bar
+                          ? _Reveal(motion: motion, child: _words(context, status, span, motion))
+                          : _words(context, status, span, motion),
                     ),
                   ),
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The black of the capsule; behind the thin bar only a shade, so that the bar is seen on a
+  /// light picture as well.
+  Decoration _face({required bool thin, required bool near}) => ShapeDecoration(
+    color: Colors.black.withValues(alpha: !thin ? 1 : (near ? 0.7 : 0.48)),
+    shape: StadiumBorder(
+      side: BorderSide(color: Colors.white.withValues(alpha: thin ? 0.2 : 0.14), width: 0.5),
+    ),
+    shadows: [
+      if (!thin)
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.38),
+          blurRadius: 14,
+          offset: const Offset(0, 4),
+        ),
+    ],
+  );
+
+  /// What is in the capsule: the status, and the buttons where it is out.
+  Widget _words(BuildContext context, _Status status, _Span span, Duration motion) {
+    const t = KdTokens.dark;
+    final expanded = _expanded;
+    final budget = span.roomFor(widget.dock) - (expanded ? _expandedFixed : _collapsedFixed);
+    return SizedBox(
+      height: expanded ? kAppIslandExpandedHeight : kAppIslandCollapsedHeight,
+      child: Padding(
+        padding: const EdgeInsets.only(left: _padStart),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _StatusMark(status: status, size: _dotSize),
+              if (budget >= _minTextWidth) ...[
+                const SizedBox(width: _markGap),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: budget),
+                  child: Text(
+                    status.label,
+                    key: const ValueKey('app-island-status'),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: _textStyle(context, status.color),
+                  ),
+                ),
+              ],
+              if (expanded)
+                _Reveal(
+                  motion: motion,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(width: 8),
+                      Container(
+                        width: 1,
+                        height: 14,
+                        color: t.textPrimary.withValues(alpha: 0.2),
+                      ),
+                      const SizedBox(width: 6),
+                      Row(
+                        key: _buttons,
+                        mainAxisSize: MainAxisSize.min,
+                        children: _buttonRow(context),
+                      ),
+                      const SizedBox(width: _padEndOut),
+                    ],
+                  ),
+                )
+              else
+                const SizedBox(width: _padEnd),
+            ],
           ),
         ),
       ),
@@ -704,40 +817,96 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
   _Status _statusOf(BuildContext context) {
     final l = context.l10n;
     const t = KdTokens.dark;
+    switch (widget.link) {
+      case AppIslandLink.lost:
+        return _Status(
+          _Mark.ring,
+          t.danger,
+          t.textPrimary,
+          l.appIslandStatusLost,
+          AppIslandBarShape.broken,
+        );
+      case AppIslandLink.reconnecting:
+        return _Status(
+          _Mark.spinner,
+          _poorColor,
+          t.textPrimary,
+          l.appIslandStatusReconnecting,
+          AppIslandBarShape.busy,
+        );
+      case AppIslandLink.good || AppIslandLink.poor:
+        break;
+    }
     if (widget.paused) {
-      return _Status(_Mark.ring, t.textTertiary, t.textSecondary, l.appWindowPaused);
+      return _Status(
+        _Mark.ring,
+        t.textTertiary,
+        t.textSecondary,
+        l.appWindowPaused,
+        AppIslandBarShape.paused,
+        barColor: _idleColor,
+      );
     }
     switch (widget.picture) {
       case AppIslandPicture.waiting:
-        return _Status(_Mark.spinner, t.accent, t.textPrimary, l.appIslandStatusWaiting);
+        return _Status(
+          _Mark.spinner,
+          t.accent,
+          t.textPrimary,
+          l.appIslandStatusWaiting,
+          AppIslandBarShape.busy,
+        );
       case AppIslandPicture.failed:
-        return _Status(_Mark.ring, t.danger, t.textPrimary, l.appIslandStatusNoPicture);
+        return _Status(
+          _Mark.ring,
+          t.danger,
+          t.textPrimary,
+          l.appIslandStatusNoPicture,
+          AppIslandBarShape.hollow,
+        );
       case AppIslandPicture.ready:
         break;
     }
     if (widget.sizing) {
-      return _Status(_Mark.spinner, t.accent, t.textPrimary, l.appViewResizing);
+      return _Status(
+        _Mark.spinner,
+        t.accent,
+        t.textPrimary,
+        l.appViewResizing,
+        AppIslandBarShape.busy,
+      );
     }
     final presence = widget.presence;
     final fps = kAppIslandNominalFps[presence]!;
     return switch (presence) {
+      AppWindowPresence.foreground when widget.link == AppIslandLink.poor => _Status(
+        _Mark.dot,
+        _poorColor,
+        _poorColor,
+        l.appIslandStatusPoor,
+        AppIslandBarShape.weak,
+      ),
       AppWindowPresence.foreground => _Status(
         _Mark.dot,
         t.success,
         t.textPrimary,
         l.appIslandStatusSharp(fps),
+        AppIslandBarShape.full,
       ),
       AppWindowPresence.background => _Status(
         _Mark.dot,
         t.warning,
         t.warning,
         l.appIslandStatusBackground(fps),
+        AppIslandBarShape.short,
       ),
       AppWindowPresence.hidden => _Status(
         _Mark.dot,
         t.textTertiary,
         t.textSecondary,
         l.appIslandStatusHidden(fps),
+        AppIslandBarShape.brief,
+        barColor: _idleColor,
       ),
     };
   }
@@ -890,6 +1059,7 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
     final onQuality = widget.onQualityChanged;
     final mapping = widget.keyMapping;
     final onMapping = widget.onKeyMappingChanged;
+    final onStyle = widget.onStyleChanged;
     final onDock = widget.onDockChanged;
     final win = _winKeyName();
 
@@ -1010,6 +1180,27 @@ class _AppWindowIslandState extends State<AppWindowIsland> {
       ...widget.extraMenuItems,
     ];
     final window = <Widget>[
+      if (onStyle != null)
+        SubmenuButton(
+          key: const ValueKey('app-island-style'),
+          leadingIcon: icon(Icons.horizontal_rule_rounded),
+          menuStyle: _subMenuStyle(),
+          menuChildren: [
+            for (final (style, label) in [
+              (AppIslandStyle.capsule, l.appIslandStyleCapsule),
+              (AppIslandStyle.bar, l.appIslandStyleBar),
+            ])
+              item(
+                key: ValueKey('app-island-style-${style.name}'),
+                leading: check(widget.style == style),
+                label: label,
+                checked: widget.style == style,
+                radio: true,
+                onPressed: () => onStyle(style),
+              ),
+          ],
+          child: Text(l.appIslandStyle),
+        ),
       if (onDock != null)
         SubmenuButton(
           key: const ValueKey('app-island-position'),
@@ -1132,10 +1323,11 @@ class _Span {
 /// Where the capsule is: against the side its dock names, or in the middle of the window
 /// (as near as the span lets it be).
 class _IslandLayout extends SingleChildLayoutDelegate {
-  const _IslandLayout({required this.dock, required this.span});
+  const _IslandLayout({required this.dock, required this.span, required this.top});
 
   final AppIslandDock dock;
   final _Span span;
+  final double top;
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
@@ -1153,11 +1345,11 @@ class _IslandLayout extends SingleChildLayoutDelegate {
             ? math.min(math.max(middle, span.left), span.right - childSize.width)
             : middle,
     };
-    return Offset(x, kAppIslandTop);
+    return Offset(x, top);
   }
 
   @override
-  bool shouldRelayout(_IslandLayout old) => old.dock != dock || old.span != span;
+  bool shouldRelayout(_IslandLayout old) => old.dock != dock || old.span != span || old.top != top;
 }
 
 // What the capsule says ----------------------------------------------------------
@@ -1166,13 +1358,26 @@ enum _Mark { dot, ring, spinner }
 
 @immutable
 class _Status {
-  const _Status(this.mark, this.markColor, this.color, this.label);
+  const _Status(this.mark, this.markColor, this.color, this.label, this.shape, {Color? barColor})
+    : barColor = barColor ?? markColor;
 
   final _Mark mark;
   final Color markColor;
   final Color color;
   final String label;
+
+  /// What it looks like as a thin bar.
+  final AppIslandBarShape shape;
+  final Color barColor;
 }
+
+/// The thin bar of a window that is sent no pictures: a colour that is none, and is seen on
+/// the shade behind it.
+const Color _idleColor = Color(0xFFCDD3DD);
+
+/// A poor connection: between the amber of a window in the background and the red of a
+/// fault.
+const Color _poorColor = Color(0xFFFF9A52);
 
 // The room the parts of the capsule need besides its words.
 const double _padStart = 12;
@@ -1182,6 +1387,13 @@ const double _markGap = 8;
 const double _collapsedFixed = _padStart + _dotSize + _markGap + _padEnd;
 const double _expandedFixed =
     _padStart + _dotSize + _markGap + 8 + 1 + 6 + 4 * _buttonSize + _padEndOut;
+
+/// The rim of the translucent pill around the thin bar.
+const double _barPad = 1.5;
+
+/// How long the pointer rests on the island before it says what a press does, where resting
+/// on it brings it out as well.
+const Duration _hintDelay = Duration(milliseconds: 1200);
 
 /// The least room for the words to be worth drawing.
 const double _minTextWidth = 36;

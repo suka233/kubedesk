@@ -898,6 +898,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appIslandStatusNoPicture => '没有画面';
 
   @override
+  String get appIslandStatusPoor => '线路较差';
+
+  @override
+  String get appIslandStatusReconnecting => '正在重连…';
+
+  @override
+  String get appIslandStatusLost => '已断开';
+
+  @override
+  String get appIslandHintMove => '按住可移动窗口，点击展开';
+
+  @override
+  String get appIslandHintClick => '点击展开';
+
+  @override
+  String get appIslandHintMaximize => '按住可移动窗口，双击最大化';
+
+  @override
+  String get appIslandHintRestore => '按住可移动窗口，双击还原';
+
+  @override
   String get appIslandMore => '更多';
 
   @override
@@ -911,6 +932,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appIslandRefreshHint => '请对方电脑把整个画面重新发送一次。';
+
+  @override
+  String get appIslandStyle => '灵动岛样式';
+
+  @override
+  String get appIslandStyleCapsule => '胶囊';
+
+  @override
+  String get appIslandStyleBar => '细条';
 
   @override
   String get appIslandPosition => '灵动岛位置';
@@ -5551,6 +5581,21 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsSectionRemoteApps => '远程应用';
+
+  @override
+  String get settingsIslandStyleHint => '远程应用窗口顶部的控件，收起时是什么样子。';
+
+  @override
+  String get settingsIslandCapsuleHint => '用文字显示状态';
+
+  @override
+  String get settingsIslandBarHint => '用颜色和形状显示状态';
+
+  @override
+  String get settingsIslandHover => '鼠标移上去时自动展开';
+
+  @override
+  String get settingsIslandHoverHint => '关掉后，点击灵动岛才展开。';
 
   @override
   String get settingsKeepInTray => '关闭主窗口后留在托盘';

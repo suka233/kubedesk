@@ -31,6 +31,7 @@ import 'app_window_first_picture.dart';
 import 'app_window_geometry.dart';
 import 'app_window_island.dart';
 import 'app_window_keys.dart';
+import 'app_window_link_watch.dart';
 import 'app_window_note.dart';
 import 'app_window_opening_cover.dart';
 import 'app_window_picture.dart';
@@ -122,6 +123,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
   final AppWindowIslandController _island = AppWindowIslandController();
   final AppWindowPictureWait _pictureWait = AppWindowPictureWait();
   late final AppWindowFirstPicture _first;
+  late final AppWindowLinkWatch _link;
   final FocusNode _focus = FocusNode(debugLabel: 'remote app window');
   final GlobalKey _surface = GlobalKey();
   final NativeCursorSync _cursor = NativeCursorSync();
@@ -156,6 +158,8 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     final health = _session.health;
     _health = health == null ? null : SessionHealthLive(health);
     _inputBlock = InputBlockLive(_live, _assist, _health);
+    _link = AppWindowLinkWatch(state: _live.state, stats: _live.stats, link: _health?.link)
+      ..addListener(_rebuild);
     _view = SessionViewState.of(_session);
     _keys = AppWindowKeys(_session);
     _press = AppWindowPress(this);
@@ -221,6 +225,9 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
     _live.state.removeListener(_syncLive);
     _live.cursor.removeListener(_syncCursor);
     _focus.removeListener(_syncLive);
+    _link
+      ..removeListener(_rebuild)
+      ..dispose();
     _press.cancel();
     _files.api?.carets.removeListener(_scheduleIme);
     _files.dispose();
@@ -709,6 +716,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
         : null;
     final fullscreen = _window.state == RemoteAppWindowState.fullscreen;
     final keyMapping = _app.keyMapping;
+    final memory = AppViewMemory.instance;
     return ValueListenableBuilder<SessionStats>(
       valueListenable: _live.stats,
       builder: (context, stats, _) => AppWindowIsland(
@@ -725,7 +733,10 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
         // one comes.
         sizing: _window.sizing || stretch != const Offset(1, 1) || _pictureWait.waiting,
         paused: _window.paused,
+        link: _link.value,
         maximized: _window.maximized,
+        style: memory?.islandStyle ?? AppIslandStyle.capsule,
+        hoverExpand: memory?.islandHoverExpand ?? true,
         dock: _dock,
         clearLeft: _clearLeft(plate),
         appName: _app.appName ?? _window.info.title,
@@ -754,6 +765,7 @@ class _AppWindowViewState extends State<AppWindowView> implements AppPressHost {
         onToggleFullscreen: () => unawaited(_controls.setFullscreen(!fullscreen)),
         onKeyMappingChanged: (on) => unawaited(_app.setKeyMapping(on)),
         onQualityChanged: (preset) => unawaited(_session.setQuality(preset).whenComplete(_rebuild)),
+        onStyleChanged: memory?.setIslandStyle,
         onDockChanged: _dockChanged,
         onActionDone: _focusPicture,
       ),

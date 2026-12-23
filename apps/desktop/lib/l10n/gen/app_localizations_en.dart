@@ -945,6 +945,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appIslandStatusNoPicture => 'No picture';
 
   @override
+  String get appIslandStatusPoor => 'Poor connection';
+
+  @override
+  String get appIslandStatusReconnecting => 'Reconnecting…';
+
+  @override
+  String get appIslandStatusLost => 'Disconnected';
+
+  @override
+  String get appIslandHintMove => 'Hold to move the window, click to expand';
+
+  @override
+  String get appIslandHintClick => 'Click to expand';
+
+  @override
+  String get appIslandHintMaximize => 'Hold to move the window, double-click to maximize';
+
+  @override
+  String get appIslandHintRestore => 'Hold to move the window, double-click to restore';
+
+  @override
   String get appIslandMore => 'More';
 
   @override
@@ -959,6 +980,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appIslandRefreshHint => 'Ask the other computer to send the whole picture again.';
+
+  @override
+  String get appIslandStyle => 'Island style';
+
+  @override
+  String get appIslandStyleCapsule => 'Capsule';
+
+  @override
+  String get appIslandStyleBar => 'Thin bar';
 
   @override
   String get appIslandPosition => 'Island position';
@@ -5976,6 +6006,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSectionRemoteApps => 'Remote apps';
+
+  @override
+  String get settingsIslandStyleHint =>
+      'How the control at the top of a remote app window looks until you open it.';
+
+  @override
+  String get settingsIslandCapsuleHint => 'Shows the status in words';
+
+  @override
+  String get settingsIslandBarHint => 'Shows the status by color and shape';
+
+  @override
+  String get settingsIslandHover => 'Expand on hover';
+
+  @override
+  String get settingsIslandHoverHint => 'When this is off, click the island to expand it.';
 
   @override
   String get settingsKeepInTray => 'Keep in the tray when the main window is closed';

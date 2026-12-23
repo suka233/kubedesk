@@ -2,7 +2,9 @@
 // picture of a light app and of a dark one (drawn here, as a stand-in for the other computer's
 // window): collapsed while the window is in front, behind another, being resized and paused;
 // out, with the pointer on it; with its menu open, and the quality submenu; docked to the
-// left and to the right; in a narrow window; and in Chinese. It only runs when KD_SHOT_DIR
+// left and to the right; in a narrow window; and in Chinese. In the bar style: every state over
+// a light, a dark and a busy picture, at rest and with the pointer near, out, and with what it
+// says when the pointer rests on it. It only runs when KD_SHOT_DIR
 // names a folder to write them to, and needs a system font with Chinese glyphs (KD_SHOT_FONT,
 // default: a macOS one).
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -253,6 +255,9 @@ class _Setup {
     this.canQuit = true,
     this.maximized = false,
     this.pointer,
+    this.style = AppIslandStyle.capsule,
+    this.hoverExpand = true,
+    this.link = AppIslandLink.good,
   });
 
   final _Look look;
@@ -268,6 +273,9 @@ class _Setup {
 
   /// Where to draw the pointer, if it is to be drawn.
   final Offset? pointer;
+  final AppIslandStyle style;
+  final bool hoverExpand;
+  final AppIslandLink link;
 }
 
 Future<void> _scene(WidgetTester tester, _Setup s) async {
@@ -283,7 +291,10 @@ Future<void> _scene(WidgetTester tester, _Setup s) async {
             framesPerSecond: s.fps,
             sizing: s.sizing,
             paused: s.paused,
+            link: s.link,
             maximized: s.maximized,
+            style: s.style,
+            hoverExpand: s.hoverExpand,
             dock: s.dock,
             canQuit: s.canQuit,
             appName: s.locale.languageCode == 'zh' ? '备忘录' : 'Notes',
@@ -302,6 +313,7 @@ Future<void> _scene(WidgetTester tester, _Setup s) async {
             onToggleFullscreen: () {},
             onKeyMappingChanged: (_) {},
             onQualityChanged: (_) {},
+            onStyleChanged: (_) {},
             onDockChanged: (_) {},
           ),
           if (s.pointer case final at?)
@@ -357,8 +369,252 @@ Future<void> _menu(WidgetTester tester) async {
   await _settle(tester);
 }
 
+/// A picture with much going on in it, light and dark next to each other.
+class _Busy extends CustomPainter {
+  const _Busy();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const colors = [
+      Color(0xFFE8574A),
+      Color(0xFFF7D154),
+      Color(0xFF3AA76D),
+      Color(0xFFF4F1EA),
+      Color(0xFF2B5FAB),
+      Color(0xFF1C1B22),
+      Color(0xFFE98BB4),
+    ];
+    var i = 0;
+    for (var x = -size.height; x < size.width; x += 11) {
+      final path = Path()
+        ..moveTo(x, size.height)
+        ..lineTo(x + size.height, 0)
+        ..lineTo(x + size.height + 11, 0)
+        ..lineTo(x + 11, size.height)
+        ..close();
+      canvas.drawPath(path, Paint()..color = colors[i++ * 3 % colors.length]);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Busy old) => false;
+}
+
+/// What the island can have to say, and what it is called in the picture.
+const _states = <(String, AppWindowPresence, AppIslandLink, AppIslandPicture, bool, bool)>[
+  (
+    'In front',
+    AppWindowPresence.foreground,
+    AppIslandLink.good,
+    AppIslandPicture.ready,
+    false,
+    false,
+  ),
+  (
+    'Background',
+    AppWindowPresence.background,
+    AppIslandLink.good,
+    AppIslandPicture.ready,
+    false,
+    false,
+  ),
+  ('Hidden', AppWindowPresence.hidden, AppIslandLink.good, AppIslandPicture.ready, false, false),
+  ('Paused', AppWindowPresence.foreground, AppIslandLink.good, AppIslandPicture.ready, true, false),
+  (
+    'Poor connection',
+    AppWindowPresence.foreground,
+    AppIslandLink.poor,
+    AppIslandPicture.ready,
+    false,
+    false,
+  ),
+  (
+    'Reconnecting',
+    AppWindowPresence.foreground,
+    AppIslandLink.reconnecting,
+    AppIslandPicture.ready,
+    false,
+    false,
+  ),
+  (
+    'Waiting, resizing',
+    AppWindowPresence.foreground,
+    AppIslandLink.good,
+    AppIslandPicture.waiting,
+    false,
+    false,
+  ),
+  (
+    'No picture',
+    AppWindowPresence.foreground,
+    AppIslandLink.good,
+    AppIslandPicture.failed,
+    false,
+    false,
+  ),
+  (
+    'Disconnected',
+    AppWindowPresence.foreground,
+    AppIslandLink.lost,
+    AppIslandPicture.ready,
+    false,
+    false,
+  ),
+];
+
+/// Every state, a row each, over each of the pictures: first at rest, then with the pointer
+/// near (a press that is held, which does not bring the island out).
+Future<void> _sheet(WidgetTester tester, AppIslandStyle style, {required bool near}) async {
+  const cell = Size(210, 40);
+  shotSize(tester, Size(130 + cell.width * 4, cell.height * _states.length));
+  Widget over(Widget picture, Widget island) => SizedBox.fromSize(
+    size: cell,
+    child: Stack(fit: StackFit.expand, children: [picture, island]),
+  );
+  await tester.pumpWidget(
+    shotApp(
+      Column(
+        children: [
+          for (final (name, presence, link, picture, paused, sizing) in _states)
+            Row(
+              children: [
+                SizedBox(
+                  width: 130,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 10),
+                    child: Text(name, style: const TextStyle(fontFamily: 'KdShot', fontSize: 12)),
+                  ),
+                ),
+                for (final under in const [
+                  ColoredBox(color: Color(0xFFF6F6F8)),
+                  ColoredBox(color: Color(0xFF1E1E1F)),
+                  ColoredBox(color: Color(0xFF808488)),
+                  CustomPaint(painter: _Busy()),
+                ])
+                  over(
+                    under,
+                    AppWindowIsland(
+                      presence: presence,
+                      link: link,
+                      picture: picture,
+                      paused: paused,
+                      sizing: sizing,
+                      style: style,
+                      clearLeft: 0,
+                      appName: 'Notes',
+                      onDragStart: () {},
+                      onMinimize: () {},
+                      onToggleMaximize: () {},
+                      onClose: () {},
+                    ),
+                  ),
+              ],
+            ),
+        ],
+      ),
+      brightness: Brightness.light,
+      locale: const Locale('en'),
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 20));
+  if (near) {
+    final islands = find.byKey(_id);
+    for (var i = 0; i < islands.evaluate().length; i++) {
+      final press = await tester.startGesture(
+        tester.getCenter(islands.at(i)),
+        pointer: 100 + i,
+        kind: PointerDeviceKind.mouse,
+      );
+      addTearDown(press.cancel);
+    }
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+  }
+}
+
 void main() {
   setUpAll(loadShotFonts);
+
+  for (final style in AppIslandStyle.values) {
+    testWidgets('every state of the ${style.name}', (tester) async {
+      await _sheet(tester, style, near: false);
+      await saveShot(tester, 'island-states-${style.name}');
+      await _end(tester);
+    }, skip: !canShoot);
+  }
+
+  testWidgets('every state of the bar with the pointer near', (tester) async {
+    await _sheet(tester, AppIslandStyle.bar, near: true);
+    await saveShot(tester, 'island-states-bar-near');
+    await _end(tester);
+  }, skip: !canShoot);
+
+  for (final look in [_light, _dark]) {
+    final n = look.name;
+    const bar = AppIslandStyle.bar;
+
+    testWidgets('bar, in a window, $n', (tester) async {
+      await _scene(tester, _Setup(look: look, style: bar));
+      await saveShot(tester, 'bar-collapsed-$n');
+      await _end(tester);
+    }, skip: !canShoot);
+
+    testWidgets('a poor connection, in both styles, in Chinese, $n', (tester) async {
+      for (final style in AppIslandStyle.values) {
+        await _scene(
+          tester,
+          _Setup(look: look, style: style, link: AppIslandLink.poor, locale: const Locale('zh')),
+        );
+        await saveShot(tester, '${style.name}-poor-zh-$n');
+        await _end(tester);
+      }
+    }, skip: !canShoot);
+
+    testWidgets('bar, out, and on its way there, $n', (tester) async {
+      await _scene(tester, _Setup(look: look, style: bar));
+      final mouse = await _mouseAt(tester, tester.getCenter(find.byKey(_id)));
+      for (var i = 0; i < 14; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await saveShot(tester, 'bar-near-$n');
+      await tester.pump(kAppIslandHoverDelay);
+      for (final at in [40, 80, 120]) {
+        await tester.pump(const Duration(milliseconds: 40));
+        await saveShot(tester, 'bar-opening-$at-$n');
+      }
+      await _settle(tester);
+      await saveShot(tester, 'bar-expanded-$n');
+      await mouse.moveTo(const Offset(2, 370));
+      await _end(tester);
+    }, skip: !canShoot);
+
+    for (final zh in [false, true]) {
+      final locale = Locale(zh ? 'zh' : 'en');
+      for (final style in AppIslandStyle.values) {
+        testWidgets('what the ${style.name} says on hover, $n $locale', (tester) async {
+          await _scene(
+            tester,
+            _Setup(look: look, style: style, hoverExpand: false, locale: locale),
+          );
+          await _mouseAt(tester, tester.getCenter(find.byKey(_id)));
+          await _settle(tester);
+          await _settle(tester);
+          await saveShot(tester, '${style.name}-hint-$n-$locale');
+          await _end(tester);
+        }, skip: !canShoot);
+      }
+    }
+
+    testWidgets('the style entries of the menu, $n', (tester) async {
+      await _scene(tester, _Setup(look: look, style: bar, locale: const Locale('zh')));
+      await _menu(tester);
+      await tester.tap(find.byKey(const ValueKey('app-island-style')));
+      await _settle(tester);
+      await saveShot(tester, 'bar-menu-style-$n');
+      await _end(tester);
+    }, skip: !canShoot);
+  }
 
   for (final look in [_light, _dark]) {
     final n = look.name;

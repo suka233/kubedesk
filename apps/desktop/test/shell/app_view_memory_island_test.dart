@@ -72,6 +72,60 @@ void main() {
     },
   );
 
+  test('the look of the island, and whether it comes out by itself, are there after a restart, '
+      'for all the apps', () async {
+    final first = await AppViewMemory.open(directory.path);
+    expect(first.islandStyle, AppIslandStyle.capsule);
+    expect(first.islandHoverExpand, isTrue);
+    first
+      ..markToolbarIntroduced()
+      ..setIslandStyle(AppIslandStyle.bar)
+      ..setIslandHoverExpand(false)
+      ..rememberIslandDock('office-mac', 'com.apple.Notes', AppIslandDock.left);
+    await first.saved;
+
+    final second = await AppViewMemory.open(directory.path);
+    expect(second.islandStyle, AppIslandStyle.bar);
+    expect(second.islandHoverExpand, isFalse);
+    expect(second.toolbarIntroduced, isTrue);
+    expect(second.islandDock('office-mac', 'com.apple.Notes'), AppIslandDock.left);
+    second
+      ..setIslandStyle(AppIslandStyle.capsule)
+      ..setIslandHoverExpand(true);
+    await second.saved;
+
+    final third = await AppViewMemory.open(directory.path);
+    expect(third.islandStyle, AppIslandStyle.capsule);
+    expect(third.islandHoverExpand, isTrue);
+    expect(third.toolbarIntroduced, isTrue);
+  });
+
+  test('a look that is not one is read as no choice', () async {
+    File('${directory.path}/${AppViewMemory.fileName}').writeAsStringSync(
+      jsonEncode({
+        '@window': {'toolbarIntroduced': true, 'islandStyle': 'ring', 'islandHoverExpand': 3},
+      }),
+    );
+    final memory = await AppViewMemory.open(directory.path);
+    expect(memory.islandStyle, AppIslandStyle.capsule);
+    expect(memory.islandHoverExpand, isTrue);
+    expect(memory.toolbarIntroduced, isTrue);
+  });
+
+  test('listeners hear of a change of the look, and not of what changed nothing', () {
+    final memory = AppViewMemory();
+    var heard = 0;
+    memory
+      ..addListener(() => heard++)
+      ..setIslandStyle(AppIslandStyle.capsule)
+      ..setIslandHoverExpand(true);
+    expect(heard, 0);
+    memory
+      ..setIslandStyle(AppIslandStyle.bar)
+      ..setIslandHoverExpand(false);
+    expect(heard, 2);
+  });
+
   test('listeners hear of a change, and not of what changed nothing', () {
     final memory = AppViewMemory();
     var heard = 0;

@@ -4,20 +4,28 @@ import 'package:kd_ui/kd_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../shell/app_desktop_memory.dart';
+import '../../shell/app_view_memory.dart';
 import '../session/app_shell/remote_app_shell.dart';
 import '../session/app_view_picker.dart' show AppViewIcon;
+import '../session/app_windows/app_window_registry.dart';
+import 'settings_island_style.dart';
 import 'settings_widgets.dart';
 
-/// What the person decides about remote apps as parts of this computer: whether the
-/// program stays in the tray when its main window is closed, and, for each app of each
-/// other computer they have used, whether its notifications are shown here too.
+/// What the person decides about remote apps as parts of this computer: how the island at
+/// the top of their windows looks and comes out, whether the program stays in the tray when
+/// its main window is closed, and, for each app of each other computer they have used,
+/// whether its notifications are shown here too.
 ///
-/// Not there where the program has no tray and no notifications to give them to.
+/// Each part is only there where it is of use: the island where remote apps have windows of
+/// their own, the rest where the program has a tray and notifications to give them to.
 class RemoteAppsSettingsSection extends StatelessWidget {
-  const RemoteAppsSettingsSection({super.key, this.memory, this.isMac});
+  const RemoteAppsSettingsSection({super.key, this.memory, this.island, this.isMac});
 
   /// What is kept; the one of the process where none is given.
   final AppDesktopMemory? memory;
+
+  /// Where the choices for the island are kept; the one of the process where none is given.
+  final AppViewMemory? island;
 
   /// Whether this is a Mac, for how the tray is called; worked out where null.
   final bool? isMac;
@@ -25,32 +33,57 @@ class RemoteAppsSettingsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final memory = this.memory ?? AppDesktopMemory.instance;
-    if (memory == null) return const SizedBox.shrink();
+    final island =
+        this.island ??
+        (RemoteAppViewRegistry.instance.windows == null ? null : AppViewMemory.instance);
+    if (memory == null && island == null) return const SizedBox.shrink();
     final l = context.l10n;
     final mac =
         isMac ?? RemoteAppShell.instance?.isMac ?? defaultTargetPlatform == TargetPlatform.macOS;
     return ListenableBuilder(
-      listenable: memory,
+      listenable: Listenable.merge([memory, island]),
       builder: (context, _) => Padding(
         padding: const EdgeInsets.only(top: KdTokens.s24),
         child: SettingsSection(
           title: l.settingsSectionRemoteApps,
           children: [
-            SettingTile(
-              title: mac ? l.settingsKeepInMenuBar : l.settingsKeepInTray,
-              hint: mac ? l.settingsKeepInMenuBarHint : l.settingsKeepInTrayHint,
-              child: Switch(
-                key: const ValueKey('settings-keep-in-tray'),
-                value: memory.keepInTray,
-                onChanged: memory.setKeepInTray,
+            if (island != null) ...[
+              SettingTile(
+                title: l.appIslandStyle,
+                hint: l.settingsIslandStyleHint,
+                block: true,
+                child: IslandStyleOptions(
+                  value: island.islandStyle,
+                  onChanged: island.setIslandStyle,
+                ),
               ),
-            ),
-            SettingTile(
-              title: l.settingsAppNotifications,
-              hint: l.settingsAppNotificationsHint,
-              block: true,
-              child: _NotificationList(memory: memory),
-            ),
+              SettingTile(
+                title: l.settingsIslandHover,
+                hint: l.settingsIslandHoverHint,
+                child: Switch(
+                  key: const ValueKey('settings-island-hover'),
+                  value: island.islandHoverExpand,
+                  onChanged: island.setIslandHoverExpand,
+                ),
+              ),
+            ],
+            if (memory != null) ...[
+              SettingTile(
+                title: mac ? l.settingsKeepInMenuBar : l.settingsKeepInTray,
+                hint: mac ? l.settingsKeepInMenuBarHint : l.settingsKeepInTrayHint,
+                child: Switch(
+                  key: const ValueKey('settings-keep-in-tray'),
+                  value: memory.keepInTray,
+                  onChanged: memory.setKeepInTray,
+                ),
+              ),
+              SettingTile(
+                title: l.settingsAppNotifications,
+                hint: l.settingsAppNotificationsHint,
+                block: true,
+                child: _NotificationList(memory: memory),
+              ),
+            ],
           ],
         ),
       ),

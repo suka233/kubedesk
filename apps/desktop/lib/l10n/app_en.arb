@@ -578,6 +578,34 @@
   "@appIslandStatusNoPicture": {
     "description": "Status in the capsule of a remote app's window whose picture failed on the way and has not come back"
   },
+  "appIslandStatusPoor": "Poor connection",
+  "@appIslandStatusPoor": {
+    "description": "Status in the capsule of the window in front while the connection is slow to answer, instead of the rate the pictures come in at"
+  },
+  "appIslandStatusReconnecting": "Reconnecting…",
+  "@appIslandStatusReconnecting": {
+    "description": "Status in the capsule while the connection was lost and is being restored"
+  },
+  "appIslandStatusLost": "Disconnected",
+  "@appIslandStatusLost": {
+    "description": "Status in the capsule after the session has ended"
+  },
+  "appIslandHintMove": "Hold to move the window, click to expand",
+  "@appIslandHintMove": {
+    "description": "Tooltip of the capsule, or of the thin bar, while it is collapsed. In the bar style the status is on the line above it"
+  },
+  "appIslandHintClick": "Click to expand",
+  "@appIslandHintClick": {
+    "description": "The same in full screen, where the window cannot be moved"
+  },
+  "appIslandHintMaximize": "Hold to move the window, double-click to maximize",
+  "@appIslandHintMaximize": {
+    "description": "Tooltip of the capsule beside its buttons, once it is expanded"
+  },
+  "appIslandHintRestore": "Hold to move the window, double-click to restore",
+  "@appIslandHintRestore": {
+    "description": "The same where the window is maximized"
+  },
   "appIslandMore": "More",
   "@appIslandMore": {
     "description": "Name of the button of the capsule that opens its menu"
@@ -595,6 +623,18 @@
     "description": "Menu entry of the capsule: asks the other computer to send the whole picture of the window again"
   },
   "appIslandRefreshHint": "Ask the other computer to send the whole picture again.",
+  "appIslandStyle": "Island style",
+  "@appIslandStyle": {
+    "description": "Menu entry of the capsule, and title of the setting: how the control at the top of a remote app's window looks while it is collapsed"
+  },
+  "appIslandStyleCapsule": "Capsule",
+  "@appIslandStyleCapsule": {
+    "description": "A black capsule with the status in words"
+  },
+  "appIslandStyleBar": "Thin bar",
+  "@appIslandStyleBar": {
+    "description": "A thin translucent bar without words, which tells the status by its colour and shape"
+  },
   "appIslandPosition": "Island position",
   "@appIslandPosition": {
     "description": "Menu entry of the capsule that opens the choice of the side of the window it sits on"
@@ -4190,6 +4230,20 @@
     }
   },
   "settingsSectionRemoteApps": "Remote apps",
+  "settingsIslandStyleHint": "How the control at the top of a remote app window looks until you open it.",
+  "@settingsIslandStyleHint": {
+    "description": "Under the title \"Island style\" in the settings"
+  },
+  "settingsIslandCapsuleHint": "Shows the status in words",
+  "@settingsIslandCapsuleHint": {
+    "description": "Under the choice \"Capsule\""
+  },
+  "settingsIslandBarHint": "Shows the status by color and shape",
+  "@settingsIslandBarHint": {
+    "description": "Under the choice \"Thin bar\""
+  },
+  "settingsIslandHover": "Expand on hover",
+  "settingsIslandHoverHint": "When this is off, click the island to expand it.",
   "settingsKeepInTray": "Keep in the tray when the main window is closed",
   "settingsKeepInTrayHint": "While a remote app is open, closing the main window only hides it and the app windows keep working. Quit from the tray menu.",
   "settingsKeepInMenuBar": "Keep in the menu bar when the main window is closed",

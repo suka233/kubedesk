@@ -32,6 +32,41 @@
     "zh": "没有画面",
     "desc": "Status in the capsule of a remote app's window whose picture failed on the way and has not come back"
   },
+  "appIslandStatusPoor": {
+    "en": "Poor connection",
+    "zh": "线路较差",
+    "desc": "Status in the capsule of the window in front while the connection is slow to answer, instead of the rate the pictures come in at"
+  },
+  "appIslandStatusReconnecting": {
+    "en": "Reconnecting…",
+    "zh": "正在重连…",
+    "desc": "Status in the capsule while the connection was lost and is being restored"
+  },
+  "appIslandStatusLost": {
+    "en": "Disconnected",
+    "zh": "已断开",
+    "desc": "Status in the capsule after the session has ended"
+  },
+  "appIslandHintMove": {
+    "en": "Hold to move the window, click to expand",
+    "zh": "按住可移动窗口，点击展开",
+    "desc": "Tooltip of the capsule, or of the thin bar, while it is collapsed. In the bar style the status is on the line above it"
+  },
+  "appIslandHintClick": {
+    "en": "Click to expand",
+    "zh": "点击展开",
+    "desc": "The same in full screen, where the window cannot be moved"
+  },
+  "appIslandHintMaximize": {
+    "en": "Hold to move the window, double-click to maximize",
+    "zh": "按住可移动窗口，双击最大化",
+    "desc": "Tooltip of the capsule beside its buttons, once it is expanded"
+  },
+  "appIslandHintRestore": {
+    "en": "Hold to move the window, double-click to restore",
+    "zh": "按住可移动窗口，双击还原",
+    "desc": "The same where the window is maximized"
+  },
   "appIslandMore": {
     "en": "More",
     "zh": "更多",
@@ -55,6 +90,21 @@
   "appIslandRefreshHint": {
     "en": "Ask the other computer to send the whole picture again.",
     "zh": "请对方电脑把整个画面重新发送一次。"
+  },
+  "appIslandStyle": {
+    "en": "Island style",
+    "zh": "灵动岛样式",
+    "desc": "Menu entry of the capsule, and title of the setting: how the control at the top of a remote app's window looks while it is collapsed"
+  },
+  "appIslandStyleCapsule": {
+    "en": "Capsule",
+    "zh": "胶囊",
+    "desc": "A black capsule with the status in words"
+  },
+  "appIslandStyleBar": {
+    "en": "Thin bar",
+    "zh": "细条",
+    "desc": "A thin translucent bar without words, which tells the status by its colour and shape"
   },
   "appIslandPosition": {
     "en": "Island position",

@@ -10,6 +10,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart' show MockAppViewOptions;
 import 'package:kubedesk_desktop/features/session/app_shell/app_target.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_island.dart';
+import 'package:kubedesk_desktop/features/session/app_windows/app_window_link_watch.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_picture_wait.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_presence.dart';
 import 'package:kubedesk_desktop/features/session/app_windows/app_window_view.dart';
@@ -265,6 +266,65 @@ void main() {
       );
       final order = [for (final child in stack.children) child.runtimeType.toString()];
       expect(order.indexOf('AppWindowBadgeCover'), lessThan(order.length - 1));
+    });
+  });
+
+  group('how it looks', () {
+    seamlessTest('the choice is for every window, and the ones that are open have it at once', (
+      tester,
+    ) async {
+      final memory = _memory();
+      final rig = await _rig(tester, [_win(1, active: true), _win(2)]);
+      await _pump(tester, rig, [1, 2]);
+      expect(find.byKey(const ValueKey('app-island-bar')), findsNothing);
+      memory
+        ..setIslandStyle(AppIslandStyle.bar)
+        ..setIslandHoverExpand(false);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('app-island-bar')), findsNWidgets(2));
+      expect(
+        [
+          for (final island in tester.widgetList<AppWindowIsland>(find.byType(AppWindowIsland)))
+            island.hoverExpand,
+        ],
+        [false, false],
+      );
+
+      // And back, from the menu of one of them.
+      await _openMenu(tester);
+      await _choose(tester, 'app-island-style');
+      await _choose(tester, 'app-island-style-capsule');
+      expect(memory.islandStyle, AppIslandStyle.capsule);
+      expect(find.byKey(const ValueKey('app-island-bar')), findsNothing);
+    });
+  });
+
+  group('the connection', () {
+    seamlessTest('a long delay, a link that is lost, and the end of the session are told', (
+      tester,
+    ) async {
+      _memory();
+      final session = _StatMac();
+      addTearDown(session.samples.close);
+      final rig = await _rig(tester, [_win(1, active: true)], session: session);
+      await _pump(tester, rig, [1]);
+      rig.host.activatedBy(rig.view(1));
+      await settle(tester);
+      for (var i = 0; i < kAppWindowPoorSamples; i++) {
+        expect(find.text('Poor connection'), findsNothing);
+        session.samples.add(const SessionStats(fps: 30, rttMs: 240));
+        await settle(tester);
+      }
+      expect(find.text('Poor connection'), findsOneWidget);
+      session.simulateLinkReconnecting();
+      await settle(tester);
+      expect(_in(1, find.text('Reconnecting…')), findsOneWidget);
+      session.simulateLinkRecovered();
+      await settle(tester);
+      expect(find.text('Reconnecting…'), findsNothing);
+      await session.close();
+      await settle(tester);
+      expect(tester.widget<AppWindowIsland>(find.byType(AppWindowIsland)).link, AppIslandLink.lost);
     });
   });
 

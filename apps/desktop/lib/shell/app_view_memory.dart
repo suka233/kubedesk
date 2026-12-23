@@ -8,6 +8,10 @@ import 'package:flutter/foundation.dart';
 /// edge, in the middle, or against its right edge.
 enum AppIslandDock { left, center, right }
 
+/// How the island looks while it is collapsed: a capsule that says the status in words, or
+/// a thin bar that tells it by its colour and its shape.
+enum AppIslandStyle { capsule, bar }
+
 /// The app can be reopened without relying on window IDs from a previous session.
 enum RememberedAppOpen { newWindow, frontmost }
 
@@ -17,7 +21,8 @@ enum RememberedAppOpen { newWindow, frontmost }
 /// it ended. And whether the controls of a remote app (the island at the top of its
 /// window, or the floating toolbar where it is in the session's window) have been shown to
 /// the person yet: they are tucked away, so the first one lets them out for a moment, and
-/// no other does.
+/// no other does. How the island looks, and whether resting the pointer on it brings it out,
+/// are kept here too, for all the windows of all the apps.
 ///
 /// Kept in a small file next to the desktop preferences. A choice that cannot be
 /// saved is lost on restart and nothing else.
@@ -28,6 +33,8 @@ class AppViewMemory extends ChangeNotifier {
     Map<String, RememberedAppOpen> opening = const {},
     this._file,
     this._toolbarIntroduced = false,
+    this._islandStyle = AppIslandStyle.capsule,
+    this._islandHoverExpand = true,
   }) : _mapping = {...initial},
        _docks = {...docks},
        _opening = {...opening};
@@ -48,6 +55,8 @@ class AppViewMemory extends ChangeNotifier {
     final docks = <String, AppIslandDock>{};
     final opening = <String, RememberedAppOpen>{};
     var introduced = false;
+    var style = AppIslandStyle.capsule;
+    var hoverExpand = true;
     try {
       final json = jsonDecode(await file.readAsString());
       if (json is Map<String, dynamic>) {
@@ -55,6 +64,8 @@ class AppViewMemory extends ChangeNotifier {
           if (value is! Map<String, dynamic>) continue;
           if (key == _windowKey) {
             introduced = value['toolbarIntroduced'] == true;
+            if (value['islandStyle'] == AppIslandStyle.bar.name) style = AppIslandStyle.bar;
+            hoverExpand = value['islandHoverExpand'] != false;
           } else {
             if (value['keyMapping'] case final bool on) mapping[key] = on;
             if (value['islandDock'] case final String name) {
@@ -80,6 +91,8 @@ class AppViewMemory extends ChangeNotifier {
       opening: opening,
       file: file,
       toolbarIntroduced: introduced,
+      islandStyle: style,
+      islandHoverExpand: hoverExpand,
     );
   }
 
@@ -88,6 +101,8 @@ class AppViewMemory extends ChangeNotifier {
   final Map<String, RememberedAppOpen> _opening;
   final File? _file;
   bool _toolbarIntroduced;
+  AppIslandStyle _islandStyle;
+  bool _islandHoverExpand;
   Future<void> _writes = Future.value();
 
   /// The app is told by its identifier where the other computer gave one (the
@@ -143,9 +158,34 @@ class AppViewMemory extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How the island looks while it is collapsed, in every window.
+  AppIslandStyle get islandStyle => _islandStyle;
+
+  void setIslandStyle(AppIslandStyle style) {
+    if (_islandStyle == style) return;
+    _islandStyle = style;
+    _save();
+    notifyListeners();
+  }
+
+  /// Resting the pointer on the island brings it out; without it only a click does.
+  bool get islandHoverExpand => _islandHoverExpand;
+
+  void setIslandHoverExpand(bool on) {
+    if (_islandHoverExpand == on) return;
+    _islandHoverExpand = on;
+    _save();
+    notifyListeners();
+  }
+
   void _save() {
     final file = _file;
     if (file == null) return;
+    final window = {
+      if (_toolbarIntroduced) 'toolbarIntroduced': true,
+      if (_islandStyle != AppIslandStyle.capsule) 'islandStyle': _islandStyle.name,
+      if (!_islandHoverExpand) 'islandHoverExpand': false,
+    };
     final text = jsonEncode({
       for (final key in {..._mapping.keys, ..._docks.keys, ..._opening.keys})
         key: {
@@ -153,7 +193,7 @@ class AppViewMemory extends ChangeNotifier {
           if (_docks[key] case final AppIslandDock dock) 'islandDock': dock.name,
           if (_opening[key] case final RememberedAppOpen choice) 'openWindow': choice.name,
         },
-      if (_toolbarIntroduced) _windowKey: {'toolbarIntroduced': true},
+      if (window.isNotEmpty) _windowKey: window,
     });
     _writes = _writes
         .then((_) async {
