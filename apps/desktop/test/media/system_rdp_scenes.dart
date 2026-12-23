@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
 import 'package:kd_ui/kd_ui.dart';
+import 'package:kubedesk_desktop/features/home/home_page.dart';
 import 'package:kubedesk_desktop/features/rdp/rdp_tunnels.dart';
 import 'package:kubedesk_desktop/l10n/l10n.dart';
 import 'package:kubedesk_desktop/shell/settings_controller.dart';
@@ -133,15 +134,8 @@ Future<void> _systemRdp(MediaRecorder run, _Plan plan) async {
 
   final shell = await desktopShell(client, kRdpKube.size, platform: 'windows');
   await SettingsController.instance.update((s) => s.copyWith(remoteDesktopExplained: true));
-  // The home page is scrolled a little, to the devices.
-  final scroll = ScrollController();
-  addTearDown(scroll.dispose);
   await run.mount(
-    PrimaryScrollController(
-      controller: scroll,
-      automaticallyInheritForPlatforms: TargetPlatform.values.toSet(),
-      child: shell,
-    ),
+    shell,
     theme: run.dark ? KdTheme.dark() : KdTheme.light(),
     localizations: AppLocalizations.delegate,
     supportedLocales: AppLocalizations.supportedLocales,
@@ -150,7 +144,12 @@ Future<void> _systemRdp(MediaRecorder run, _Plan plan) async {
   for (var i = 0; i < 20; i++) {
     await run.tester.pump(const Duration(milliseconds: 100));
   }
-  scroll.jumpTo(172);
+  // The home page is scrolled a little, to the devices.
+  final page = find.descendant(
+    of: find.byType(HomeView),
+    matching: find.byType(SingleChildScrollView),
+  );
+  run.tester.widget<SingleChildScrollView>(page.first).controller!.jumpTo(172);
   await run.tester.pump();
   final more = find.byKey(ValueKey('device-more-${MockDemo.frontDesk.id}'));
 

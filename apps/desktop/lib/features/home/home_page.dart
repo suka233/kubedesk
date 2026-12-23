@@ -140,6 +140,7 @@ class HomeView extends StatefulWidget {
 class _HomeViewState extends State<HomeView> {
   final TextEditingController _id = TextEditingController();
   final FocusNode _idFocus = FocusNode();
+  final ScrollController _scroll = ScrollController();
   bool _viewOnly = false;
   ConnectPath _path = ConnectPath.auto;
 
@@ -147,6 +148,7 @@ class _HomeViewState extends State<HomeView> {
   void dispose() {
     _id.dispose();
     _idFocus.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -260,7 +262,9 @@ class _HomeViewState extends State<HomeView> {
                       ],
                     );
               return Scrollbar(
+                controller: _scroll,
                 child: SingleChildScrollView(
+                  controller: _scroll,
                   padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 4, wide ? 28 : 16, 28),
                   child: Center(
                     child: ConstrainedBox(

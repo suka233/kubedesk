@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -361,6 +362,27 @@ void main() {
         });
       }
     }
+
+    testWidgets('the mouse wheel scrolls the page and its scroll bar', (tester) async {
+      await createEnv(tester, permissionsMissing: true);
+      await pumpApp(tester, const HomePage(), size: const Size(940, 580));
+      final view = find.byType(SingleChildScrollView).first;
+      final position = tester
+          .state<ScrollableState>(
+            find.descendant(of: view, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      expect(position.maxScrollExtent, greaterThan(0));
+
+      await tester.sendEventToBinding(
+        PointerScrollEvent(position: tester.getCenter(view), scrollDelta: const Offset(0, 100)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(tester.takeException(), isNull);
+      expect(position.pixels, greaterThan(0));
+    }, variant: TargetPlatformVariant.desktop());
 
     testWidgets('hosts the page in the real workspace tab content', (tester) async {
       final env = await createEnv(tester);
