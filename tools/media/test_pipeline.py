@@ -137,6 +137,19 @@ class EncodingTest(unittest.TestCase):
             encode_webp(Frames(self.directory, fps=1, count=1), output, WebpSettings(45))
         self.assertFalse(output.exists())
 
+    @patch("encode.probe", return_value=(1, 1, None))
+    @patch("encode.subprocess.run")
+    def test_webp_stores_key_frames_only_when_asked(self, command, _probe):
+        output = self.directory / "demo.webp"
+        command.side_effect = lambda *args, **kwargs: output.write_bytes(b"small")
+        frames = Frames(self.directory, fps=1, count=1)
+        encode_webp(frames, output, WebpSettings())
+        self.assertIn("-min_size", command.call_args.args[0])
+        encode_webp(frames, output, WebpSettings(keyframes=15))
+        args = command.call_args.args[0]
+        self.assertNotIn("-min_size", args)
+        self.assertEqual(args[args.index("-kmin"):][:4], ["-kmin", "14", "-kmax", "15"])
+
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "img2webp", "webpmux")),
         "FFmpeg and libwebp tools are needed to encode the animation",
