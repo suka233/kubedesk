@@ -9,7 +9,9 @@ import 'remote_app_scenes.dart';
 import 'remote_desktop_scenes.dart';
 import 'scam_scenes.dart';
 import 'second_screen_scenes.dart';
+import 'system_rdp_scenes.dart';
 import 'virtual_display_scenes.dart';
+import 'window_bar_scenes.dart';
 
 void main() {
   registerHeroScenes();
@@ -24,4 +26,6 @@ void main() {
   registerKvmScenes();
   registerSecondScreenScenes();
   registerCastScenes();
+  registerWindowBarScenes();
+  registerSystemRdpScenes();
 }

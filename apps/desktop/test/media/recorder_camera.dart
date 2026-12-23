@@ -272,6 +272,7 @@ extension on MediaRecorder {
         fingers: pointer.fingers.map(logical).toList(),
         arrow: pointer.arrow,
       ), touch: spec.touch);
+      foreground?.call(canvas, spec.size);
       canvas.restore();
     }
     final picture = recorder.endRecording();

@@ -42,19 +42,22 @@ class GifSettings:
 
 @dataclass(frozen=True)
 class WebpSettings:
-    """Starting quality for a lossy README animation, and the frames between its key frames.
+    """Starting quality and size limit for a lossy README animation, and the frames between its key frames.
 
     Without key frames the file is smallest, but faint traces of what moved can stay behind.
     """
 
     quality: int = 82
     keyframes: int = 0
+    max_bytes: int = WEBP_LIMIT
 
     def __post_init__(self):
         if type(self.quality) is not int or not 0 <= self.quality <= 100:
             raise ValueError("WebP quality must be an integer from 0 to 100.")
         if type(self.keyframes) is not int or self.keyframes < 0 or self.keyframes == 1:
             raise ValueError("WebP keyframes must be 0 or an integer from 2.")
+        if type(self.max_bytes) is not int or self.max_bytes < 1:
+            raise ValueError("WebP max_bytes must be a positive integer.")
 
 
 @contextmanager
@@ -307,10 +310,10 @@ def encode_webp(frames, output, settings, canvas=None):
                 "img2webp", "-loop", "0", *spacing, "-sharp_yuv", "-o", str(output.resolve()),
                 "-lossy", "-q", str(quality), *webp_frame_args(prepared, fps),
             ], cwd=prepared.directory, check=True)
-            if output.stat().st_size <= WEBP_LIMIT:
-                return {"fps": fps, "quality": quality, "limit_bytes": WEBP_LIMIT}
+            if output.stat().st_size <= settings.max_bytes:
+                return {"fps": fps, "quality": quality, "limit_bytes": settings.max_bytes}
     output.unlink()
-    raise ValueError(f"{output.name} cannot meet the {WEBP_LIMIT}-byte WebP limit.")
+    raise ValueError(f"{output.name} cannot meet the {settings.max_bytes}-byte WebP limit.")
 
 
 def encode_still(source, output, canvas=None):

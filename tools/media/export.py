@@ -5,7 +5,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from encode import GIF_LIMIT, GIF_MAX_WIDTH, WEBP_LIMIT, WEBP_MAX_WIDTH, probe
+from encode import GIF_MAX_WIDTH, WEBP_MAX_WIDTH, probe
 from scene import LOCALES
 
 
@@ -35,23 +35,24 @@ def export_plan(scenes, source, site, repo):
                 for destination in destinations:
                     if destination in copies:
                         raise ValueError(f"Multiple scenes export {name}; select one with --only.")
-                    copies[destination] = path, scene.canvas
+                    copies[destination] = path, scene
     return copies
 
 
 def export_media(scenes, source, site, repo):
     copies = export_plan(scenes, source, site, repo)
     checked = set()
-    for path, canvas in copies.values():
+    for path, scene in copies.values():
         if path in checked:
             continue
+        canvas = scene.canvas
         if not path.is_file():
             raise ValueError(f"Build {path.relative_to(source)} before exporting.")
         width, height, _ = probe(path)
         if path.suffix in (".gif", ".webp"):
             max_width, max_bytes, label = (
-                (GIF_MAX_WIDTH, GIF_LIMIT, "GIF") if path.suffix == ".gif"
-                else (WEBP_MAX_WIDTH, WEBP_LIMIT, "WebP")
+                (GIF_MAX_WIDTH, scene.gif.max_bytes, "GIF") if path.suffix == ".gif"
+                else (WEBP_MAX_WIDTH, scene.webp.max_bytes, "WebP")
             )
             if width > max_width or path.stat().st_size > max_bytes:
                 raise ValueError(f"Rebuild {path.relative_to(source)} to meet the README {label} limits.")
