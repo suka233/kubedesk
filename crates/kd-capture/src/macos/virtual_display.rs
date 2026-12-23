@@ -27,6 +27,12 @@ const APP_VIEW_RESIZE_INTERVAL: Duration = Duration::from_millis(300);
 // Up to four attempts: original, rebuild, narrower, and narrower HiDPI.
 // Each can spend one readiness and one release wait. Allow one second of overhead.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() * 2 * 4 + 1);
+// Each attempt at an application display can also wait for its mode to be applied again.
+const APP_VIEW_CREATE_TIMEOUT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() * 3 * 4 + 1);
+// A display created right after another one was released can stay at one point until its mode is
+// applied again. Ordinary activation passes through that state in up to about a second.
+const PLACEHOLDER_SETTLE: Duration = Duration::from_millis(1200);
+const SUBSTITUTE_SETTLE: Duration = Duration::from_millis(200);
 const MIN_HIDPI_POINTS: (u32, u32) = (960, 540);
 static WORKSPACE_DISPLAYS: AtomicU32 = AtomicU32::new(0);
 static EXTENDED_DISPLAYS: AtomicU32 = AtomicU32::new(0);
@@ -402,6 +408,11 @@ impl Mode {
         if self.hi_dpi { 2 } else { 1 }
     }
 
+    /// Whether this is the size macOS reports before it has applied any mode.
+    fn is_placeholder(self) -> bool {
+        self.points() == (1, 1)
+    }
+
     fn points(self) -> (u32, u32) {
         let scale = self.scale();
         (self.pixels.0 / scale, self.pixels.1 / scale)
@@ -530,8 +541,10 @@ impl NativeDisplay {
             registration: DisplayRegistration::new(id, kind, mode.hi_dpi),
             product_identity,
         };
-        let actual = wait_for_mode(id, mode, READY_TIMEOUT, try_other_identity_early)
-            .map_err(CreateError::BoundsUnavailable)?;
+        let actual = wait_for_mode(id, mode, READY_TIMEOUT, |actual| {
+            creation_settle(kind, actual, try_other_identity_early)
+        })
+        .map_err(CreateError::BoundsUnavailable)?;
         if kind.can_retry_identity() {
             tracing::debug!(
                 display_id = id,
@@ -541,6 +554,13 @@ impl NativeDisplay {
             );
         }
         Ok((display, actual))
+    }
+
+    fn apply(&self, classes: &Classes, mode: Mode, timeout: Duration) -> Result<Mode> {
+        objc2::rc::autoreleasepool(|_| {
+            classes.apply_mode(self.object.as_ref().expect("live display"), mode)
+        })?;
+        wait_for_mode(self.registration.0, mode, timeout, |_| None)
     }
 }
 
@@ -735,6 +755,11 @@ impl VirtualDisplay {
                             serial,
                             std::mem::take(&mut first_app_view),
                         )
+                        .map(|created| {
+                            recover_placeholder(kind, mode, created, |display| {
+                                display.apply(&classes, mode, READY_TIMEOUT)
+                            })
+                        })
                     },
                 );
                 match display {
@@ -755,13 +780,7 @@ impl VirtualDisplay {
                             .is_ok()
                         {
                             serve_resizes(kind, &work, |mode, timeout| {
-                                objc2::rc::autoreleasepool(|_| {
-                                    classes.apply_mode(
-                                        display.object.as_ref().expect("live display"),
-                                        mode,
-                                    )
-                                })?;
-                                wait_for_mode(id, mode, timeout, false)
+                                display.apply(&classes, mode, timeout)
                             });
                         }
                     }
@@ -774,7 +793,11 @@ impl VirtualDisplay {
                 let _ = done.send(());
             })
             .map_err(|error| CaptureError::Platform(error.to_string()))?;
-        let (id, limit, mode, product_identity) = result.recv_timeout(CREATE_TIMEOUT).map_err(|_| {
+        let timeout = match kind {
+            Kind::AppView => APP_VIEW_CREATE_TIMEOUT,
+            Kind::Workspace | Kind::Remote | Kind::Extended | Kind::Matched => CREATE_TIMEOUT,
+        };
+        let (id, limit, mode, product_identity) = result.recv_timeout(timeout).map_err(|_| {
             CaptureError::Platform(format!(
                 "creating a macOS virtual display timed out with requested {requested}, effective bounds unavailable"
             ))
@@ -1044,6 +1067,32 @@ impl Drop for VirtualDisplay {
     }
 }
 
+/// Applies the mode of a new application display once more if macOS left it at one point.
+/// Replacing it instead would again create a display right after a release.
+fn recover_placeholder<T>(
+    kind: Kind,
+    requested: Mode,
+    (display, actual): (T, Mode),
+    apply: impl FnOnce(&T) -> Result<Mode>,
+) -> (T, Mode) {
+    if kind != Kind::AppView || !actual.is_placeholder() {
+        return (display, actual);
+    }
+    let started = Instant::now();
+    let applied = apply(&display);
+    let elapsed_ms = started.elapsed().as_millis();
+    match applied {
+        Ok(actual) => {
+            tracing::info!(%requested, %actual, elapsed_ms, "applied the application display mode again");
+            (display, actual)
+        }
+        Err(error) => {
+            tracing::warn!(%requested, %error, elapsed_ms, "could not apply the application display mode again");
+            (display, actual)
+        }
+    }
+}
+
 fn create_mode<T>(
     kind: Kind,
     requested: Mode,
@@ -1076,7 +1125,7 @@ fn create_mode<T>(
     let result = if !replacement && (substituted || kind.can_retry_identity() && unavailable) {
         // The saved display group can override the requested mode even with a different
         // settings table. Release the candidate before reusing its reserved serial.
-        let placeholder = matches!(&result, Ok((_, actual)) if actual.points() == (1, 1));
+        let placeholder = matches!(&result, Ok((_, actual)) if actual.is_placeholder());
         drop(result);
         if kind.can_retry_identity() {
             identity = identity.other();
@@ -1122,9 +1171,9 @@ fn create_mode<T>(
             })?
         }
     };
-    if starting_match && actual != mode && actual.points() == (1, 1) {
+    if (starting_match || kind == Kind::AppView) && actual != mode && actual.is_placeholder() {
         return Err(CaptureError::Platform(format!(
-            "activating a macOS window match display timed out with requested {requested}, effective {actual}"
+            "activating a macOS window match or application display timed out with requested {requested}, effective {actual}"
         )));
     }
     if actual != mode {
@@ -1174,41 +1223,55 @@ fn read_mode(id: u32, requested: Mode) -> Option<Mode> {
     Some(actual)
 }
 
+/// How long a new display has to stay at a mode it was not given before that counts as final.
+fn creation_settle(kind: Kind, actual: Mode, try_other_identity_early: bool) -> Option<Duration> {
+    if actual.is_placeholder() {
+        (kind == Kind::AppView).then_some(PLACEHOLDER_SETTLE)
+    } else {
+        // A stable, active mode can be a restored display setting. The alternate
+        // candidate still gets its full activation window.
+        try_other_identity_early.then_some(SUBSTITUTE_SETTLE)
+    }
+}
+
 fn wait_for_mode(
     id: u32,
     requested: Mode,
     timeout: Duration,
-    try_other_identity_early: bool,
+    settle: impl Fn(Mode) -> Option<Duration>,
 ) -> Result<Mode> {
-    const SUBSTITUTE_SETTLE: Duration = Duration::from_millis(200);
+    observe_mode(id, requested, timeout, settle, || read_mode(id, requested))
+}
+
+/// Waits until `read` reports the requested mode. Ends early with another mode that lasts for the
+/// time `settle` gives it, if any.
+fn observe_mode(
+    id: u32,
+    requested: Mode,
+    timeout: Duration,
+    settle: impl Fn(Mode) -> Option<Duration>,
+    mut read: impl FnMut() -> Option<Mode>,
+) -> Result<Mode> {
     let deadline = Instant::now() + timeout;
     let mut substituted = None;
     loop {
-        let actual = read_mode(id, requested);
+        let actual = read();
         if actual == Some(requested) {
             return Ok(requested);
         }
         let now = Instant::now();
-        if try_other_identity_early {
-            if let Some(actual) = actual.filter(|mode| mode.points() != (1, 1)) {
-                // A stable, active mode can be a restored display setting. The alternate
-                // candidate still gets its full activation window.
-                if let Some((prior, since)) = substituted
-                    && prior == actual
-                {
-                    if now - since >= SUBSTITUTE_SETTLE {
-                        tracing::info!(
-                            display_id = id, %requested, %actual,
-                            "macOS application display settled on a substituted mode"
-                        );
-                        return Ok(actual);
-                    }
-                } else {
-                    substituted = Some((actual, now));
-                }
-            } else {
-                substituted = None;
-            }
+        substituted = match (actual, substituted) {
+            (Some(actual), Some((prior, since))) if actual == prior => Some((prior, since)),
+            (actual, _) => actual.map(|actual| (actual, now)),
+        };
+        if let Some((actual, since)) = substituted
+            && settle(actual).is_some_and(|settle| now - since >= settle)
+        {
+            tracing::info!(
+                display_id = id, %requested, %actual,
+                "macOS application display settled on a substituted mode"
+            );
+            return Ok(actual);
         }
         if now >= deadline {
             if let Some(actual) = actual {
@@ -2439,8 +2502,127 @@ mod tests {
         let mode = Mode::requested((1920, 1080), (1920, 1080), false).unwrap();
         let timeout = Duration::from_millis(120);
         let started = Instant::now();
-        assert!(wait_for_mode(u32::MAX - 4, mode, timeout, false).is_err());
+        assert!(wait_for_mode(u32::MAX - 4, mode, timeout, |_| None).is_err());
         assert!((timeout..READY_TIMEOUT).contains(&started.elapsed()));
+    }
+
+    #[test]
+    fn an_application_display_stuck_at_one_point_gets_its_mode_again_before_a_replacement() {
+        use ProductIdentity::{Alternate, Original};
+        let limit = (4664, 4664);
+        let requested = Mode::app_view((1080, 1920), limit, true).unwrap();
+        let placeholder = Mode::from_bounds(bounds(1.0, 1.0), true).unwrap();
+        // Modes read for each candidate after its creation and after applying the mode again.
+        let create = |kind, creation, candidates: &[(Mode, Option<Mode>)]| {
+            let mut identities = Vec::new();
+            let mut applied = Vec::new();
+            let created = create_mode(
+                kind,
+                requested,
+                limit,
+                creation,
+                Original,
+                |limit_used, mode, identity| {
+                    assert_eq!(mode, requested);
+                    assert!(kind != Kind::AppView || limit_used == limit);
+                    let candidate = identities.len();
+                    identities.push(identity);
+                    let (actual, again) = candidates[candidate];
+                    Ok(recover_placeholder(
+                        kind,
+                        mode,
+                        (candidate, actual),
+                        |&display| {
+                            applied.push(display);
+                            again.ok_or(CaptureError::Timeout("activation"))
+                        },
+                    ))
+                },
+            );
+            (created.map(|(display, ..)| display), identities, applied)
+        };
+        let app = |creation, candidates: &[_]| create(Kind::AppView, creation, candidates);
+
+        // An ordinary activation, and a mode restored from an earlier display.
+        let (created, identities, applied) = app(Creation::Initial, &[(requested, None)]);
+        assert_eq!((created.unwrap(), applied), (0, vec![]));
+        assert_eq!(identities, [Original]);
+        let restored = Mode::from_bounds(bounds(800.0, 600.0), true).unwrap();
+        let (created, identities, applied) =
+            app(Creation::Initial, &[(restored, None), (requested, None)]);
+        assert_eq!((created.unwrap(), applied), (1, vec![]));
+        assert_eq!(identities, [Original, Alternate]);
+
+        // The same display recovers, also while it replaces another one.
+        for (creation, identity) in [
+            (Creation::Initial, Original),
+            (Creation::Replacement(Alternate), Alternate),
+        ] {
+            let (created, identities, applied) = app(creation, &[(placeholder, Some(requested))]);
+            assert_eq!((created.unwrap(), applied), (0, vec![0]));
+            assert_eq!(identities, [identity]);
+        }
+
+        // It does not, or the mode is refused, so the other identity gets its turn.
+        for again in [Some(placeholder), None] {
+            let (created, identities, applied) = app(
+                Creation::Initial,
+                &[(placeholder, again), (placeholder, Some(requested))],
+            );
+            assert_eq!((created.unwrap(), applied), (1, vec![0, 1]));
+            assert_eq!(identities, [Original, Alternate]);
+        }
+
+        // A display that never leaves one point is an error.
+        let stuck = (placeholder, Some(placeholder));
+        let (created, identities, applied) = app(Creation::Initial, &[stuck, stuck]);
+        assert!(created.is_err());
+        assert_eq!((identities.len(), applied), (2, vec![0, 1]));
+        let (created, identities, _) = app(Creation::Replacement(Alternate), &[stuck]);
+        assert!(created.is_err());
+        assert_eq!(identities, [Alternate]);
+
+        // Other kinds keep what they do now.
+        let (created, _, applied) = create(Kind::Remote, Creation::Initial, &[stuck, stuck]);
+        assert_eq!((created.unwrap(), applied), (1, vec![]));
+    }
+
+    #[test]
+    fn a_new_application_display_gets_time_to_leave_one_point_on_its_own() {
+        let requested = Mode::app_view((1080, 1920), (4664, 4664), true).unwrap();
+        let placeholder = Mode::from_bounds(bounds(1.0, 1.0), true).unwrap();
+        let observe = |kind, activation: Option<Duration>| {
+            let started = Instant::now();
+            let actual = observe_mode(
+                0,
+                requested,
+                READY_TIMEOUT,
+                |actual| creation_settle(kind, actual, true),
+                || {
+                    let activated = activation.is_some_and(|after| started.elapsed() >= after);
+                    Some(if activated { requested } else { placeholder })
+                },
+            );
+            (actual.unwrap(), started.elapsed())
+        };
+        thread::scope(|scope| {
+            // The slowest ordinary activation seen took one second.
+            scope.spawn(|| {
+                let (actual, _) = observe(Kind::AppView, Some(Duration::from_secs(1)));
+                assert_eq!(actual, requested);
+            });
+            // One that is stuck does not use up the whole wait.
+            scope.spawn(|| {
+                let (actual, elapsed) = observe(Kind::AppView, None);
+                assert_eq!(actual, placeholder);
+                assert!((PLACEHOLDER_SETTLE..READY_TIMEOUT).contains(&elapsed));
+            });
+            scope.spawn(|| {
+                let (actual, elapsed) = observe(Kind::Matched, None);
+                assert_eq!(actual, placeholder);
+                assert!(elapsed >= READY_TIMEOUT);
+            });
+        });
     }
 
     #[test]
