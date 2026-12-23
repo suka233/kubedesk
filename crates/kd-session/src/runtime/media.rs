@@ -416,6 +416,7 @@ fn hello(platform: Platform, codecs: &[CodecKind], requested: &[Permission]) -> 
     Hello {
         session_health: true,
         video_decode_feedback: video,
+        video_pause: video,
         protocol_version: kd_proto::PROTOCOL_VERSION,
         product_version: env!("CARGO_PKG_VERSION").into(),
         platform: platform as i32,

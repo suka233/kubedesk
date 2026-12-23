@@ -308,6 +308,7 @@ pub(crate) fn validate_channel(kind: ChannelType, message: &SessionMessage) -> R
             | AppViewFiles(_)
             | QualityRequest(_)
             | KeyframeRequest(_)
+            | PauseVideo(_)
             | Ping(_)
             | Pong(_)
             | VideoClockReply(_)

@@ -1037,6 +1037,35 @@ fn video_feedback_preserves_preferred_codec_presence_at_tag_841() {
     assert!(VideoFeedback::default().encode_to_vec().is_empty());
 }
 
+#[test]
+fn pause_video_uses_its_own_tags_and_older_peers_skip_it() {
+    let pause = SessionMessage {
+        payload: Some(session_message::Payload::PauseVideo(PauseVideo {
+            paused: true,
+        })),
+    };
+    let mut body = Vec::new();
+    varint(1052 << 3, &mut body);
+    varint(1, &mut body);
+    let mut bytes = Vec::new();
+    varint(1051 << 3 | 2, &mut bytes);
+    varint(body.len() as u64, &mut bytes);
+    bytes.extend(body);
+    assert_eq!(pause.encode_to_vec(), bytes);
+    assert_eq!(SessionMessage::decode(bytes.as_slice()).unwrap(), pause);
+    let legacy = LegacyWheelEnvelope::decode(bytes.as_slice()).unwrap();
+    assert!(legacy.wheel.is_none());
+
+    let hello = Hello {
+        video_pause: true,
+        ..Default::default()
+    };
+    let mut bytes = Vec::new();
+    varint(1050 << 3, &mut bytes);
+    varint(1, &mut bytes);
+    assert_eq!(hello.encode_to_vec(), bytes);
+}
+
 // The original schema's Input envelope and wheel fields. Prost skips tags
 // this schema does not know, just as an already deployed reader would.
 #[derive(prost::Message)]

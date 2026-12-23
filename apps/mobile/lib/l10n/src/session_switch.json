@@ -1,0 +1,39 @@
+{
+  "openSessionsTitle": {"en": "Open sessions", "zh": "进行中的会话"},
+  "openSessionConnected": {"en": "Connected", "zh": "已连接"},
+  "openSessionReconnecting": {"en": "Reconnecting", "zh": "正在重连"},
+  "openSessionEnded": {"en": "Disconnected", "zh": "已断开"},
+  "openSessionCurrent": {"en": "Current", "zh": "当前"},
+  "openSessionDisconnect": {
+    "en": "Disconnect from {name}",
+    "zh": "断开与 {name} 的连接",
+    "placeholders": {"name": "String"}
+  },
+  "openSessionDismiss": {
+    "en": "Remove {name} from the list",
+    "zh": "从列表中移除 {name}",
+    "placeholders": {"name": "String"}
+  },
+  "openSessionKept": {
+    "en": "“{name}” stays connected. Return to it or disconnect it on the home page.",
+    "zh": "“{name}”仍保持连接，可以在首页返回或断开。",
+    "placeholders": {"name": "String"}
+  },
+  "switchTitle": {"en": "Switch session", "zh": "切换会话"},
+  "switchTooltip": {"en": "Switch session", "zh": "切换会话"},
+  "switchHint": {
+    "en": "Touch and hold the switch button to go back to the previous session.",
+    "zh": "长按工具栏上的切换按钮，可以直接回到上一个会话。"
+  },
+  "switchConnectOther": {"en": "Connect to another device", "zh": "连接其他设备"},
+  "sessionLimitTitle": {
+    "en": "{count} sessions are open already",
+    "zh": "已经连着 {count} 台设备",
+    "placeholders": {"count": "int"}
+  },
+  "sessionLimitBody": {
+    "en": "Disconnect one of them to connect to another device.",
+    "zh": "先断开其中一台，才能连接新设备。"
+  },
+  "sessionLimitDisconnect": {"en": "Disconnect", "zh": "断开"}
+}

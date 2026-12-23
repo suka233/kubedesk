@@ -2291,6 +2291,7 @@ impl HostSession {
             .as_ref()
             .is_some_and(super::features::Features::portable_elevation);
         let mut desktop_paused = false;
+        let mut video_paused = false;
         let mut retry_display = None;
         let mut migration = self.session.migration_status();
         let mut video_generation = migration
@@ -2472,6 +2473,7 @@ impl HostSession {
             #[cfg(not(feature = "workspace"))]
             let geometry_tick = std::future::pending::<()>();
             let capture_frames = !desktop_paused
+                && !video_paused
                 && migration.as_ref().is_none_or(|status| {
                     let status = status.borrow();
                     status.generation == video_generation && status.connected
@@ -2795,6 +2797,15 @@ impl HostSession {
                             }
                             if let Some(active) = capture.iter_mut().chain(&mut concurrent).find(|capture| capture.id == request.display_id) {
                                 active.request_keyframe();
+                            }
+                        }
+                        // Capture and encoders stay ready, so that the picture is back at once.
+                        Some(Payload::PauseVideo(request)) => {
+                            video_paused = request.paused;
+                            if !video_paused {
+                                for active in capture.iter_mut().chain(&mut concurrent) {
+                                    active.request_keyframe();
+                                }
                             }
                         }
                         Some(Payload::QualityRequest(request)) => {
@@ -3428,7 +3439,7 @@ impl HostSession {
                     self.stats.send_replace(sample.clone());
                     let _ = self.session.events.send(SessionEvent::Congestion(sample));
                 }
-                _ = cursor_tick.tick(), if desktop_ready && !desktop_paused && !matching && grants.contains(&Permission::View) && !agent_session => {
+                _ = cursor_tick.tick(), if desktop_ready && !desktop_paused && !video_paused && !matching && grants.contains(&Permission::View) && !agent_session => {
                     if self.elevation_preparing() { continue; }
                     let caps = &self.session.ready().expect("authenticated constructor").negotiated;
                     let cursor_channel = caps.channels.contains(&wire::ChannelKind::Cursor);

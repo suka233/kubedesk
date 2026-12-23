@@ -1629,6 +1629,10 @@ impl RemoteSession {
     pub async fn request_quality(&self, quality: wire::QualityRequest) -> Result<()> {
         Ok(self.viewer.request_quality(quality).await?)
     }
+    /// Stops the picture of a session nobody looks at, or brings it back.
+    pub async fn set_video_paused(&self, paused: bool) -> Result<()> {
+        Ok(self.viewer.set_video_paused(paused).await?)
+    }
     /// Enables game mode for the selected display, or restores the preceding quality.
     pub async fn set_game_mode(&self, enabled: bool, target_fps: u32) -> Result<()> {
         Ok(self.viewer.set_game_mode(enabled, target_fps).await?)

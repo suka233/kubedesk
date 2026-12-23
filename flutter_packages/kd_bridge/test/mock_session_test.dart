@@ -40,6 +40,33 @@ void main() {
     }
   });
 
+  test('a session off screen keeps its last picture and lets go of the keys', () async {
+    final session = newSession(
+      options: const MockOptions(frameRate: 50),
+    );
+    addTearDown(session.close);
+    var frames = 0;
+    final sub = session.frames!.listen((_) => frames++);
+    addTearDown(sub.cancel);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(frames, greaterThan(1));
+    session.sendKey(0x70004, true);
+
+    await session.setBackground(true);
+    expect(session.debugInputLog.last, 'release-all');
+    await pumpEventQueue();
+    final before = frames;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(frames, before);
+    expect(session.latestFrame, isNotNull);
+
+    await session.setBackground(false);
+    await pumpEventQueue();
+    expect(frames, greaterThan(before));
+    await session.close();
+    await expectLater(session.setBackground(true), throwsA(isA<KdError>()));
+  });
+
   test('a supersampled phone demo preserves the workspace and screenshot sizes', () async {
     final session = newSession(
       options: MockOptions.demo(platform: DevicePlatform.android, rasterScale: 2),

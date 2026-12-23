@@ -9,7 +9,7 @@ import 'touch_mode_choices.dart';
 
 /// The floating bar at the bottom of the session: touch mode (its button opens
 /// the picker), keyboard, special keys, the scroll stick, zoom reset, the phone's
-/// clipboard and the options sheet. It can
+/// clipboard, the other sessions and the options sheet. It can
 /// fold into a single round button so that it never hides the picture.
 class SessionToolbar extends StatelessWidget {
   const SessionToolbar({
@@ -34,6 +34,8 @@ class SessionToolbar extends StatelessWidget {
     this.scrollStick,
     this.scrollStickEnabled = true,
     this.onScrollStickHint,
+    this.onSwitchSession,
+    this.onPreviousSession,
   });
 
   final TouchMode mode;
@@ -81,6 +83,14 @@ class SessionToolbar extends StatelessWidget {
   /// The stick was only tapped: say how it is used.
   final VoidCallback? onScrollStickHint;
 
+  /// Opens the list of the open sessions. Null where the page has a session of its own (the
+  /// button is not there).
+  final VoidCallback? onSwitchSession;
+
+  /// Goes to the session before this one, with a long press on the button; also on the
+  /// folded bar.
+  final VoidCallback? onPreviousSession;
+
   @override
   Widget build(BuildContext context) {
     final t = context.kd;
@@ -113,6 +123,7 @@ class SessionToolbar extends StatelessWidget {
                   icon: Icons.apps_rounded,
                   tooltip: l.sessionToolbarExpand,
                   onTap: () => onCollapsedChanged(false),
+                  onLongPress: onPreviousSession,
                   badge: moreBadge,
                   badgeLabel: moreBadge > 0 ? l.chatUnreadCount(moreBadge) : null,
                 ),
@@ -180,6 +191,14 @@ class SessionToolbar extends StatelessWidget {
                           muted: !clipboardReady,
                           busy: clipboardBusy,
                         ),
+                      if (onSwitchSession case final switchSession?)
+                        _ToolButton(
+                          key: const ValueKey('toolbar-switch'),
+                          icon: Icons.swap_horiz_rounded,
+                          tooltip: l.switchTooltip,
+                          onTap: switchSession,
+                          onLongPress: onPreviousSession,
+                        ),
                       _ToolButton(
                         icon: Icons.more_horiz_rounded,
                         tooltip: l.sessionToolbarMore,
@@ -235,6 +254,7 @@ class _ToolButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onTap,
+    this.onLongPress,
     this.selected = false,
     this.enabled = true,
     this.badge = 0,
@@ -246,6 +266,9 @@ class _ToolButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
+
+  /// Takes the place of the tooltip, which a long press shows otherwise.
+  final VoidCallback? onLongPress;
   final bool selected;
   final bool enabled;
   final int badge;
@@ -270,10 +293,13 @@ class _ToolButton extends StatelessWidget {
       label: badge > 0 && badgeLabel != null ? '$tooltip. $badgeLabel' : tooltip,
       excludeSemantics: true,
       onTap: active ? onTap : null,
+      onLongPress: active ? onLongPress : null,
       child: Tooltip(
         message: tooltip,
+        triggerMode: onLongPress == null ? null : TooltipTriggerMode.manual,
         child: InkResponse(
           onTap: active ? onTap : null,
+          onLongPress: active ? onLongPress : null,
           radius: 28,
           child: Container(
             width: 48,

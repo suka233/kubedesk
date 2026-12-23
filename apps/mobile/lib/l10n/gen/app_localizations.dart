@@ -8253,6 +8253,96 @@ abstract class AppLocalizations {
   /// **'Could not change the shortcut mapping'**
   String get sessionMacShortcutsFailed;
 
+  /// No description provided for @openSessionsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Open sessions'**
+  String get openSessionsTitle;
+
+  /// No description provided for @openSessionConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get openSessionConnected;
+
+  /// No description provided for @openSessionReconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting'**
+  String get openSessionReconnecting;
+
+  /// No description provided for @openSessionEnded.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected'**
+  String get openSessionEnded;
+
+  /// No description provided for @openSessionCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Current'**
+  String get openSessionCurrent;
+
+  /// No description provided for @openSessionDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect from {name}'**
+  String openSessionDisconnect(String name);
+
+  /// No description provided for @openSessionDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name} from the list'**
+  String openSessionDismiss(String name);
+
+  /// No description provided for @openSessionKept.
+  ///
+  /// In en, this message translates to:
+  /// **'“{name}” stays connected. Return to it or disconnect it on the home page.'**
+  String openSessionKept(String name);
+
+  /// No description provided for @switchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch session'**
+  String get switchTitle;
+
+  /// No description provided for @switchTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch session'**
+  String get switchTooltip;
+
+  /// No description provided for @switchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Touch and hold the switch button to go back to the previous session.'**
+  String get switchHint;
+
+  /// No description provided for @switchConnectOther.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to another device'**
+  String get switchConnectOther;
+
+  /// No description provided for @sessionLimitTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} sessions are open already'**
+  String sessionLimitTitle(int count);
+
+  /// No description provided for @sessionLimitBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect one of them to connect to another device.'**
+  String get sessionLimitBody;
+
+  /// No description provided for @sessionLimitDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get sessionLimitDisconnect;
+
   /// No description provided for @sessionVoiceEntry.
   ///
   /// In en, this message translates to:

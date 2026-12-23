@@ -4504,6 +4504,59 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionMacShortcutsFailed => '无法更改快捷键映射';
 
   @override
+  String get openSessionsTitle => '进行中的会话';
+
+  @override
+  String get openSessionConnected => '已连接';
+
+  @override
+  String get openSessionReconnecting => '正在重连';
+
+  @override
+  String get openSessionEnded => '已断开';
+
+  @override
+  String get openSessionCurrent => '当前';
+
+  @override
+  String openSessionDisconnect(String name) {
+    return '断开与 $name 的连接';
+  }
+
+  @override
+  String openSessionDismiss(String name) {
+    return '从列表中移除 $name';
+  }
+
+  @override
+  String openSessionKept(String name) {
+    return '“$name”仍保持连接，可以在首页返回或断开。';
+  }
+
+  @override
+  String get switchTitle => '切换会话';
+
+  @override
+  String get switchTooltip => '切换会话';
+
+  @override
+  String get switchHint => '长按工具栏上的切换按钮，可以直接回到上一个会话。';
+
+  @override
+  String get switchConnectOther => '连接其他设备';
+
+  @override
+  String sessionLimitTitle(int count) {
+    return '已经连着 $count 台设备';
+  }
+
+  @override
+  String get sessionLimitBody => '先断开其中一台，才能连接新设备。';
+
+  @override
+  String get sessionLimitDisconnect => '断开';
+
+  @override
   String get sessionVoiceEntry => '语音通话';
 
   @override

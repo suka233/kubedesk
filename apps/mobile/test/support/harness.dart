@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart';
+import 'package:kubedesk_mobile/features/session/open_sessions.dart';
 import 'package:kubedesk_mobile/shell/kd_app.dart';
 import 'package:kubedesk_mobile/shell/mobile_prefs.dart';
 import 'package:kubedesk_mobile/shell/settings_controller.dart';
@@ -60,6 +61,7 @@ Future<MockKubeDeskClient> pumpMobileApp(
   SettingsController.instance = SettingsController(client);
   await SettingsController.instance.load();
   MobilePrefs.instance = prefs ?? MobilePrefs();
+  OpenSessions.instance = OpenSessions();
 
   await tester.pumpWidget(KdApp(home: home, navigatorKey: navigatorKey, casts: client.cast));
   if (settle) await tester.pumpAndSettle();

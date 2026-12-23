@@ -10,7 +10,8 @@ import '../../shell/routes.dart';
 import '../../util/labels.dart';
 import '../account/account_support.dart';
 import '../home/list_refresh.dart';
-import '../session/session_page.dart';
+import '../session/open_session_widgets.dart';
+import '../session/open_sessions.dart';
 import 'connect_errors.dart';
 import 'connect_sheets.dart';
 import 'saved_password.dart';
@@ -27,7 +28,8 @@ abstract final class ConnectFlow {
   /// True while a flow is on screen.
   static final ValueNotifier<bool> running = ValueNotifier(false);
 
-  /// Connects with [request] and opens the session page (`AppRoutes.openSession`).
+  /// Connects with [request] and opens the session page (`AppRoutes.openSession`). A device
+  /// that is connected already is only shown again.
   /// Failures are explained in sheets; those that can be fixed (wrong
   /// password, changed key, a retry) loop back to a new attempt. While the
   /// other side is asked to confirm, the user can switch to a password, and a
@@ -40,13 +42,20 @@ abstract final class ConnectFlow {
     BuildContext context,
     ConnectRequest request, {
     bool replaceCurrentRoute = false,
-  }) => _drive(
-    context,
-    withSavedCodec(request),
-    KubeDeskClient.instance.beginConnect,
-    replaceCurrentRoute: replaceCurrentRoute,
-    byDeviceId: true,
-  );
+  }) async {
+    final open = OpenSessions.instance.of(request.peerId);
+    if (open != null && !running.value) {
+      unawaited(AppRoutes.showSession(context, open, replace: replaceCurrentRoute));
+      return;
+    }
+    await _drive(
+      context,
+      withSavedCodec(request),
+      KubeDeskClient.instance.beginConnect,
+      replaceCurrentRoute: replaceCurrentRoute,
+      byDeviceId: true,
+    );
+  }
 
   /// [request] asking for the codec the user picked for its device earlier.
   /// A request that names a codec itself keeps it.
@@ -85,6 +94,7 @@ abstract final class ConnectFlow {
     if (running.value) return;
     running.value = true;
     try {
+      if (!await makeRoomForSession(context)) return;
       var current = request;
       // Passwords are only remembered for device IDs, not for addresses.
       final canRemember = byDeviceId && isDeviceId(request.peerId);
@@ -117,18 +127,14 @@ abstract final class ConnectFlow {
           }
           final messenger = ScaffoldMessenger.maybeOf(context);
           final l = context.l10n;
-          if (replaceCurrentRoute) {
-            unawaited(
-              Navigator.of(context).pushReplacement(
-                MaterialPageRoute<void>(
-                  settings: const RouteSettings(name: AppRoutes.sessionRouteName),
-                  builder: (_) => SessionPage(session: session),
-                ),
-              ),
-            );
-          } else {
-            unawaited(AppRoutes.openSession(context, session));
-          }
+          unawaited(
+            AppRoutes.openSession(
+              context,
+              session,
+              target: byDeviceId ? request.peerId : null,
+              replace: replaceCurrentRoute,
+            ),
+          );
           if (session.passwordSaved) {
             SavedPasswords.changed();
             showToastOn(

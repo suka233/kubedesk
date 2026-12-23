@@ -4788,6 +4788,59 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionMacShortcutsFailed => 'Could not change the shortcut mapping';
 
   @override
+  String get openSessionsTitle => 'Open sessions';
+
+  @override
+  String get openSessionConnected => 'Connected';
+
+  @override
+  String get openSessionReconnecting => 'Reconnecting';
+
+  @override
+  String get openSessionEnded => 'Disconnected';
+
+  @override
+  String get openSessionCurrent => 'Current';
+
+  @override
+  String openSessionDisconnect(String name) {
+    return 'Disconnect from $name';
+  }
+
+  @override
+  String openSessionDismiss(String name) {
+    return 'Remove $name from the list';
+  }
+
+  @override
+  String openSessionKept(String name) {
+    return '“$name” stays connected. Return to it or disconnect it on the home page.';
+  }
+
+  @override
+  String get switchTitle => 'Switch session';
+
+  @override
+  String get switchTooltip => 'Switch session';
+
+  @override
+  String get switchHint => 'Touch and hold the switch button to go back to the previous session.';
+
+  @override
+  String get switchConnectOther => 'Connect to another device';
+
+  @override
+  String sessionLimitTitle(int count) {
+    return '$count sessions are open already';
+  }
+
+  @override
+  String get sessionLimitBody => 'Disconnect one of them to connect to another device.';
+
+  @override
+  String get sessionLimitDisconnect => 'Disconnect';
+
+  @override
   String get sessionVoiceEntry => 'Voice call';
 
   @override

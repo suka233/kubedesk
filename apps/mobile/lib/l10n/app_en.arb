@@ -3015,6 +3015,49 @@
   "@sessionMacShortcutsFailed": {
     "description": "Toast when the session did not take the change"
   },
+  "openSessionsTitle": "Open sessions",
+  "openSessionConnected": "Connected",
+  "openSessionReconnecting": "Reconnecting",
+  "openSessionEnded": "Disconnected",
+  "openSessionCurrent": "Current",
+  "openSessionDisconnect": "Disconnect from {name}",
+  "@openSessionDisconnect": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "openSessionDismiss": "Remove {name} from the list",
+  "@openSessionDismiss": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "openSessionKept": "“{name}” stays connected. Return to it or disconnect it on the home page.",
+  "@openSessionKept": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "switchTitle": "Switch session",
+  "switchTooltip": "Switch session",
+  "switchHint": "Touch and hold the switch button to go back to the previous session.",
+  "switchConnectOther": "Connect to another device",
+  "sessionLimitTitle": "{count} sessions are open already",
+  "@sessionLimitTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sessionLimitBody": "Disconnect one of them to connect to another device.",
+  "sessionLimitDisconnect": "Disconnect",
   "sessionVoiceEntry": "Voice call",
   "sessionVoiceEntryHint": "Talk with the other side through your microphone. Separate from Remote audio.",
   "sessionVoiceEntryBusy": "A call is already going",

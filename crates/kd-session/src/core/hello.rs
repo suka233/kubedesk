@@ -106,6 +106,7 @@ pub fn negotiate_hello(role: Role, local: &Hello, peer: &Hello) -> Result<Negoti
     negotiated.video_timing = controller.video_timing && device.video_timing && video;
     negotiated.video_decode_feedback =
         controller.video_decode_feedback && device.video_decode_feedback && video;
+    negotiated.video_pause = controller.video_pause && device.video_pause && video;
     negotiated.game_mode = controller.game_mode && device.game_mode && video;
     negotiated.relative_mouse = controller.relative_mouse
         && device.relative_mouse
@@ -207,6 +208,7 @@ mod tests {
         let new = Hello {
             video_timing: true,
             video_decode_feedback: true,
+            video_pause: true,
             ..legacy
         };
         for (controller, device, expected) in
@@ -219,6 +221,7 @@ mod tests {
             );
             assert_eq!(viewer.video_timing, expected);
             assert_eq!(viewer.video_decode_feedback, expected);
+            assert_eq!(viewer.video_pause, expected);
             assert_eq!(viewer.codec, Some(kd_proto::v1::Codec::H264));
         }
         for remove_channel in [false, true] {
@@ -232,6 +235,7 @@ mod tests {
             }
             let negotiated = negotiate_hello(Role::Controller, &controller, &new).unwrap();
             assert!(!negotiated.video_timing && !negotiated.video_decode_feedback);
+            assert!(!negotiated.video_pause);
         }
     }
 

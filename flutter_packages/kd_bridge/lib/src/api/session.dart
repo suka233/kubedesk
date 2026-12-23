@@ -48,6 +48,20 @@ extension RemoteSessionCursorFollow on RemoteSession {
   };
 }
 
+/// Optional saving of traffic by a session that stays connected off screen.
+abstract interface class SessionBackgroundAccess {
+  /// Lets go of held keys and stops picture and sound, or brings back what was on.
+  /// The last picture stays on the texture meanwhile.
+  Future<void> setBackground(bool background);
+}
+
+extension RemoteSessionBackground on RemoteSession {
+  Future<void> setBackground(bool background) async => switch (this) {
+    final SessionBackgroundAccess access => access.setBackground(background),
+    _ => null,
+  };
+}
+
 /// Session input preferences and the host keyboard input source.
 abstract interface class SessionInputMethodAccess {
   bool get macShortcutMapping;

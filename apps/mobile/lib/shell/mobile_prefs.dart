@@ -40,6 +40,7 @@ class MobilePrefs extends ChangeNotifier {
   static const _kHaptics = 'kd.haptics';
   static const _kNotice = 'kd.gestureNoticeSeen';
   static const _kCoachSeen = 'kd.coachSeen';
+  static const _kKeptNote = 'kd.keptNoteSeen';
   static const _kClipboardOff = 'kd.clipboardOff';
   static const _kVideoCodecs = 'kd.videoCodecs';
 
@@ -54,6 +55,7 @@ class MobilePrefs extends ChangeNotifier {
   bool _naturalScroll = true;
   bool _haptics = true;
   bool _noticeSeen = false;
+  bool _keptNoteSeen = false;
   final Set<TouchMode> _coachSeen = {};
   final Set<String> _clipboardOff = {};
   final Map<String, VideoCodec> _videoCodecs = {};
@@ -74,6 +76,9 @@ class MobilePrefs extends ChangeNotifier {
 
   /// The one-time hint that says how the touch gestures changed was shown.
   bool get gestureNoticeSeen => _noticeSeen;
+
+  /// The one-time note that a session stays connected when its page is left was shown.
+  bool get keptNoteSeen => _keptNoteSeen;
 
   /// The hint on how [mode] works was shown in a session: it comes up once for
   /// each mode, and the gesture guide has it whenever it is wanted again.
@@ -132,6 +137,7 @@ class MobilePrefs extends ChangeNotifier {
       unawaited(s.setString(_kMode, _touchMode.name));
     }
     _noticeSeen = s.getBool(_kNotice) ?? _noticeSeen;
+    _keptNoteSeen = s.getBool(_kKeptNote) ?? _keptNoteSeen;
     final seen = s.getStringList(_kCoachSeen);
     if (seen != null) {
       _coachSeen.addAll(TouchMode.values.where((m) => seen.contains(m.name)));
@@ -196,6 +202,13 @@ class MobilePrefs extends ChangeNotifier {
     if (_noticeSeen) return;
     _noticeSeen = true;
     await _store?.setBool(_kNotice, true);
+  }
+
+  /// Remembers that the note about the session staying connected was shown.
+  Future<void> markKeptNoteSeen() async {
+    if (_keptNoteSeen) return;
+    _keptNoteSeen = true;
+    await _store?.setBool(_kKeptNote, true);
   }
 
   Future<void> setHaptics(bool on) async {

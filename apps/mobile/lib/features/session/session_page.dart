@@ -10,8 +10,8 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../shell/mobile_prefs.dart';
 import '../../shell/routes.dart';
-import '../../shell/settings_controller.dart';
 import '../../util/labels.dart';
+import '../account/account_support.dart' show showToastOn;
 import '../chat/chat_preview.dart';
 import '../chat/chat_sheet.dart';
 import '../collab/collab_notes.dart';
@@ -30,6 +30,9 @@ import '../workspace/workspace_viewport.dart';
 import '../workspace/workspace_zoom.dart';
 import 'gesture_help.dart';
 import 'keys_panel.dart';
+import 'open_session.dart';
+import 'open_session_widgets.dart';
+import 'open_sessions.dart';
 import 'remote_keys.dart';
 import 'remote_picture.dart';
 import 'remote_surface.dart';
@@ -53,19 +56,24 @@ import 'view_controller.dart';
 
 /// The remote screen of one session with touch control.
 ///
-/// The page owns the picture geometry ([RemoteViewController]), the gesture
-/// engine and the keyboard bridges, and wires them to the session. Leaving
-/// the page (after a confirmation) ends the session.
+/// The page draws what an [OpenSession] holds and adds what only a page has: the
+/// system keyboard, the notes on the picture and the sheets. With [open] the
+/// session goes on when the page is left; a page that was given only a [session]
+/// ends it, after a confirmation.
 class SessionPage extends StatefulWidget {
   const SessionPage({
     super.key,
     required this.session,
+    this.open,
     this.voice,
     this.camera,
     this.secondScreen = false,
   });
 
   final RemoteSession session;
+
+  /// The entry of [session] in the [OpenSessions].
+  final OpenSession? open;
   final bool secondScreen;
 
   /// The camera interface to use; the running client's when null.
@@ -91,60 +99,81 @@ void resetSessionCoach() => _coachOff = false;
 @visibleForTesting
 void skipSessionCoach() => _coachOff = true;
 
+/// The page of whichever of the [OpenSessions] is the current one: switching changes the
+/// session in place.
+class OpenSessionPage extends StatefulWidget {
+  const OpenSessionPage({super.key});
+
+  @override
+  State<OpenSessionPage> createState() => _OpenSessionPageState();
+}
+
+class _OpenSessionPageState extends State<OpenSessionPage> {
+  final OpenSessions _sessions = OpenSessions.instance;
+  late OpenSession _open = _sessions.current!;
+  ModalRoute<void>? _route;
+
+  @override
+  void initState() {
+    super.initState();
+    _sessions.addListener(_follow);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  @override
+  void dispose() {
+    _sessions.removeListener(_follow);
+    super.dispose();
+  }
+
+  /// A page on its way out keeps what it shows.
+  void _follow() {
+    final current = _sessions.current;
+    if (current == null || current == _open || !(_route?.isActive ?? false)) return;
+    setState(() => _open = current);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      SessionPage(key: ObjectKey(_open), session: _open.session, open: _open);
+}
+
 class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
-  late final SessionLive _live;
+  late final OpenSession _open;
+  SessionLive get _live => _open.live;
+  ElevationLive? get _elevation => _open.elevation;
+  VoiceLive? get _voice => _open.voice;
+  CameraLive? get _camera => _open.camera;
+  WindowsSessionsLive? get _windows => _open.windows;
+  SessionCollab? get _collab => _open.collab;
+  SessionFollow? get _follow => _open.follow;
+  SessionInk? get _ink => _open.ink;
+  RemoteViewController get _view => _open.view;
+  SessionDisplayPrefs get _display => _open.display;
+  TouchEngine get _engine => _open.engine;
+  RemoteKeys get _keys => _open.keys;
+  SessionClipboard? get _clip => _open.clip;
+  ChatUnread get _unread => _open.unread;
+  WorkspaceController? get _ws => _open.workspace;
 
-  /// The request for administrator permission; null when the session cannot have one.
-  late final ElevationLive? _elevation;
-
-  /// The voice call of the session; null when there is no voice interface.
-  late final VoiceLive? _voice;
-
-  /// The other computer's camera; null when there is no camera interface.
-  late final CameraLive? _camera;
-
-  /// The Windows sessions of the other computer; null when the session has none.
-  late final WindowsSessionsLive? _windows;
-
-  /// The other people on the computer; null when the session has no collaboration.
-  /// It has nothing to show while this phone is the only controller.
-  late final SessionCollab? _collab;
-
-  /// Whether the picture follows whoever operates; null together with [_collab].
-  late final SessionFollow? _follow;
-
-  /// What the others drew on the computer; null when the session has no shared whiteboard.
-  late final SessionInk? _ink;
-  late final RemoteViewController _view;
-  late final SessionDisplayPrefs _display;
-  late final TouchEngine _engine;
+  /// How many of these pages there are: one may come before the last one has gone.
+  static int _pages = 0;
   SecondScreenInput? _secondScreenInput;
   StreamSubscription<KdPencilHover>? _pencilHover;
   StreamSubscription<void>? _secondScreenGeometry;
-  late final RemoteKeys _keys;
-
-  /// The phone's own clipboard, where the app reads and writes it; null where the
-  /// system takes care of it.
-  late final SessionClipboard? _clip;
+  late final ValueNotifier<bool> _edgeSwipe;
   late final RemoteTextInput _ime;
-  late final ChatUnread _unread;
   final FocusNode _focus = FocusNode(debugLabel: 'session keys');
-
-  /// The window workspace of the session; null when the other side offers none.
-  WorkspaceController? _ws;
-  SessionWorkspace? _wsBound;
-  int? _wsInputId;
 
   /// The list of apps and windows is on top of the page.
   bool _switcherOpen = false;
-
-  /// The note about the virtual display being unavailable was given already:
-  /// once per session, also across a reconnect.
-  bool _fallbackNoted = false;
   bool _keyboardOpen = false;
   bool _sawKeyboardInset = false;
-  bool _keysOpen = false;
-  bool _collapsed = false;
 
   /// The touch mode whose gesture hint is on screen; null when none is. Each
   /// mode's hint comes up once, the first time it is in use, and is not shown
@@ -161,64 +190,35 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   RemoteSession get _session => widget.session;
   MobilePrefs get _prefs => MobilePrefs.instance;
 
-  /// The phone is in the window workspace.
-  bool get _inWorkspace => _ws?.active ?? false;
-
-  /// The saved touch mode, except in the window workspace, which always uses
-  /// the touchpad gestures.
-  TouchMode get _touchMode => _inWorkspace ? TouchMode.touchpad : _prefs.touchMode;
-
-  /// Where the other computer's pointer is, for the cursor of a new picture;
-  /// null in a window (the position is that of the display) and before it said.
-  Offset? get _remotePointer {
-    if (_inWorkspace) return null;
-    final p = _live.cursor.value.position;
-    return p == Offset.zero ? null : p;
-  }
+  bool get _inWorkspace => _open.inWorkspace;
+  TouchMode get _touchMode => _open.touchMode;
+  bool get _hostBlocksInput => _open.hostBlocksInput;
+  bool get _inputBlocked => _open.inputBlocked;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _live = SessionLive(_session);
-    _elevation = ElevationLive.of(_session);
-    final camera = widget.camera ?? currentCameraClient();
-    _camera = camera == null ? null : CameraLive(camera.sessionCamera(_session.sessionId));
-    _windows = WindowsSessionsLive.of(_session)?..addListener(_onWindowsChanged);
+    _open =
+        widget.open ??
+        OpenSession(
+          _session,
+          voice: widget.voice,
+          camera: widget.camera,
+          secondScreen: widget.secondScreen,
+        );
+    if (_open.inBackground) _showHud(_open.name);
+    _open
+      ..attach(this)
+      ..onClipboardNote = _onClipboardNote
+      ..onTargetLost = _onTargetLost;
     _lastGrants = _live.grants?.value ?? const {};
-    // The settings only give this session its starting display choices.
-    final defaults = SettingsController.instance.value;
-    _view = RemoteViewController(
-      initialScale: widget.secondScreen ? DisplayScale.fit : defaults.defaultScale,
-    );
-    _display = SessionDisplayPrefs(defaults)..addListener(_onDisplayPrefs);
-    _clip = _session.clipboard.appManaged
-        ? SessionClipboard(
-            _session.clipboard,
-            peerId: _session.peerId,
-            prefs: _prefs,
-            mayStart: () => _live.connected && _live.allowsClipboard,
-            writeAllowed: () => _live.connected && _live.allows(SessionPermission.clipboardWrite),
-            onNote: _onClipboardNote,
-          )
-        : null;
-    _keys = RemoteKeys(_session, beforePaste: _clip?.beforePaste);
-    _unread = ChatUnread.session(_session);
     _ime = RemoteTextInput(
       keys: _keys,
       onClosed: () {
         if (mounted) setState(() => _keyboardOpen = false);
       },
     );
-    _engine = TouchEngine(
-      view: _view,
-      sink: SwappingMouseSink(SessionMouseSink(_session), () => _display.swapMouseButtons),
-      mode: _touchMode,
-      speed: _prefs.pointerSpeed,
-      naturalScroll: _prefs.naturalScroll,
-      initialCursor: _remotePointer,
-      onHaptic: _onHaptic,
-    )..viewOnly = _inputBlocked;
     if (widget.secondScreen) {
       final session = _session;
       final input = SecondScreenInput(
@@ -250,46 +250,26 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
         });
       }
     }
-    _collab = SessionCollab.of(_session)
-      ?..addListener(_onCollab)
-      ..onBlocked = _onCollabBlocked;
-    final voice = widget.voice ?? currentVoiceClient();
-    _voice = voice == null
-        ? null
-        : VoiceLive(voice.sessionVoice(_session.sessionId), collab: _collab);
-    _follow = _collab == null
-        ? null
-        : SessionFollow(
-            collab: _collab,
-            session: _session,
-            live: _live,
-            view: _view,
-            engine: _engine,
-            followsHere: () => !_inWorkspace,
-          );
-    _ink = SessionInk.of(
-      _session,
-      collab: _collab,
-      shownDisplay: () => _live.currentDisplay?.id,
-      canSee: () => !_inWorkspace,
-    );
-    _syncPointer();
     _coach = _coachDue(_touchMode) ? _touchMode : null;
     if (_coach != null) unawaited(_prefs.markCoachSeen(_coach!));
     _coachChanged = _coach == TouchMode.touchpad && !_prefs.gestureNoticeSeen;
     if (_coachChanged) unawaited(_prefs.markGestureNoticeSeen());
 
     _prefs.addListener(_onPrefs);
+    _windows?.addListener(_rebuild);
+    _display.addListener(_rebuild);
     _live.grants?.addListener(_onGrantsChanged);
-    _live.assist?.addListener(_onAssistChanged);
-    _live.link?.addListener(_applyInputBlock);
-    _live.hostInput?.addListener(_onHostInput);
-    _live.viewOnly.addListener(_onViewOnly);
-    _live.cursor.addListener(_onRemoteCursor);
+    _live.assist?.addListener(_onInputBlock);
+    _live.link?.addListener(_onInputBlock);
+    _live.hostInput?.addListener(_rebuild);
+    _live.viewOnly.addListener(_onInputBlock);
+    _live.cursor.addListener(_scheduleInsets);
     _live.activeDisplay.addListener(_onDisplayChanged);
     _live.state.addListener(_onStateChanged);
     _view.addListener(_onViewChanged);
-    _bindWorkspace();
+    _open.addListener(_onWorkspaceChanged);
+    _edgeSwipe = Navigator.of(context).userGestureInProgressNotifier..addListener(_onEdgeSwipe);
+    _pages++;
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
   }
 
@@ -305,43 +285,31 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _hudTimer?.cancel();
     _touchNoteCooldown?.cancel();
-    _ink?.dispose();
-    _follow?.dispose();
-    _collab
-      ?..removeListener(_onCollab)
-      ..dispose();
     _prefs.removeListener(_onPrefs);
+    _windows?.removeListener(_rebuild);
+    _display.removeListener(_rebuild);
     _live.grants?.removeListener(_onGrantsChanged);
-    _live.assist?.removeListener(_onAssistChanged);
-    _live.link?.removeListener(_applyInputBlock);
-    _live.hostInput?.removeListener(_onHostInput);
-    _live.viewOnly.removeListener(_onViewOnly);
-    _live.cursor.removeListener(_onRemoteCursor);
+    _live.assist?.removeListener(_onInputBlock);
+    _live.link?.removeListener(_onInputBlock);
+    _live.hostInput?.removeListener(_rebuild);
+    _live.viewOnly.removeListener(_onInputBlock);
+    _live.cursor.removeListener(_scheduleInsets);
     _live.activeDisplay.removeListener(_onDisplayChanged);
     _live.state.removeListener(_onStateChanged);
     _view.removeListener(_onViewChanged);
-    _ws?.dispose();
-    _display.dispose();
+    _open.removeListener(_onWorkspaceChanged);
+    _edgeSwipe.removeListener(_onEdgeSwipe);
     _ime.hide();
     unawaited(_pencilHover?.cancel());
     unawaited(_secondScreenGeometry?.cancel());
     if (widget.secondScreen) _live.displays.removeListener(_onSecondScreenGeometry);
     _secondScreenInput?.dispose();
-    _engine.dispose();
-    _keys.dispose();
-    _clip?.dispose();
-    _unread.dispose();
-    _elevation?.dispose();
-    _voice?.dispose();
-    _camera?.dispose();
-    _windows
-      ?..removeListener(_onWindowsChanged)
-      ..dispose();
-    _live.dispose();
-    _view.dispose();
     _focus.dispose();
-    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
-    if (!_leaving) _closeSession();
+    if (--_pages == 0) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
+    if (widget.open == null) _open.close();
+    _open.detach(this);
     super.dispose();
   }
 
@@ -369,7 +337,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final surface = _surfaceKey.currentContext?.findRenderObject();
     final controls = _controlsKey.currentContext?.findRenderObject();
     var below = 0.0;
-    if (!_collapsed &&
+    if (!_open.collapsed &&
         surface is RenderBox &&
         controls is RenderBox &&
         surface.attached &&
@@ -391,15 +359,11 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
 
   // Live updates ------------------------------------------------------------
 
-  void _onWindowsChanged() {
+  void _rebuild() {
     if (mounted) setState(() {});
   }
 
   void _onPrefs() {
-    _engine
-      ..mode = _touchMode
-      ..speed = _prefs.pointerSpeed
-      ..naturalScroll = _prefs.naturalScroll;
     _coachForMode();
     if (mounted) setState(() {});
   }
@@ -415,14 +379,10 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     if (_coach != null) unawaited(_prefs.markCoachSeen(_coach!));
   }
 
-  /// The other side allows no input, or is restarting. (A computer that says
-  /// it cannot apply input does not count: touches are sent all the same, and
-  /// the user is only told.)
-  bool get _hostBlocksInput => !_live.allowsInput || _live.assistState.waitingRestart;
-
-  /// Nothing may be sent: view only was chosen here, the host blocks it, or
-  /// nothing gets through right now.
-  bool get _inputBlocked => _live.viewOnly.value || _hostBlocksInput || _live.linkDown;
+  /// The finger turned out to swipe the page away: it does not operate the computer.
+  void _onEdgeSwipe() {
+    if (_edgeSwipe.value) _engine.cancelAll();
+  }
 
   /// Runs while a note about blocked touches is fresh, so that a second touch
   /// right away does not stack another one.
@@ -452,82 +412,28 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     _showHud(message, const Duration(seconds: 4));
   }
 
-  /// Only the badge and the next touch note change; nothing is held back.
-  void _onHostInput() {
-    if (mounted) setState(() {});
-  }
-
-  void _onViewOnly() => _applyInputBlock();
-
-  /// Who operates the other computer changed: the cursor on this phone is its own
-  /// pointer while somebody else does.
-  void _onCollab() => _syncPointer();
-
-  /// While somebody else holds the mouse the finger moves the phone's own pointer,
-  /// which the others see; the other computer's cursor stays with its holder. Not
-  /// in a window, where the other side's positions mean nothing, and not while
-  /// nothing can be sent.
-  void _syncPointer() {
-    _engine.independentPointer = (_collab?.pointsOnly ?? false) && !_inputBlocked && !_inWorkspace;
-  }
-
-  /// A click was held back: a light tap on the finger says so.
-  void _onCollabBlocked() {
-    if (_prefs.haptics) unawaited(HapticFeedback.lightImpact());
-  }
-
-  void _applyInputBlock() {
-    final blocked = _inputBlocked;
+  /// Whether input goes out may have changed; the session has let go of what was held.
+  void _onInputBlock() {
     _secondScreenInput?.cancelAll();
-    _engine
-      ..cancelAll()
-      ..viewOnly = blocked;
-    _syncPointer();
-    if (blocked) _keys.releaseAll();
     if (_hostBlocksInput) {
       if (_keyboardOpen) _ime.hide();
       _keyboardOpen = false;
-      _keysOpen = false;
+      _open.keysOpen = false;
     }
     if (mounted) setState(() {});
   }
 
-  /// Tells the user what the other side just switched and keeps the input
-  /// state in line with it.
+  /// Tells the user what the other side just switched.
   void _onGrantsChanged() {
     final grants = _live.grants!.value;
     final message = permissionChangeMessage(context.l10n, _lastGrants, grants);
     _lastGrants = grants;
-    _clip?.autoStart();
-    _applyInputBlock();
+    _onInputBlock();
     if (message != null) _showHud(message, const Duration(seconds: 4));
-  }
-
-  void _onAssistChanged() => _applyInputBlock();
-
-  /// The cursor is the phone's own. The other computer only tells where its
-  /// pointer is when somebody else moved it (a dialog popped up, a person at
-  /// that computer reached for the mouse), or while this phone can only watch.
-  /// In a window the position is that of the display and means nothing.
-  void _onRemoteCursor() {
-    // The cursor may be another size now, and needs room for it.
-    _scheduleInsets();
-    if (_inWorkspace) return;
-    final c = _live.cursor.value;
-    // A hidden pointer (it hides while somebody types) takes the cursor with it
-    // until a finger moves it again.
-    if (!c.visible) _engine.remoteCursorHidden();
-    final external = c.movedExternally || _inputBlocked;
-    // A report of the shape alone carries no position yet.
-    if (c.position == Offset.zero && !external) return;
-    _engine.syncCursor(c.position, external: external);
   }
 
   void _onDisplayChanged() {
     _secondScreenInput?.cancelAll();
-    _engine
-      ..cancelAll()
-      ..resetCursor();
     if (mounted) setState(() {});
   }
 
@@ -563,26 +469,15 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
-  void _onDisplayPrefs() {
-    // A press that started under the old mapping ends under it (the sink
-    // remembers); nothing else is held back.
-    if (mounted) setState(() {});
-  }
-
   void _onStateChanged() {
-    // A reconnect brings a new workspace: the old one is gone with its window.
-    if (!_live.state.value.isClosed) _bindWorkspace();
     final state = _live.state.value;
     if (state.kind != SessionStateKind.connected) _secondScreenInput?.cancelAll();
-    if (state.kind == SessionStateKind.connected) _clip?.autoStart();
     if (!state.isClosed) {
       // The scroll bar and the veil follow whether the session is connected.
       if (mounted) setState(() {});
       return;
     }
-    _engine.cancelAll();
     _ime.hide();
-    _clip?.end();
     if (state.closeReason == 'local' && !_leaving && !widget.secondScreen) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _leave());
     }
@@ -603,69 +498,13 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     if (mounted) _showHud(clipboardNoteText(context.l10n, note), clipboardNoteDuration(note));
   }
 
-  void _onHaptic(TouchHaptic h) {
-    if (!_prefs.haptics) return;
-    unawaited(switch (h) {
-      TouchHaptic.longPress => HapticFeedback.mediumImpact(),
-      TouchHaptic.rightClick => HapticFeedback.lightImpact(),
-      TouchHaptic.tap => HapticFeedback.selectionClick(),
-      TouchHaptic.doubleTap => HapticFeedback.lightImpact(),
-      TouchHaptic.scrollLine => HapticFeedback.selectionClick(),
-    });
-  }
-
   // Window workspace -------------------------------------------------------
 
   /// Space the toolbar keeps under the picture in the window workspace: its
   /// height and the gap below it.
   static const double _toolbarReserved = 64;
 
-  /// Follows the workspace the session offers now. After a reconnect it is a
-  /// new one, and the window of the old one has been restored by the other side.
-  void _bindWorkspace() {
-    final workspace = _session.workspace;
-    if (identical(workspace, _wsBound)) return;
-    final wasIn = _inWorkspace;
-    _ws?.dispose();
-    _ws = null;
-    _wsBound = workspace;
-    _wsInputId = null;
-    if (workspace != null) {
-      _ws =
-          WorkspaceController(
-              workspace: workspace,
-              inputAllowed: () => _live.allowsInput && !_live.viewOnly.value,
-              clipboardAllowed: () => _live.allows(SessionPermission.clipboardWrite),
-              permissions: Listenable.merge([?_live.grants, _live.viewOnly]),
-            )
-            ..onTargetLost = _onTargetLost
-            ..addListener(_onWorkspaceChanged);
-    }
-    if (wasIn) _applyWorkspaceMode();
-  }
-
-  /// The mode and the picture follow whether the phone is in the workspace.
-  void _applyWorkspaceMode() {
-    _engine
-      ..mode = _touchMode
-      ..resetCursor(_remotePointer);
-    _syncPointer();
-    _view.reset();
-    if (mounted) setState(() {});
-  }
-
   void _onWorkspaceChanged() {
-    final id = _ws?.target?.inputId;
-    if (id != _wsInputId) {
-      // Another window (or none): every touch and the zoom start afresh.
-      _wsInputId = id;
-      _engine
-        ..cancelAll()
-        ..resetCursor();
-      _view.reset();
-    }
-    _engine.mode = _touchMode;
-    _syncPointer();
     if (!mounted) return;
     setState(() {});
     // While the list is open, whoever opened it says it together with the rest.
@@ -678,12 +517,12 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   /// that is not so, or was said already.
   String? _takeFallbackNote() {
     final target = _ws?.target;
-    if (_fallbackNoted ||
+    if (_open.fallbackNoted ||
         target == null ||
         target.captureMode != WorkspaceCaptureMode.virtualDisplayFallback) {
       return null;
     }
-    _fallbackNoted = true;
+    _open.fallbackNoted = true;
     return context.l10n.wsVirtualFallback;
   }
 
@@ -710,7 +549,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final ws = _ws;
     if (ws == null || !ws.active) return;
     await ws.leave();
-    if (mounted) _applyWorkspaceMode();
+    if (!mounted) return;
+    _open.applyWorkspaceMode();
+    setState(() {});
   }
 
   /// Opens the list of apps and windows; says what went wrong with the size of
@@ -774,11 +615,38 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
   }
 
   void _closeSession() {
-    unawaited(
-      _session.close().catchError((Object error) {
-        debugPrint('Could not close the remote session: $error');
-      }),
-    );
+    if (widget.open == null) {
+      _open.close();
+    } else {
+      OpenSessions.instance.close(_open);
+    }
+  }
+
+  /// The page was left with the session in it: it goes on, unless it had ended.
+  void _onLeft() {
+    if (_leaving) return;
+    if (_open.ended) return _closeSession();
+    if (_prefs.keptNoteSeen) return;
+    unawaited(_prefs.markKeptNoteSeen());
+    showToastOn(ScaffoldMessenger.maybeOf(context), context.l10n.openSessionKept(_open.name));
+  }
+
+  // Other sessions -----------------------------------------------------------
+
+  Future<void> _openSessionSwitcher() async {
+    _dismissCoach();
+    if (await showSessionSwitcher(context, current: _open)) _leave();
+  }
+
+  /// Between the last two sessions there is no need for the list.
+  void _toPreviousSession() {
+    final previous = OpenSessions.instance.previous;
+    if (previous == null) {
+      unawaited(_openSessionSwitcher());
+      return;
+    }
+    if (_prefs.haptics) unawaited(HapticFeedback.mediumImpact());
+    unawaited(AppRoutes.showSession(context, previous));
   }
 
   Future<void> _askDisconnect() async {
@@ -976,7 +844,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     return Padding(
       padding: EdgeInsets.only(
         top: WorkspaceBar.reserved,
-        bottom: _collapsed ? 0 : _toolbarReserved,
+        bottom: _open.collapsed ? 0 : _toolbarReserved,
       ),
       child: WorkspaceViewport(controller: ws, child: child),
     );
@@ -990,6 +858,8 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final ended = closed && _live.state.value.closeReason != 'local';
     final ws = _ws;
     final clip = _clip;
+    final collab = _collab;
+    final managed = widget.open != null;
     final inWorkspace = ws != null && ws.active;
     final target = inWorkspace ? ws.target : null;
     final zoom = inWorkspace ? ws.zoomState : null;
@@ -998,10 +868,14 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
     final showBar = _live.connected && !_inputBlocked && !closed;
     _scheduleInsets();
     return PopScope(
-      canPop: closed,
+      canPop: closed || (managed && !inWorkspace),
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        // Back first leaves the window workspace, then asks about disconnecting.
+        if (didPop) {
+          if (managed) _onLeft();
+          return;
+        }
+        // Back first leaves the window workspace, then asks about disconnecting a
+        // session that ends with its page.
         unawaited(_inWorkspace ? _leaveWorkspace() : _askDisconnect());
       },
       child: Scaffold(
@@ -1059,7 +933,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                     child: Padding(
                       padding: EdgeInsets.only(
                         top: WorkspaceBar.reserved,
-                        bottom: _collapsed ? 0 : _toolbarReserved,
+                        bottom: _open.collapsed ? 0 : _toolbarReserved,
                         right: KdTokens.s8 + (showBar ? kScrollBarWidth : 0),
                       ),
                       // Small enough to leave the picture alone; shrinks when a
@@ -1096,12 +970,12 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                     voice: _voice,
                     windows: _windows,
                     collab: _collab,
-                    onOpenCollab: _collab == null
+                    onOpenCollab: collab == null
                         ? null
                         : () => unawaited(
                             showCollabSheet(
                               context,
-                              _collab,
+                              collab,
                               voice: _voice,
                               follow: _follow,
                               canJoinVoice: _canJoinVoice,
@@ -1164,7 +1038,7 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                         ),
                         child: _Controls(
                           keys: _keys,
-                          keysOpen: _keysOpen,
+                          keysOpen: _open.keysOpen,
                           compactKeys:
                               _keyboardOpen ||
                               MediaQuery.orientationOf(context) == Orientation.landscape,
@@ -1173,9 +1047,9 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                             builder: (context, _) => SessionToolbar(
                               mode: _touchMode,
                               keyboardOpen: _keyboardOpen,
-                              keysOpen: _keysOpen,
+                              keysOpen: _open.keysOpen,
                               zoomed: _view.isAdjusted,
-                              collapsed: _collapsed,
+                              collapsed: _open.collapsed,
                               moreBadge: _unread.unread,
                               inputEnabled: !_hostBlocksInput,
                               onOpenWindows: inWorkspace ? () => unawaited(_openSwitcher()) : null,
@@ -1190,14 +1064,18 @@ class _SessionPageState extends State<SessionPage> with WidgetsBindingObserver {
                                 context.l10n.sessionStickHint,
                                 const Duration(seconds: 3),
                               ),
+                              onSwitchSession: managed
+                                  ? () => unawaited(_openSessionSwitcher())
+                                  : null,
+                              onPreviousSession: managed ? _toPreviousSession : null,
                               onPickMode: () => unawaited(_pickMode()),
                               onToggleKeyboard: _toggleKeyboard,
-                              onToggleKeys: () => setState(() => _keysOpen = !_keysOpen),
+                              onToggleKeys: () => setState(() => _open.keysOpen = !_open.keysOpen),
                               onResetZoom: _view.reset,
                               onMore: _openOptions,
                               onCollapsedChanged: (v) => setState(() {
-                                _collapsed = v;
-                                if (v) _keysOpen = false;
+                                _open.collapsed = v;
+                                if (v) _open.keysOpen = false;
                               }),
                             ),
                           ),

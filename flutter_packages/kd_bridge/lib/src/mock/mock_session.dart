@@ -52,6 +52,7 @@ class MockRemoteSession
         SessionGroupChatProvider,
         SessionWorkspaceAccess,
         SessionCursorFollowAccess,
+        SessionBackgroundAccess,
         SessionInputMethodAccess,
         SessionGameModeAccess,
         SecondScreenPenAccess,
@@ -1921,6 +1922,17 @@ class MockRemoteSession
   @override
   Stream<ui.Image>? get frames => _frames.stream;
 
+  /// Whether the app put this session off screen; no frames come meanwhile.
+  bool background = false;
+
+  @override
+  Future<void> setBackground(bool background) async {
+    if (_closed) throw const KdError('closed', 'The remote session has closed');
+    if (background) _releaseKeys();
+    this.background = background;
+    if (!background && _frames.hasListener) _renderFrame();
+  }
+
   @override
   ui.Image? get latestFrame {
     if (_latest == null && !_closed) _renderFrame();
@@ -1932,10 +1944,14 @@ class MockRemoteSession
     if (options.animate) {
       _frameTimer ??= Timer.periodic(
         Duration(microseconds: 1000000 ~/ math.max(1, options.frameRate)),
-        (_) => _renderFrame(),
+        (_) {
+          if (!background) _renderFrame();
+        },
       );
     }
-    scheduleMicrotask(_renderFrame);
+    scheduleMicrotask(() {
+      if (!background) _renderFrame();
+    });
   }
 
   void _onFramesCancel() {

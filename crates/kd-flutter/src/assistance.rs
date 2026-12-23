@@ -250,6 +250,21 @@ impl State {
             self.privacy_blocks_input = false;
         }
     }
+    /// Silences the sound of a session that is not on screen. The choice made for the
+    /// session stays, so its sound is back when the session is.
+    pub async fn set_background(
+        &mut self,
+        session: &RemoteSession,
+        background: bool,
+    ) -> Result<(), BridgeError> {
+        if self.audio_enabled
+            && let Err(error) = session.set_audio_enabled(!background).await
+        {
+            self.audio_enabled = false;
+            return Err(error.into());
+        }
+        Ok(())
+    }
     pub async fn apply(
         &mut self,
         session: &RemoteSession,

@@ -4831,6 +4831,7 @@ async fn session_loop(
         session.view_only() || !session.permissions().contains(&kd_sdk::Permission::Input);
     let mut set_initial_view_only = view_only && !session.view_only();
     let mut assistance = assistance::State::default();
+    let mut background = false;
     let mut reason = "remote".to_owned();
     let mut close_reply = None;
     let mut replacement: Option<(kd_sdk::RemoteSession, Option<Reply<()>>)> = None;
@@ -4859,6 +4860,11 @@ async fn session_loop(
                         close = closes.recv() => { close_reply = close; break None; }
                         result = &mut pending => break Some(result),
                         command = commands.recv() => match command {
+                            // The session that comes back starts out as this one was left.
+                            Some((command, reply, _)) if command.kind == "background" => {
+                                background = command.down;
+                                let _ = reply.send(Ok(()));
+                            }
                             Some((_, reply, _)) => { let _ = reply.send(Err(BridgeError::new("busy", "A host change is in progress"))); }
                             None => break None,
                         }
@@ -4990,6 +4996,9 @@ async fn session_loop(
                 let _ = reply.send(Ok(()));
             }
             reason = "remote".into();
+            if background {
+                let _ = until_close!(session.set_video_paused(true));
+            }
         }
         if std::mem::take(&mut set_initial_view_only) {
             let _ = until_close!(session.set_view_only(true));
@@ -5101,6 +5110,19 @@ async fn session_loop(
                         assistance.emit(&id);
                         let _ = reply.send(result);
                     }
+                    continue;
+                }
+                if command.kind == "background" {
+                    background = command.down;
+                    let result = until_close!(async {
+                        if background {
+                            release(&session, &mut keys, &mut buttons).await?;
+                        }
+                        session.set_video_paused(background).await?;
+                        assistance.set_background(&session, background).await
+                    });
+                    assistance.emit(&id);
+                    let _ = reply.send(result);
                     continue;
                 }
                 if command.kind == "game_mode" {

@@ -138,6 +138,7 @@ message SessionMessage {
     CastResult cast_result = 901;
     SecondScreenMessage second_screen = 919;
     KvmPacket kvm = 940;
+    PauseVideo pause_video = 1051;
   }
 }
 
@@ -203,6 +204,8 @@ message Hello {
   bool second_screen_pen = 1001;
   // Supports mobile cast quality requests and decode pressure feedback.
   bool mobile_display_latency = 1002;
+  // The host can stop sending video while the viewer keeps the session.
+  bool video_pause = 1050;
   // Both peers must advertise this before sending cast messages. The dialing
   // peer advertises it when initiating a cast; the listening peer advertises
   // support independently of whether receiving is currently enabled.
@@ -1462,6 +1465,12 @@ message QualityRequest {
 // Requests an independently decodable frame for one display.
 message KeyframeRequest {
   uint64 display_id = 1;
+}
+
+// Sent by a viewer that does not show the picture, if both peers set Hello.video_pause.
+// Resuming starts with a keyframe; the session and its other channels go on.
+message PauseVideo {
+  bool paused = 1052;
 }
 
 // Timestamp is from the sender's monotonic clock, in microseconds.

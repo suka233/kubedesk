@@ -14,6 +14,7 @@ import '../debug/mock_debug_menu.dart';
 import '../nearby/nearby_entry.dart';
 import '../onboarding/brand_mark.dart';
 import '../scan/scan_page.dart';
+import '../session/open_session_widgets.dart';
 import 'connect_card.dart';
 import 'device_card.dart';
 import 'list_refresh.dart';
@@ -23,8 +24,8 @@ import 'server_status.dart';
 /// Width from which the home page uses two columns (a phone in landscape).
 const double kHomeWideBreakpoint = 720;
 
-/// The home page: server status, the connect card, recent connections and,
-/// on Android, the "this device" card.
+/// The home page: the open sessions, server status, the connect card, recent
+/// connections and, on Android, the "this device" card.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -136,6 +137,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     onConnect: (id) => _connect(peerId: id),
                   );
                   const device = DeviceCard();
+                  const open = OpenSessionsSection(gap: gutter);
                   final body = wide
                       ? Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -144,6 +146,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
+                                  open,
                                   status,
                                   const SizedBox(height: gutter),
                                   connect,
@@ -165,6 +168,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            open,
                             status,
                             const SizedBox(height: gutter),
                             connect,

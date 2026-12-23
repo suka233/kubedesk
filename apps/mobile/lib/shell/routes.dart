@@ -13,6 +13,8 @@ import '../features/nearby/cast_tracker.dart';
 import '../features/nearby/nearby_page.dart';
 import '../features/scan/scan_page.dart';
 import '../features/scan/scanner_backend.dart' show QrScannerBackend;
+import '../features/session/open_session.dart';
+import '../features/session/open_sessions.dart';
 import '../features/session/session_page.dart';
 import '../features/settings/settings_page.dart';
 
@@ -59,14 +61,37 @@ abstract final class AppRoutes {
   static Future<void> openHostEntry(BuildContext context) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const HostEntryPage()));
 
-  /// Shows the remote screen of [session]; completes when the page is closed.
-  static Future<void> openSession(BuildContext context, RemoteSession session) =>
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          settings: const RouteSettings(name: sessionRouteName),
-          builder: (_) => SessionPage(session: session),
-        ),
-      );
+  /// Adds [session], opened by connecting to [target], to the open sessions and shows its
+  /// remote screen. Completes when the session page is left.
+  static Future<void> openSession(
+    BuildContext context,
+    RemoteSession session, {
+    String? target,
+    bool replace = false,
+  }) {
+    final open = OpenSessions.instance.add(session, target: target);
+    return showSession(context, open, replace: replace);
+  }
+
+  /// Shows the remote screen of [open]: in the session page that is there already, else in a
+  /// new one, which takes the place of the current route with [replace].
+  static Future<void> showSession(BuildContext context, OpenSession open, {bool replace = false}) {
+    final navigator = Navigator.of(context);
+    OpenSessions.instance.show(open);
+    final there = _sessionRoute;
+    if (there != null && there.isActive) {
+      navigator.popUntil((route) => route == there);
+      return there.popped;
+    }
+    final route = _sessionRoute = MaterialPageRoute<void>(
+      settings: const RouteSettings(name: sessionRouteName),
+      builder: (_) => const OpenSessionPage(),
+    );
+    unawaited(replace ? navigator.pushReplacement(route) : navigator.push(route));
+    return route.popped;
+  }
+
+  static MaterialPageRoute<void>? _sessionRoute;
 
   /// The file page is an ordinary screen: the system bars come back while it
   /// is open and go away again when the session page is shown.

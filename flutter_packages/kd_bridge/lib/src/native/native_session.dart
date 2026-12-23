@@ -68,6 +68,7 @@ class NativeRemoteSession
         SessionWindowsAccess,
         SessionWorkspaceAccess,
         SessionCursorFollowAccess,
+        SessionBackgroundAccess,
         SessionInputMethodAccess,
         SessionGameModeAccess,
         SecondScreenPenAccess,
@@ -663,6 +664,9 @@ class NativeRemoteSession
   int _cursorGeneration = 0;
   @override
   bool get cursorFollow => info.cursorFollow;
+
+  @override
+  Future<void> setBackground(bool background) => command('background', down: background);
   Future<dynamic> _feature(Map<String, Object?> request) => featureCall(sessionId, request);
 
   @override

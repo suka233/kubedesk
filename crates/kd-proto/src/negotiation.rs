@@ -33,6 +33,8 @@ pub struct NegotiatedCapabilities {
     pub video_timing: bool,
     /// Both peers support frame-rate adaptation from viewer decode feedback.
     pub video_decode_feedback: bool,
+    /// The host can stop sending video while the viewer keeps the session.
+    pub video_pause: bool,
     /// Both peers support game quality requests.
     pub game_mode: bool,
     /// The host can inject relative motion and the viewer can send it.
@@ -91,6 +93,7 @@ pub fn negotiate_capabilities(
         app_view_multi: false,
         video_timing: false,
         video_decode_feedback: false,
+        video_pause: false,
         game_mode: false,
         relative_mouse: false,
         second_screen_pen: false,
@@ -136,6 +139,7 @@ mod tests {
                 app_view_multi: false,
                 video_timing: false,
                 video_decode_feedback: false,
+                video_pause: false,
                 game_mode: false,
                 relative_mouse: false,
                 second_screen_pen: false,
@@ -179,6 +183,7 @@ mod tests {
                 app_view_multi: false,
                 video_timing: false,
                 video_decode_feedback: false,
+                video_pause: false,
                 game_mode: false,
                 relative_mouse: false,
                 second_screen_pen: false,

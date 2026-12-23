@@ -126,6 +126,7 @@ class SessionClipboard extends ChangeNotifier {
   bool _busy = false;
   bool _ended = false;
   bool _away = false;
+  bool _active = true;
 
   /// Sync was switched on (or the user chose, or the device is remembered as off)
   /// already; it is not switched on again by itself in this session.
@@ -140,6 +141,15 @@ class SessionClipboard extends ChangeNotifier {
   /// Android does: an iPhone asks the user for permission at every read, so there
   /// it is read only for the toolbar button and a paste shortcut.
   static bool get readsOnReturn => defaultTargetPlatform == TargetPlatform.android;
+
+  /// Whether this session is the one on screen. The phone has a single clipboard, which the
+  /// others leave alone. Coming back is a return to this computer: on Android, send what
+  /// changed (it may come from the computer that was on screen before).
+  set active(bool value) {
+    if (_active == value) return;
+    _active = value;
+    if (value && readsOnReturn) unawaited(sendIfChanged());
+  }
 
   /// The toolbar button is sending.
   bool get busy => _busy;
@@ -211,7 +221,7 @@ class SessionClipboard extends ChangeNotifier {
   /// Sends what is on the phone unless the other side has it already. Quiet when
   /// there is nothing to send or the other side does not allow it.
   Future<void> sendIfChanged() => _exclusive(() async {
-    if (_ended || blocked != null) return;
+    if (_ended || !_active || blocked != null) return;
     final ClipboardContent? content;
     try {
       content = await _readPhone();
@@ -258,6 +268,7 @@ class SessionClipboard extends ChangeNotifier {
   // Computer to phone ---------------------------------------------------------
 
   Future<void> _apply(ClipboardContent content) async {
+    if (!_active) return;
     try {
       switch (content) {
         case ClipboardText(:final text):

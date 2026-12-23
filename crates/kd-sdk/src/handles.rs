@@ -950,6 +950,10 @@ impl RemoteSession {
     pub async fn request_quality(&self, quality: QualityRequest) -> Result<()> {
         Ok(self.inner.request_quality(quality).await?)
     }
+    /// Stops the picture while nobody looks at it, or brings it back; the session stays connected.
+    pub async fn set_video_paused(&self, paused: bool) -> Result<()> {
+        Ok(self.inner.set_video_paused(paused).await?)
+    }
     /// Returns the current complete grants.
     pub fn permissions(&self) -> Vec<Permission> {
         self.inner.permissions()

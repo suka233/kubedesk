@@ -142,6 +142,7 @@ enum Command {
         oneshot::Sender<Result<wire::AppViewResult>>,
     ),
     Quality(QualityChange, oneshot::Sender<Result<()>>),
+    PauseVideo(bool, oneshot::Sender<Result<()>>),
     PreferVideoCodec(
         Option<wire::Codec>,
         oneshot::Sender<Result<VideoCodecSwitchResult>>,
@@ -754,6 +755,18 @@ impl ViewerHandle {
     /// Requests quality targets, subject to host congestion adaptation.
     pub async fn request_quality(&self, request: wire::QualityRequest) -> Result<()> {
         self.change_quality(QualityChange::Request(request)).await
+    }
+
+    /// Stops the picture while nobody looks at it, or brings it back with a keyframe.
+    /// The session stays connected, and the last picture stays where it is. Hosts that
+    /// cannot pause slow down to one frame per second instead.
+    pub async fn set_video_paused(&self, paused: bool) -> Result<()> {
+        let (reply, result) = oneshot::channel();
+        self.commands
+            .send(Command::PauseVideo(paused, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        result.await.map_err(|_| Error::Closed)?
     }
 
     /// Enables desktop game mode or restores the pre-game quality request.
@@ -1490,6 +1503,7 @@ impl ViewerSession {
             automatic: true,
             ..Default::default()
         };
+        let mut requested_quality = ordinary_quality;
         let mut game_suggestion = Suggestion::default();
         let mut direct_path = self.session.migration_status().map_or_else(
             || {
@@ -2263,6 +2277,10 @@ impl ViewerSession {
                         }
                         Some(Command::Quality(change, reply)) => {
                             let result = self.apply_quality(&sender, &mut ordinary_quality, change).await;
+                            let _ = reply.send(result.map(|request| requested_quality = request));
+                        }
+                        Some(Command::PauseVideo(paused, reply)) => {
+                            let result = self.pause_video(&sender, requested_quality, paused).await;
                             let _ = reply.send(result);
                         }
                         Some(Command::PreferVideoCodec(preference, reply)) => {
@@ -2475,14 +2493,16 @@ impl ViewerSession {
         sender: &MessageSender,
         ordinary: &mut wire::QualityRequest,
         change: QualityChange,
-    ) -> Result<()> {
+    ) -> Result<wire::QualityRequest> {
         if !self.grants.borrow().contains(&Permission::View) {
             return Err(Error::PermissionDenied);
         }
         let state = *self.game_mode.borrow();
         let request = match change {
             QualityChange::Request(request) => request,
-            QualityChange::GameMode { enabled: false, .. } if !state.enabled => return Ok(()),
+            QualityChange::GameMode { enabled: false, .. } if !state.enabled => {
+                return Ok(*ordinary);
+            }
             QualityChange::GameMode { enabled: false, .. } => *ordinary,
             QualityChange::GameMode { enabled: true, fps } => {
                 let selection = self.selected.borrow();
@@ -2556,6 +2576,43 @@ impl ViewerSession {
             *game = new;
             true
         });
+        Ok(request)
+    }
+
+    async fn pause_video(
+        &self,
+        sender: &MessageSender,
+        quality: wire::QualityRequest,
+        paused: bool,
+    ) -> Result<()> {
+        let ready = self.session.ready().expect("authenticated constructor");
+        if ready.negotiated.video_pause {
+            return sender
+                .send(message(Payload::PauseVideo(wire::PauseVideo { paused })))
+                .await;
+        }
+        let quality = if paused {
+            wire::QualityRequest {
+                preset: wire::QualityPreset::Low as i32,
+                target_fps: 1,
+                ..Default::default()
+            }
+        } else {
+            quality
+        };
+        sender
+            .send(message(Payload::QualityRequest(quality)))
+            .await?;
+        if !paused {
+            let selected = self.selected.borrow().clone();
+            for display_id in selected.into_iter().flatten() {
+                sender
+                    .send(message(Payload::KeyframeRequest(wire::KeyframeRequest {
+                        display_id,
+                    })))
+                    .await?;
+            }
+        }
         Ok(())
     }
 
