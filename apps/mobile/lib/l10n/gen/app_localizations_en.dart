@@ -3394,7 +3394,8 @@ class AppLocalizationsEn extends AppLocalizations {
       'the app\'s windows are in use by another feature of the other computer, or are still being put back; try again in a moment';
 
   @override
-  String get remoteAppWhyCreation => 'the other computer could not create the screen';
+  String get remoteAppWhyCreation =>
+      'the other computer could not create the screen; KubeDesk may need a restart there';
 
   @override
   String get remoteAppWhyMove => 'the other computer could not move the app\'s windows';
@@ -3461,7 +3462,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'The connection was interrupted, so the app went back to the computer';
 
   @override
-  String get remoteAppEndedFailed => 'The remote app stopped because of an error';
+  String remoteAppEndedFailed(String reason) {
+    return 'The remote app ended: $reason';
+  }
 
   @override
   String get scanTitleAny => 'Scan QR code';

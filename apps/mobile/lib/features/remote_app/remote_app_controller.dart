@@ -6,8 +6,8 @@ import 'package:kd_bridge/kd_bridge.dart';
 import '../../shell/mobile_prefs.dart';
 import '../collab/session_collab.dart';
 
-/// An application that went away without the user asking for it, or that did not open because
-/// of [error]. [takenOverBy] is the participant that has it now.
+/// An application that went away without the user asking for it, or that did not open. [error]
+/// is why, where that is known; [takenOverBy] is the participant that has it now.
 typedef RemoteAppEnd = ({String app, AppViewEndReason? reason, int? takenOverBy, Object? error});
 
 /// An application of the other computer that fills the phone in place of the desktop: whether
@@ -256,7 +256,7 @@ class RemoteAppController extends ChangeNotifier {
             app: gone.appName,
             reason: reason,
             takenOverBy: next.takenOverByParticipantId,
-            error: null,
+            error: next.failureCode,
           );
         }
       }

@@ -5730,7 +5730,7 @@ abstract class AppLocalizations {
   /// No description provided for @remoteAppWhyCreation.
   ///
   /// In en, this message translates to:
-  /// **'the other computer could not create the screen'**
+  /// **'the other computer could not create the screen; KubeDesk may need a restart there'**
   String get remoteAppWhyCreation;
 
   /// No description provided for @remoteAppWhyMove.
@@ -5838,8 +5838,8 @@ abstract class AppLocalizations {
   /// No description provided for @remoteAppEndedFailed.
   ///
   /// In en, this message translates to:
-  /// **'The remote app stopped because of an error'**
-  String get remoteAppEndedFailed;
+  /// **'The remote app ended: {reason}'**
+  String remoteAppEndedFailed(String reason);
 
   /// Title of the scanner page when no camera preview is shown.
   ///

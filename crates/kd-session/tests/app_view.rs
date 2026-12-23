@@ -89,6 +89,7 @@ struct Desktop {
     match_captures: usize,
     stage_origin: Option<LogicalPoint>,
     stage_growth: Option<MatchWindowSize>,
+    fail_resize: bool,
     next_id: u32,
     steps: Vec<Step>,
     physical_captures: usize,
@@ -601,9 +602,12 @@ struct Lease {
 }
 
 impl Lease {
-    fn resize_display(&mut self, size: MatchWindowSize, replace: bool) {
+    fn resize_display(&mut self, size: MatchWindowSize, replace: bool) -> Result<(), Status> {
         let mut desktop = self.state.lock().unwrap();
         assert!(!desktop.views[&self.pid].captured);
+        if desktop.fail_resize {
+            return Err(Status::CreationFailed);
+        }
         if replace
             || size.width > self.size.max_width
             || size.height > self.size.max_height
@@ -627,6 +631,7 @@ impl Lease {
             (info.width, info.height) = (size.width, size.height);
             desktop.steps.push(Step::Resized(self.id));
         }
+        Ok(())
     }
 }
 
@@ -713,8 +718,7 @@ impl AppViewLease for Lease {
     }
 
     fn resize(&mut self, size: MatchWindowSize) -> Result<(), Status> {
-        self.resize_display(size, false);
-        Ok(())
+        self.resize_display(size, false)
     }
 
     fn pending_stage_growth(&self) -> Option<MatchWindowSize> {
@@ -723,8 +727,7 @@ impl AppViewLease for Lease {
 
     fn recover_stage_growth(&mut self, size: MatchWindowSize) -> Result<(), Status> {
         assert_eq!(self.state.lock().unwrap().stage_growth.take(), Some(size));
-        self.resize_display(size, true);
-        Ok(())
+        self.resize_display(size, true)
     }
 
     fn exited(&self) -> watch::Receiver<bool> {
@@ -2387,6 +2390,65 @@ async fn a_phone_shows_an_application_in_place_of_the_desktop_and_switches_its_w
             );
             host.steps.clear();
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_resize_restores_the_desktop_and_tells_the_phone_why() {
+    app_lab(async {
+        let mut lab = Lab::new();
+        lab.window_choice = (true, true);
+        lab.single_display = (true, true);
+        lab.state.lock().unwrap().windows = vec![window_at(40, 40.0, 30.0, 200.0, 120.0)];
+        let peer = lab
+            .join_platform("phone", false, true, true, Platform::Android)
+            .await;
+        let viewer = &peer.viewer;
+        let desktop = viewer.wait_displays().await.unwrap().displays[0].id;
+        viewer.select_display(desktop).await.unwrap();
+        viewer.frames_for_display(desktop).recv().await.unwrap();
+        viewer.list_app_view_apps().await.unwrap();
+
+        // The phone turns, or the host enlarges the display for a wide window.
+        for requested in [true, false] {
+            let app = viewer
+                .start_app_view_selected(APP_ID, MODE, false, None)
+                .await
+                .unwrap();
+            peer.frame(&app).await;
+            let mut changes = viewer.app_view_changes();
+            {
+                let mut host = lab.state.lock().unwrap();
+                host.steps.clear();
+                host.fail_resize = true;
+                host.stage_growth = (!requested).then_some(MODE);
+            }
+            if requested {
+                assert!(matches!(
+                    viewer.resize_app_view(MODE).await,
+                    Err(Error::AppView(Status::CreationFailed))
+                ));
+            }
+            let ended = changes
+                .wait_for(|state| state.display.is_none())
+                .await
+                .unwrap()
+                .clone();
+            assert_eq!(ended.end_reason, End::Failed);
+            assert_eq!(ended.failure, Some(Status::CreationFailed));
+            assert_eq!(viewer.subscribed_displays(), [desktop]);
+            viewer.frames_for_display(desktop).recv().await.unwrap();
+            let mut host = lab.state.lock().unwrap();
+            assert!(host.views.is_empty());
+            assert!(
+                host.steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Restored(_)))
+            );
+            host.fail_resize = false;
+        }
+        peer.close().await;
     })
     .await;
 }

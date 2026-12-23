@@ -74,7 +74,18 @@ class AppSession extends MockRemoteSession implements AppViewInputAccess {
   bool silent = false;
 
   @override
-  AppViewState get appViewState => silent ? const AppViewState() : super.appViewState;
+  AppViewState get appViewState {
+    if (silent) return const AppViewState();
+    final state = super.appViewState;
+    if (resizeFailure == null || state.active) return state;
+    return AppViewState(
+      supported: state.supported,
+      windowChoiceSupported: state.windowChoiceSupported,
+      available: state.available,
+      failureCode: resizeFailure,
+      endReason: state.endReason,
+    );
+  }
 
   final caret = ValueNotifier<AppViewCaret?>(null);
 
@@ -83,6 +94,12 @@ class AppSession extends MockRemoteSession implements AppViewInputAccess {
 
   /// Holds the next start until it is completed.
   Completer<void>? hold;
+
+  /// Holds the next change of the size likewise.
+  Completer<void>? holdResize;
+
+  /// Why the Mac cannot change the size, which ends the application there.
+  String? resizeFailure;
 
   RemoteDisplay get shown => currentDisplays.singleWhere((d) => d.id == subscribedDisplayIds.first);
 
@@ -100,8 +117,13 @@ class AppSession extends MockRemoteSession implements AppViewInputAccess {
   }
 
   @override
-  Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId}) {
+  Future<AppViewDisplay> resizeAppView(MatchWindowSize size, {int? appViewId}) async {
     sizes.add(size);
+    await holdResize?.future;
+    if (resizeFailure case final code?) {
+      simulateAppViewEnd(AppViewEndReason.failed);
+      throw KdError(code, 'The size did not change');
+    }
     return super.resizeAppView(size, appViewId: appViewId);
   }
 

@@ -2359,7 +2359,7 @@
   "remoteAppWhyNoWindow": "the app did not open a window in time",
   "remoteAppWhyWindowGone": "the window is closed already",
   "remoteAppWhyBusy": "the app's windows are in use by another feature of the other computer, or are still being put back; try again in a moment",
-  "remoteAppWhyCreation": "the other computer could not create the screen",
+  "remoteAppWhyCreation": "the other computer could not create the screen; KubeDesk may need a restart there",
   "remoteAppWhyMove": "the other computer could not move the app's windows",
   "remoteAppWhyCapture": "the other computer could not capture the app",
   "remoteAppWhyNotActive": "no remote app is open any more",
@@ -2412,7 +2412,14 @@
   "remoteAppEndedTakenOverUnknown": "Another connection took over the remote app",
   "remoteAppEndedHost": "The other computer ended the remote app",
   "remoteAppEndedDisconnected": "The connection was interrupted, so the app went back to the computer",
-  "remoteAppEndedFailed": "The remote app stopped because of an error",
+  "remoteAppEndedFailed": "The remote app ended: {reason}",
+  "@remoteAppEndedFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
   "scanTitleAny": "Scan QR code",
   "@scanTitleAny": {
     "description": "Title of the scanner page when no camera preview is shown."

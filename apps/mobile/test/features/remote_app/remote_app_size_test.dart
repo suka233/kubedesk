@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -13,7 +14,7 @@ void main() {
       Size(700, 720),
       Size(1024, 1300),
     ]) {
-      final size = remoteAppSize(area, controls: 64);
+      final size = remoteAppSize(area);
       expect(size.hiDpi, isTrue);
       expect(size.width.isEven && size.height.isEven, isTrue);
       expect(size.width / size.height, closeTo(area.width / area.height, 0.005), reason: '$area');
@@ -30,23 +31,37 @@ void main() {
     expect((tablet.width, tablet.height), (2048, 2600));
   });
 
-  test('turning the phone and putting the toolbar away stay below the largest size', () {
-    final upright = remoteAppSize(const Size(412, 700), controls: 64);
-    final turned = remoteAppSize(const Size(764, 348), controls: 64);
-    final bare = remoteAppSize(const Size(412, 764));
-    for (final other in [turned, bare]) {
-      expect(other.width, lessThanOrEqualTo(upright.maxWidth));
-      expect(other.height, lessThanOrEqualTo(upright.maxHeight));
-    }
-    expect(upright.width, lessThanOrEqualTo(turned.maxWidth));
-    expect(upright.height, lessThanOrEqualTo(turned.maxHeight));
-  });
+  // The other computer keeps the largest size of the first request.
+  for (final page in const [
+    Size(360, 800),
+    Size(390, 844),
+    Size(412, 915),
+    Size(430, 932),
+    Size(800, 1280),
+    Size(1024, 1366),
+  ]) {
+    test('a page of ${page.width.toInt()} x ${page.height.toInt()} never needs another screen', () {
+      final first = remoteAppSize(Size(page.width, page.height - 64));
+      for (final (what, area) in [
+        ('toolbar put away', page),
+        ('turned', Size(page.height, page.width - 64)),
+        ('turned, toolbar put away', page.flipped),
+      ]) {
+        final size = remoteAppSize(area);
+        // A window wider than the screen makes the other computer enlarge it in its shape.
+        final wide = math.max(1, 1000 * 2 / size.width);
+        expect(size.width * wide, lessThanOrEqualTo(first.maxWidth), reason: what);
+        expect(size.height * wide, lessThanOrEqualTo(first.maxHeight), reason: what);
+      }
+    });
+  }
 
-  test('the largest size is never so large that the screen loses its two pixels per point', () {
-    for (final area in const [Size(320, 760), Size(393, 695), Size(900, 300)]) {
-      final size = remoteAppSize(area, controls: 64);
-      expect(size.maxWidth / size.width, lessThanOrEqualTo(2.375));
-      expect(size.maxHeight / size.height, lessThanOrEqualTo(2.375));
+  test('no side is larger than what is known to work, whatever the shape', () {
+    for (final area in const [Size(150, 1000), Size(1000, 150), Size(3000, 2000)]) {
+      final size = remoteAppSize(area);
+      expect(size.width, lessThanOrEqualTo(size.maxWidth));
+      expect(size.height, lessThanOrEqualTo(size.maxHeight));
+      expect(math.max(size.maxWidth, size.maxHeight), lessThanOrEqualTo(4664));
     }
   });
 }

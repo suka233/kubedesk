@@ -1090,7 +1090,7 @@ impl DesktopApp {
             let window = self.create_window()?;
             self.add_windows(vec![window], true)?;
         }
-        self.grow_to_content();
+        self.grow_to_content()?;
         if explicit && self.windows.values().any(|saved| !saved.placed) {
             return Err(Code::WindowNotFound);
         }
@@ -1412,18 +1412,36 @@ impl DesktopApp {
             }))
     }
 
-    /// Enlarges the display while capture is stopped. A clipped window stays usable on failure.
-    fn grow_to_content(&mut self) {
-        let grown = self.content_growth().and_then(|size| {
-            self.growth.pending.send_replace(None);
-            size.map_or(Ok(()), |size| self.change_mode(size))
-        });
-        if let Err(status) = grown {
-            tracing::warn!(
-                ?status,
-                "could not enlarge the app view display for its windows"
-            );
+    /// Enlarges the display for its windows while capture is stopped.
+    fn grow_to_content(&mut self) -> Outcome<()> {
+        match self.content_growth() {
+            Ok(size) => {
+                self.growth.pending.send_replace(None);
+                size.map_or(Ok(()), |size| self.grow(size))
+            }
+            Err(status) => {
+                tracing::warn!(?status, "could not measure the app view windows");
+                Ok(())
+            }
         }
+    }
+
+    /// A clipped window stays usable if the display cannot grow. Only a replacement that failed
+    /// halfway ends the view, as its windows may be on either display.
+    fn grow(&mut self, size: MatchWindowSize) -> Outcome<()> {
+        let before = self.display.as_ref().map(VirtualDisplay::id);
+        let Err(status) = self.change_mode(size) else {
+            return Ok(());
+        };
+        let kept = self.display.as_ref().map(VirtualDisplay::id) == before;
+        if self.replacement.is_some() || !kept {
+            return Err(status);
+        }
+        tracing::warn!(
+            ?status,
+            "could not enlarge the app view display for its windows"
+        );
+        Ok(())
     }
 
     fn open_windows(&mut self, selection: AppViewStartWindows) -> Outcome<()> {
@@ -1970,8 +1988,7 @@ impl DesktopApp {
             .lock()
             .expect("window placement changes");
         self.change_mode(size)?;
-        self.grow_to_content();
-        Ok(())
+        self.grow_to_content()
     }
 
     fn change_mode(&mut self, size: MatchWindowSize) -> Outcome<()> {
@@ -2012,14 +2029,14 @@ impl DesktopApp {
             self.growth.pending.send_replace(Some(size));
             return Ok(());
         }
-        if self.single_display() {
-            return self.resize(size);
-        }
         let registry = self.registry.clone();
         let _changes = registry
             .window_moves
             .lock()
             .expect("window placement changes");
+        if self.single_display() {
+            return self.grow(size);
+        }
         let display = self.display.as_ref().ok_or(Code::NotActive)?;
         let replacement = match rebuild_app_view(display, size) {
             Ok(replacement) => replacement,

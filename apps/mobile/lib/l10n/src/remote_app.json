@@ -242,8 +242,8 @@
     "zh": "这个应用的窗口正被对方电脑上的别的功能占用，或还在还原，请稍后再试"
   },
   "remoteAppWhyCreation": {
-    "en": "the other computer could not create the screen",
-    "zh": "对方电脑没能创建虚拟屏"
+    "en": "the other computer could not create the screen; KubeDesk may need a restart there",
+    "zh": "对方电脑没能创建虚拟屏，可能要重启那边的 KubeDesk"
   },
   "remoteAppWhyMove": {
     "en": "the other computer could not move the app's windows",
@@ -329,7 +329,10 @@
     "zh": "连接中断过，应用已回到电脑上"
   },
   "remoteAppEndedFailed": {
-    "en": "The remote app stopped because of an error",
-    "zh": "远程应用出错，已结束"
+    "en": "The remote app ended: {reason}",
+    "zh": "远程应用已结束：{reason}",
+    "placeholders": {
+      "reason": "String"
+    }
   }
 }

@@ -81,6 +81,7 @@ void main() {
     final s = await _pump(tester);
     await _openApp(tester);
     expect(s.sizes, hasLength(1));
+    final screen = s.shown.id;
 
     tester.view.physicalSize = const Size(700, 390) * 3;
     await tester.pump(ms(100));
@@ -91,6 +92,37 @@ void main() {
     expect(s.sizes, hasLength(2));
     final picture = _picture(tester);
     expect(s.shown.width, greaterThan(s.shown.height));
+    expect(s.shown.width / s.shown.height, closeTo(picture.width / picture.height, 0.01));
+    expect(s.shown.id, screen, reason: 'the screen changed its size and was not built anew');
+  });
+
+  testWidgets('turns during a change of the size wait for it, and only the last one counts', (
+    tester,
+  ) async {
+    final s = await _pump(tester);
+    await _openApp(tester);
+    final change = s.holdResize = Completer();
+    Future<void> turn(Size size) async {
+      tester.view.physicalSize = size * 3;
+      await tester.pump();
+      await tester.pump(RemoteAppController.settle * 2);
+    }
+
+    await turn(kPhoneLandscape);
+    expect(s.sizes, hasLength(2));
+    await turn(kPhone);
+    await turn(const Size(844, 420));
+    expect(s.sizes, hasLength(2), reason: 'the other computer is still at the first one');
+
+    s.holdResize = null;
+    change.complete();
+    await tester.pump();
+    await tester.pump(RemoteAppController.settle - ms(20));
+    expect(s.sizes, hasLength(2), reason: 'the other computer needs a pause between two');
+    await tester.pump(ms(40));
+    await settle(tester);
+    expect(s.sizes, hasLength(3));
+    final picture = _picture(tester);
     expect(s.shown.width / s.shown.height, closeTo(picture.width / picture.height, 0.01));
   });
 
@@ -230,6 +262,25 @@ void main() {
     s.simulateAppViewEnd(AppViewEndReason.hostEnded);
     await settle(tester);
     expect(find.text('The other computer ended the remote app'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+  });
+
+  testWidgets('names the reason when the screen could not follow the phone', (tester) async {
+    final s = await _pump(tester);
+    await _openApp(tester);
+    s.resizeFailure = 'app_view_creation_failed';
+    tester.view.physicalSize = kPhoneLandscape * 3;
+    await tester.pump();
+    await tester.pump(RemoteAppController.settle);
+    await settle(tester);
+    expect(s.showsApp, isFalse, reason: 'back at the desktop');
+    expect(
+      find.text(
+        'The remote app ended: the other computer could not create the screen; '
+        'KubeDesk may need a restart there',
+      ),
+      findsOneWidget,
+    );
     await tester.pump(const Duration(seconds: 6));
   });
 

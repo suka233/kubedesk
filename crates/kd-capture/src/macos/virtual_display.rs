@@ -19,6 +19,11 @@ pub use identity::VirtualDisplayScope;
 
 const VENDOR_ID: u32 = 0x6b64;
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
+// An application display can take over two seconds to reach another mode, and longer if its last
+// change was a moment ago. Giving up early means replacing the display, and once that fails macOS
+// may refuse this process another one until it exits.
+const APP_VIEW_RESIZE_TIMEOUT: Duration = Duration::from_secs(4);
+const APP_VIEW_RESIZE_INTERVAL: Duration = Duration::from_millis(300);
 // Up to four attempts: original, rebuild, narrower, and narrower HiDPI.
 // Each can spend one readiness and one release wait. Allow one second of overhead.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() * 2 * 4 + 1);
@@ -103,6 +108,22 @@ impl Kind {
     fn matches_product(self, product: u32) -> bool {
         product == self.product_id(ProductIdentity::Original)
             || product == self.product_id(ProductIdentity::Alternate)
+    }
+
+    /// How long a mode change may take, and how long after the previous one it starts.
+    fn resize_timing(self) -> (Duration, Duration) {
+        match self {
+            Self::AppView => (APP_VIEW_RESIZE_TIMEOUT, APP_VIEW_RESIZE_INTERVAL),
+            Self::Workspace | Self::Remote | Self::Extended | Self::Matched => {
+                (READY_TIMEOUT, Duration::ZERO)
+            }
+        }
+    }
+
+    /// How long to wait for the owning thread to report a mode change.
+    fn resize_reply_timeout(self) -> Duration {
+        let (timeout, interval) = self.resize_timing();
+        interval + timeout + Duration::from_secs(1)
     }
 
     fn reserve(self) -> Result<DisplaySlot> {
@@ -509,7 +530,7 @@ impl NativeDisplay {
             registration: DisplayRegistration::new(id, kind, mode.hi_dpi),
             product_identity,
         };
-        let actual = wait_for_mode(id, mode, try_other_identity_early)
+        let actual = wait_for_mode(id, mode, READY_TIMEOUT, try_other_identity_early)
             .map_err(CreateError::BoundsUnavailable)?;
         if kind.can_retry_identity() {
             tracing::debug!(
@@ -546,6 +567,22 @@ impl Drop for NativeDisplay {
 enum Command {
     Resize(Mode, mpsc::SyncSender<Result<Mode>>),
     Release,
+}
+
+/// Runs mode changes on the owning thread until the display is released.
+fn serve_resizes(
+    kind: Kind,
+    work: &mpsc::Receiver<Command>,
+    mut change: impl FnMut(Mode, Duration) -> Result<Mode>,
+) {
+    let (timeout, interval) = kind.resize_timing();
+    let mut changed = Instant::now();
+    while let Ok(Command::Resize(mode, reply)) = work.recv() {
+        thread::sleep(interval.saturating_sub(changed.elapsed()));
+        let actual = change(mode, timeout);
+        changed = Instant::now();
+        let _ = reply.send(actual);
+    }
 }
 
 pub(super) fn is_workspace_display(id: u32) -> bool {
@@ -600,6 +637,7 @@ pub struct VirtualDisplay {
     limit: (u32, u32),
     commands: mpsc::Sender<Command>,
     removed: Option<mpsc::Receiver<()>>,
+    resize_timeout: Duration,
     removal_timeout: Duration,
     scope: VirtualDisplayScope,
     product_identity: ProductIdentity,
@@ -716,16 +754,15 @@ impl VirtualDisplay {
                             .send(Ok((id, limit, mode, display.product_identity)))
                             .is_ok()
                         {
-                            while let Ok(Command::Resize(mode, reply)) = work.recv() {
-                                let actual = objc2::rc::autoreleasepool(|_| {
+                            serve_resizes(kind, &work, |mode, timeout| {
+                                objc2::rc::autoreleasepool(|_| {
                                     classes.apply_mode(
                                         display.object.as_ref().expect("live display"),
                                         mode,
                                     )
-                                })
-                                .and_then(|()| wait_for_mode(id, mode, false));
-                                let _ = reply.send(actual);
-                            }
+                                })?;
+                                wait_for_mode(id, mode, timeout, false)
+                            });
                         }
                     }
                     Err(error) => {
@@ -748,6 +785,7 @@ impl VirtualDisplay {
             limit,
             commands,
             removed: Some(removed),
+            resize_timeout: kind.resize_reply_timeout(),
             removal_timeout: match kind {
                 Kind::Workspace => Duration::from_millis(500),
                 Kind::Remote | Kind::Extended | Kind::Matched | Kind::AppView => {
@@ -872,7 +910,7 @@ impl VirtualDisplay {
                 .send(Command::Resize(requested, reply))
                 .map_err(|_| CaptureError::Platform("virtual display worker stopped".into()))?;
             let actual = applied
-                .recv_timeout(READY_TIMEOUT + Duration::from_secs(1))
+                .recv_timeout(self.resize_timeout)
                 .map_err(|_| {
                     CaptureError::Platform(format!(
                         "resizing a macOS virtual display timed out with requested {requested}, effective bounds unavailable"
@@ -1136,9 +1174,14 @@ fn read_mode(id: u32, requested: Mode) -> Option<Mode> {
     Some(actual)
 }
 
-fn wait_for_mode(id: u32, requested: Mode, try_other_identity_early: bool) -> Result<Mode> {
+fn wait_for_mode(
+    id: u32,
+    requested: Mode,
+    timeout: Duration,
+    try_other_identity_early: bool,
+) -> Result<Mode> {
     const SUBSTITUTE_SETTLE: Duration = Duration::from_millis(200);
-    let deadline = Instant::now() + READY_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let mut substituted = None;
     loop {
         let actual = read_mode(id, requested);
@@ -2319,6 +2362,7 @@ mod tests {
             limit: original.creation_limit(limit),
             commands,
             removed: Some(removed),
+            resize_timeout: Duration::ZERO,
             removal_timeout: Duration::ZERO,
             scope: VirtualDisplayScope::default(),
             product_identity: ProductIdentity::Original,
@@ -2342,6 +2386,61 @@ mod tests {
         assert_eq!(display.limit, (2560, 1440));
         assert_eq!(display.requested, original);
         assert!(matches!(work.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn only_application_displays_wait_longer_and_space_their_mode_changes() {
+        for (kind, timeout, interval) in [
+            (
+                Kind::AppView,
+                Duration::from_secs(4),
+                Duration::from_millis(300),
+            ),
+            (Kind::Matched, READY_TIMEOUT, Duration::ZERO),
+            (Kind::Extended, READY_TIMEOUT, Duration::ZERO),
+        ] {
+            let mode = Mode::requested((1920, 1080), (1920, 1080), false).unwrap();
+            let (commands, work) = mpsc::channel();
+            let started = Instant::now();
+            let worker = thread::spawn(move || {
+                let mut changes = Vec::new();
+                serve_resizes(kind, &work, |mode, timeout| {
+                    changes.push((Instant::now(), timeout));
+                    Ok(mode)
+                });
+                changes
+            });
+            let replies: Vec<_> = (0..2)
+                .map(|_| {
+                    let (reply, applied) = mpsc::sync_channel(1);
+                    commands.send(Command::Resize(mode, reply)).unwrap();
+                    applied
+                })
+                .collect();
+            for applied in replies {
+                assert_eq!(applied.recv().unwrap().unwrap(), mode);
+            }
+            commands.send(Command::Release).unwrap();
+            let changes = worker.join().unwrap();
+            assert_eq!(changes.len(), 2);
+            let mut previous = started;
+            for (at, waits) in changes {
+                assert_eq!(waits, timeout);
+                assert!(at - previous >= interval);
+                previous = at;
+            }
+            // The caller must not give up while the owning thread still waits for the mode.
+            assert!(kind.resize_reply_timeout() >= interval + timeout + Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn a_mode_wait_lasts_as_long_as_its_caller_allows() {
+        let mode = Mode::requested((1920, 1080), (1920, 1080), false).unwrap();
+        let timeout = Duration::from_millis(120);
+        let started = Instant::now();
+        assert!(wait_for_mode(u32::MAX - 4, mode, timeout, false).is_err());
+        assert!((timeout..READY_TIMEOUT).contains(&started.elapsed()));
     }
 
     #[test]

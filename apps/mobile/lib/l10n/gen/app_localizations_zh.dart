@@ -3196,7 +3196,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get remoteAppWhyBusy => '这个应用的窗口正被对方电脑上的别的功能占用，或还在还原，请稍后再试';
 
   @override
-  String get remoteAppWhyCreation => '对方电脑没能创建虚拟屏';
+  String get remoteAppWhyCreation => '对方电脑没能创建虚拟屏，可能要重启那边的 KubeDesk';
 
   @override
   String get remoteAppWhyMove => '对方电脑没能移动应用的窗口';
@@ -3260,7 +3260,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get remoteAppEndedDisconnected => '连接中断过，应用已回到电脑上';
 
   @override
-  String get remoteAppEndedFailed => '远程应用出错，已结束';
+  String remoteAppEndedFailed(String reason) {
+    return '远程应用已结束：$reason';
+  }
 
   @override
   String get scanTitleAny => '扫描二维码';

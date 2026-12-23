@@ -56,5 +56,5 @@ String remoteAppEnded(AppLocalizations l, RemoteAppEnd end, {String? who}) => sw
     who == null ? l.remoteAppEndedTakenOverUnknown : l.remoteAppEndedTakenOver(who),
   AppViewEndReason.disconnected => l.remoteAppEndedDisconnected,
   AppViewEndReason.requested || AppViewEndReason.hostEnded => l.remoteAppEndedHost,
-  AppViewEndReason.failed => l.remoteAppEndedFailed,
+  AppViewEndReason.failed => l.remoteAppEndedFailed(remoteAppReason(l, end.error)),
 };

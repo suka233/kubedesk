@@ -52,7 +52,7 @@ class _RemoteAppViewportState extends State<RemoteAppViewport> {
       if (area != _reported && area.width > 0 && area.height > 0) {
         _reported = area;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onSize(remoteAppSize(area, controls: widget.controls));
+          if (mounted) widget.onSize(remoteAppSize(area));
         });
       }
       if (!widget.shown) return widget.child;
