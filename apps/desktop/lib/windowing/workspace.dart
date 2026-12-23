@@ -8,6 +8,7 @@ import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/native.dart';
 
 import '../features/connect/connection_tab.dart';
+import '../features/rdp/rdp_tunnels.dart';
 import '../features/session/display_names.dart';
 import '../features/session/display_text.dart';
 import '../features/session/session_clipboard.dart';
@@ -1156,16 +1157,17 @@ class Workspace extends ChangeNotifier {
 
   /// Number of open sessions that closing [w] would end: those that have no
   /// view left outside it (all of them for the main window, which quits the
-  /// application).
+  /// application, and with it what is open in Remote Desktop).
   int sessionsAffectedByClosing(WindowState w) {
     final closing = (w.isMain ? windows : [w]).expand((x) => x.tabs).toSet();
-    return {
+    final ending = {
       for (final t in closing)
         if ((t.kind == TabKind.session || t.kind == TabKind.display) &&
             !(t.session?.currentState.isClosed ?? true) &&
             !_viewed(t.session!, closing))
           t.session,
-    }.length;
+    };
+    return ending.length + (w.isMain ? RdpTunnels.instance.inUse : 0);
   }
 
   /// How many people control this computer right now. Set by whoever hosts

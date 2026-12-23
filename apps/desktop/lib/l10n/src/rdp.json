@@ -1,0 +1,48 @@
+{
+  "rdpOpen": {"en": "Open with Remote Desktop", "zh": "用系统远程桌面打开"},
+  "rdpOpening": {"en": "Opening Remote Desktop…", "zh": "正在打开远程桌面…"},
+  "rdpIntroBody": {
+    "en": "After you sign in, the other computer's screen locks. Sign in with the Windows account and password of that computer, not the KubeDesk password.",
+    "zh": "登录后，对方电脑的屏幕会锁定。请用那台电脑的 Windows 账户和密码登录，不是 KubeDesk 的密码。"
+  },
+  "rdpIntroAddress": {
+    "en": "Remote Desktop shows the address 127.0.0.1 and may say that it cannot verify the computer. Both are expected: the connection runs through KubeDesk, which has already verified and encrypted it.",
+    "zh": "远程桌面里显示的地址是 127.0.0.1，还可能提示无法验证对方的身份。这都是正常的：连接经过 KubeDesk，身份已经验证过，内容也已加密。"
+  },
+  "rdpNoAppTitle": {"en": "Windows App is not installed", "zh": "还没有安装 Windows App"},
+  "rdpNoAppBody": {
+    "en": "On a Mac, Remote Desktop opens in Windows App, a free app from Microsoft. Install it from the App Store, then try again.",
+    "zh": "在 Mac 上，远程桌面需要用微软的免费应用 Windows App 打开。请先从 App Store 安装，再试一次。"
+  },
+  "rdpNoAppGet": {"en": "Open the App Store", "zh": "打开 App Store"},
+  "rdpOffTitle": {"en": "Remote Desktop is off on the other computer", "zh": "对方没有开启远程桌面"},
+  "rdpOffBody": {
+    "en": "On that computer, open Settings › System › Remote Desktop and turn it on, then try again. Windows Home does not have this feature.",
+    "zh": "请在那台电脑上打开“设置 › 系统 › 远程桌面”，开启后再试。Windows 家庭版没有这项功能。"
+  },
+  "rdpDeniedTitle": {"en": "Port forwarding is not allowed", "zh": "对方不允许端口转发"},
+  "rdpDeniedBody": {
+    "en": "Remote Desktop needs the port forwarding permission. Allow it in KubeDesk on that computer. If an administrator manages the permissions, ask them.",
+    "zh": "远程桌面需要“端口转发”权限。请在那台电脑的 KubeDesk 里允许；如果权限由管理员统一管理，请联系管理员。"
+  },
+  "rdpOldPeerTitle": {"en": "Update KubeDesk on the other computer", "zh": "请先更新对方的 KubeDesk"},
+  "rdpOldPeerBody": {
+    "en": "The KubeDesk version on that computer would end the connection as soon as you sign in with Remote Desktop. Update it, then try again.",
+    "zh": "那台电脑上的 KubeDesk 版本较旧，用远程桌面登录后连接会马上断开。请更新后再试。"
+  },
+  "rdpClientFailedTitle": {"en": "Remote Desktop did not open", "zh": "远程桌面没有打开"},
+  "rdpClientFailedBody": {
+    "en": "The Remote Desktop app on this computer could not be started. The connection has been closed.",
+    "zh": "这台电脑上的远程桌面程序无法启动，连接已关闭。"
+  },
+  "rdpTunnelTitle": {
+    "en": "Remote Desktop · {name}",
+    "zh": "远程桌面 · {name}",
+    "placeholders": {"name": "String"}
+  },
+  "rdpTunnelWaiting": {"en": "Waiting for you to sign in", "zh": "等待登录"},
+  "rdpTunnelConnected": {"en": "Connected", "zh": "已连接"},
+  "rdpTunnelReconnecting": {"en": "Connection interrupted, reconnecting", "zh": "网络中断，正在重新连接"},
+  "rdpTunnelLost": {"en": "Disconnected", "zh": "连接已断开"},
+  "rdpTunnelReopen": {"en": "Open again", "zh": "重新打开"}
+}

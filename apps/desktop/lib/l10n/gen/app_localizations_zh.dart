@@ -5501,6 +5501,72 @@ class AppLocalizationsZh extends AppLocalizations {
   String get powerCountChanged => '连接的人数有变化，请再确认一次';
 
   @override
+  String get rdpOpen => '用系统远程桌面打开';
+
+  @override
+  String get rdpOpening => '正在打开远程桌面…';
+
+  @override
+  String get rdpIntroBody => '登录后，对方电脑的屏幕会锁定。请用那台电脑的 Windows 账户和密码登录，不是 KubeDesk 的密码。';
+
+  @override
+  String get rdpIntroAddress =>
+      '远程桌面里显示的地址是 127.0.0.1，还可能提示无法验证对方的身份。这都是正常的：连接经过 KubeDesk，身份已经验证过，内容也已加密。';
+
+  @override
+  String get rdpNoAppTitle => '还没有安装 Windows App';
+
+  @override
+  String get rdpNoAppBody => '在 Mac 上，远程桌面需要用微软的免费应用 Windows App 打开。请先从 App Store 安装，再试一次。';
+
+  @override
+  String get rdpNoAppGet => '打开 App Store';
+
+  @override
+  String get rdpOffTitle => '对方没有开启远程桌面';
+
+  @override
+  String get rdpOffBody => '请在那台电脑上打开“设置 › 系统 › 远程桌面”，开启后再试。Windows 家庭版没有这项功能。';
+
+  @override
+  String get rdpDeniedTitle => '对方不允许端口转发';
+
+  @override
+  String get rdpDeniedBody => '远程桌面需要“端口转发”权限。请在那台电脑的 KubeDesk 里允许；如果权限由管理员统一管理，请联系管理员。';
+
+  @override
+  String get rdpOldPeerTitle => '请先更新对方的 KubeDesk';
+
+  @override
+  String get rdpOldPeerBody => '那台电脑上的 KubeDesk 版本较旧，用远程桌面登录后连接会马上断开。请更新后再试。';
+
+  @override
+  String get rdpClientFailedTitle => '远程桌面没有打开';
+
+  @override
+  String get rdpClientFailedBody => '这台电脑上的远程桌面程序无法启动，连接已关闭。';
+
+  @override
+  String rdpTunnelTitle(String name) {
+    return '远程桌面 · $name';
+  }
+
+  @override
+  String get rdpTunnelWaiting => '等待登录';
+
+  @override
+  String get rdpTunnelConnected => '已连接';
+
+  @override
+  String get rdpTunnelReconnecting => '网络中断，正在重新连接';
+
+  @override
+  String get rdpTunnelLost => '连接已断开';
+
+  @override
+  String get rdpTunnelReopen => '重新打开';
+
+  @override
   String get appShortcutTooltip => '快捷方式';
 
   @override

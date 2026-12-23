@@ -17,6 +17,7 @@ import '../chat/chat_feed.dart';
 import '../collaboration/collaboration_live.dart';
 import '../collaboration/collaboration_panel.dart';
 import '../collaboration/participant_style.dart';
+import '../rdp/rdp_open.dart';
 import '../voice/voice_live.dart';
 import 'app_view_menu.dart';
 import 'app_view_picker.dart';
@@ -1591,6 +1592,12 @@ class _SessionToolbarState extends State<SessionToolbar> {
               ),
             if (widget.camera case final camera?)
               CameraMenuEntry(live: camera, onPressed: () => widget.onViewCamera?.call()),
+            if (RdpMenuItem.offeredFor(session.peerPlatform))
+              RdpMenuItem(
+                peerId: session.peerId,
+                name: nameOrId(session.peerName, session.peerId),
+                iconSize: 24,
+              ),
             if (assist != null && !widget.secondary) ...[
               const Divider(height: 8),
               RecordMenuEntry(

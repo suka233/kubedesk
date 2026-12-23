@@ -149,6 +149,7 @@ class ConnectRequest {
     this.acceptNewPeerKey = false,
     this.preferredVideoCodec = VideoCodec.auto,
     this.deferDisplaySelection = false,
+    this.tunnelOnly = false,
     this.onStage,
     this.onSas,
   });
@@ -172,6 +173,9 @@ class ConnectRequest {
 
   /// Leaves the main display unsubscribed until a video source is selected.
   final bool deferDisplaySelection;
+
+  /// Asks for port forwarding and nothing else: the other computer shares no screen.
+  final bool tunnelOnly;
 
   /// Called as the handshake progresses (connecting, authenticating,
   /// waitingApproval, connected) so the interface can show what is going on
@@ -201,6 +205,7 @@ class ConnectRequest {
     acceptNewPeerKey: acceptNewPeerKey ?? this.acceptNewPeerKey,
     preferredVideoCodec: preferredVideoCodec ?? this.preferredVideoCodec,
     deferDisplaySelection: deferDisplaySelection,
+    tunnelOnly: tunnelOnly,
     onStage: onStage ?? this.onStage,
     onSas: onSas ?? this.onSas,
   );
@@ -1163,6 +1168,7 @@ class AppSettings {
     this.toolbarPinned = false,
     this.toolbarPosition = 0.5,
     this.privacyNoticeDismissed = false,
+    this.remoteDesktopExplained = false,
   });
 
   final String serverAddress;
@@ -1205,6 +1211,9 @@ class AppSettings {
   /// server show on the home page.
   final bool privacyNoticeDismissed;
 
+  /// The person read what to expect before opening Remote Desktop the first time.
+  final bool remoteDesktopExplained;
+
   AppSettings copyWith({
     String? serverAddress,
     ProxySettings? proxy,
@@ -1225,6 +1234,7 @@ class AppSettings {
     bool? toolbarPinned,
     double? toolbarPosition,
     bool? privacyNoticeDismissed,
+    bool? remoteDesktopExplained,
   }) => AppSettings(
     serverAddress: serverAddress ?? this.serverAddress,
     proxy: proxy ?? this.proxy,
@@ -1245,6 +1255,7 @@ class AppSettings {
     toolbarPinned: toolbarPinned ?? this.toolbarPinned,
     toolbarPosition: toolbarPosition ?? this.toolbarPosition,
     privacyNoticeDismissed: privacyNoticeDismissed ?? this.privacyNoticeDismissed,
+    remoteDesktopExplained: remoteDesktopExplained ?? this.remoteDesktopExplained,
   );
 }
 

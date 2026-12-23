@@ -9,6 +9,7 @@ import '../../util/labels.dart';
 import '../connect/saved_password.dart';
 import '../home/home_styles.dart';
 import '../home/relative_time.dart';
+import '../rdp/rdp_open.dart';
 import 'account_support.dart';
 import 'address_book_dialogs.dart' show showAddressBookConfirmDialog;
 import 'device_claim_row.dart';
@@ -185,6 +186,7 @@ class _DeviceRow extends StatelessWidget {
     // A phone that cannot be controlled is listed, but cannot be connected to.
     final controlOnly = platform == DevicePlatform.ios;
     final connectable = d.online && !isSelf && !controlOnly;
+    final rdp = connectable && RdpMenuItem.offeredFor(platform);
     final state = isSelf
         ? l.myDevicesThisComputer
         : d.online
@@ -281,11 +283,17 @@ class _DeviceRow extends StatelessWidget {
           ),
           const SizedBox(width: KdTokens.s8),
           // Before the trailing part, so the connect buttons of all rows stay on one line.
-          if (!canRemove && !isSelf) SavedPasswordMenuButton(peerId: d.id, name: title),
+          if (!canRemove && !rdp && !isSelf) SavedPasswordMenuButton(peerId: d.id, name: title),
           trailing(busy),
-          // The menu of the devices the user owns ends the row, so that every row has it in the
-          // same place, as in the address book.
-          if (canRemove) _DeviceMenu(device: d, name: title, onRemove: () => onRemove(title)),
+          // This menu ends the row, so that every row has it in the same place, as in the
+          // address book.
+          if (canRemove || rdp)
+            _DeviceMenu(
+              device: d,
+              name: title,
+              rdp: rdp,
+              onRemove: canRemove ? () => onRemove(title) : null,
+            ),
         ],
       ),
     );
@@ -293,14 +301,22 @@ class _DeviceRow extends StatelessWidget {
   }
 }
 
-/// The "..." menu of a device the user owns: forget its saved password (when
-/// there is one) and take it out of My devices.
+/// The "..." menu of a device: open it in Remote Desktop, forget its saved
+/// password (when there is one) and take it out of My devices.
 class _DeviceMenu extends StatelessWidget {
-  const _DeviceMenu({required this.device, required this.name, required this.onRemove});
+  const _DeviceMenu({
+    required this.device,
+    required this.name,
+    required this.rdp,
+    required this.onRemove,
+  });
 
   final AccountDevice device;
   final String name;
-  final VoidCallback onRemove;
+  final bool rdp;
+
+  /// Null for a device of somebody else.
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
@@ -308,16 +324,18 @@ class _DeviceMenu extends StatelessWidget {
     final t = context.kd;
     return MenuAnchor(
       menuChildren: [
+        if (rdp) RdpMenuItem(peerId: device.id, name: name),
         SavedPasswordMenuItem(
           peerId: device.id,
           onForget: () => unawaited(forgetSavedPassword(context, peerId: device.id, name: name)),
         ),
-        MenuItemButton(
-          key: const ValueKey('menu-remove-device'),
-          leadingIcon: Icon(Icons.remove_circle_outline_rounded, size: 18, color: t.danger),
-          onPressed: onRemove,
-          child: Text(l.myDevicesRemove, style: TextStyle(color: t.danger)),
-        ),
+        if (onRemove != null)
+          MenuItemButton(
+            key: const ValueKey('menu-remove-device'),
+            leadingIcon: Icon(Icons.remove_circle_outline_rounded, size: 18, color: t.danger),
+            onPressed: onRemove,
+            child: Text(l.myDevicesRemove, style: TextStyle(color: t.danger)),
+          ),
       ],
       builder: (context, controller, _) => KdIconButton(
         key: ValueKey('device-more-${device.id}'),

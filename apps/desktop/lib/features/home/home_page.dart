@@ -17,6 +17,7 @@ import '../nearby/nearby_page.dart';
 import '../onboarding/brand_mark.dart';
 import '../onboarding/mac_permission_guide.dart';
 import '../onboarding/onboarding_page.dart';
+import '../rdp/rdp_tunnels_card.dart';
 import '../settings/settings_page.dart';
 import 'connect_card.dart';
 import 'device_card.dart';
@@ -219,6 +220,7 @@ class _HomeViewState extends State<HomeView> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   connect,
+                  RdpTunnelsCard(gap: gutter),
                   AccountCard(
                     gap: gutter,
                     onConnect: (id) => _connect(peerId: id),

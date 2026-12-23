@@ -48,7 +48,7 @@ pub use kd_core::{
 pub use kd_core::AppViewRemoteFiles;
 pub use kd_core::internal::kd_proto::v1::{
     AppViewWindowCatalog, AppViewWindowChoice, AppViewWindowPresence, AppViewWindowSelection,
-    AppViewWindowSubscription,
+    AppViewWindowSubscription, TunnelStatus,
 };
 #[cfg(target_os = "windows")]
 pub use kd_core::start_file_drag;

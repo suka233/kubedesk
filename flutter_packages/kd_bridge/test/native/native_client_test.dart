@@ -600,7 +600,8 @@ void main() {
         peerId: 'example-device',
         preferredVideoCodec: VideoCodec.hevc,
         deferDisplaySelection: true,
-      ),
+        tunnelOnly: true,
+      ).copyWith(viewOnly: false),
     );
     api.emit('first_frame', '{"display_id":9,"texture_id":41}', sessionId: 'viewer');
     await Future<void>.delayed(Duration.zero);
@@ -609,6 +610,7 @@ void main() {
     expect((session as SessionFramePresentation).hasPresentedFrame(), isTrue);
     expect(api.connectPreferredVideoCodec, 'hevc');
     expect(api.connectDeferredDisplay, isTrue);
+    expect(api.connectTunnelOnly, isTrue);
     expect(session.availableVideoCodecs, [VideoCodec.hevc, VideoCodec.vp9]);
     expect(session.preferredVideoCodec, VideoCodec.hevc);
     expect(session.supportsVideoCodecSwitch, isTrue);

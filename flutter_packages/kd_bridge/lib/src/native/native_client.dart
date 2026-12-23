@@ -1299,6 +1299,7 @@ class NativeKubeDeskClient
                 ? null
                 : request.preferredVideoCodec.name,
             deferDisplaySelection: request.deferDisplaySelection,
+            tunnelOnly: request.tunnelOnly,
           ),
         );
         final session = await _acceptSession(

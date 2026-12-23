@@ -5924,6 +5924,78 @@ class AppLocalizationsEn extends AppLocalizations {
   String get powerCountChanged => 'The number of people connected changed. Please confirm again';
 
   @override
+  String get rdpOpen => 'Open with Remote Desktop';
+
+  @override
+  String get rdpOpening => 'Opening Remote Desktop…';
+
+  @override
+  String get rdpIntroBody =>
+      'After you sign in, the other computer\'s screen locks. Sign in with the Windows account and password of that computer, not the KubeDesk password.';
+
+  @override
+  String get rdpIntroAddress =>
+      'Remote Desktop shows the address 127.0.0.1 and may say that it cannot verify the computer. Both are expected: the connection runs through KubeDesk, which has already verified and encrypted it.';
+
+  @override
+  String get rdpNoAppTitle => 'Windows App is not installed';
+
+  @override
+  String get rdpNoAppBody =>
+      'On a Mac, Remote Desktop opens in Windows App, a free app from Microsoft. Install it from the App Store, then try again.';
+
+  @override
+  String get rdpNoAppGet => 'Open the App Store';
+
+  @override
+  String get rdpOffTitle => 'Remote Desktop is off on the other computer';
+
+  @override
+  String get rdpOffBody =>
+      'On that computer, open Settings › System › Remote Desktop and turn it on, then try again. Windows Home does not have this feature.';
+
+  @override
+  String get rdpDeniedTitle => 'Port forwarding is not allowed';
+
+  @override
+  String get rdpDeniedBody =>
+      'Remote Desktop needs the port forwarding permission. Allow it in KubeDesk on that computer. If an administrator manages the permissions, ask them.';
+
+  @override
+  String get rdpOldPeerTitle => 'Update KubeDesk on the other computer';
+
+  @override
+  String get rdpOldPeerBody =>
+      'The KubeDesk version on that computer would end the connection as soon as you sign in with Remote Desktop. Update it, then try again.';
+
+  @override
+  String get rdpClientFailedTitle => 'Remote Desktop did not open';
+
+  @override
+  String get rdpClientFailedBody =>
+      'The Remote Desktop app on this computer could not be started. The connection has been closed.';
+
+  @override
+  String rdpTunnelTitle(String name) {
+    return 'Remote Desktop · $name';
+  }
+
+  @override
+  String get rdpTunnelWaiting => 'Waiting for you to sign in';
+
+  @override
+  String get rdpTunnelConnected => 'Connected';
+
+  @override
+  String get rdpTunnelReconnecting => 'Connection interrupted, reconnecting';
+
+  @override
+  String get rdpTunnelLost => 'Disconnected';
+
+  @override
+  String get rdpTunnelReopen => 'Open again';
+
+  @override
   String get appShortcutTooltip => 'Shortcut';
 
   @override

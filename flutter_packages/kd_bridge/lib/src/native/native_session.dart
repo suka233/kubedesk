@@ -657,6 +657,7 @@ class NativeRemoteSession
   late final NativeFiles _files;
   final _terminals = <String, NativeTerminal>{};
   final _earlyTerminal = <String, List<Map<String, dynamic>>>{};
+  final _forwards = <String, NativePortForward>{};
   final _cursorEvents = StreamController<RemoteCursor>.broadcast();
   RemoteCursor _cursor = const RemoteCursor(visible: false);
   int _cursorGeneration = 0;
@@ -1087,6 +1088,7 @@ class NativeRemoteSession
         }
         _terminals.clear();
         _earlyTerminal.clear();
+        _disposeForwards();
         _state = const SessionState(SessionStateKind.connected);
         _states.add(_state);
         _framePresentationEvents.add(null);
@@ -1230,6 +1232,9 @@ class NativeRemoteSession
         } else {
           (_earlyTerminal[handle] ??= []).add(j);
         }
+      case 'forward':
+        final j = jsonDecode(event.text) as Map<String, dynamic>;
+        _forwards[j['handle']]?.receive(j['connections'] as int);
       case 'closed':
         if (_annotation.supported && !_annotation.closed) {
           _updateAnnotation(
@@ -1350,11 +1355,21 @@ class NativeRemoteSession
               'remote_port': remotePort,
             }))
             as Map<String, dynamic>;
-    return NativePortForward(
-      j['id'] as String,
-      j['address'] as String,
-      _feature,
-    );
+    final id = j['id'] as String;
+    return _forwards[id] = NativePortForward(id, j['address'] as String, _feature);
+  }
+
+  @override
+  Future<RemotePortStatus> probePort({required String host, required int port}) async =>
+      RemotePortStatus.values.byName(
+        await _feature({'kind': 'forward_probe', 'host': host, 'remote_port': port}) as String,
+      );
+
+  void _disposeForwards() {
+    for (final forward in _forwards.values) {
+      forward.dispose();
+    }
+    _forwards.clear();
   }
 
   void _updateDisplays(List<rust.DisplayInfo> inventory) {
@@ -1774,6 +1789,7 @@ class NativeRemoteSession
     for (final terminal in _terminals.values) {
       terminal.dispose();
     }
+    _disposeForwards();
     _cursorGeneration++;
     _retireImage(_cursor.shape);
     await Future.wait([

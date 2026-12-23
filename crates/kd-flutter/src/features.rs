@@ -347,8 +347,40 @@ impl Features {
                 let key = format!("forward-{}", self.next.get());
                 self.next.set(self.next.get() + 1);
                 let address = forward.local_addr().to_string();
+                let mut connections = forward.connections();
+                let (id, handle) = (self.id.clone(), key.clone());
+                let task = tokio::task::spawn_local(async move {
+                    while connections.changed().await.is_ok() {
+                        let connections = *connections.borrow_and_update();
+                        emit(NativeEvent {
+                            kind: "forward".into(),
+                            session_id: id.clone(),
+                            text: json!({"handle":handle,"connections":connections}).to_string(),
+                            ..Default::default()
+                        });
+                    }
+                });
+                self.tasks.borrow_mut().push(task.abort_handle());
                 self.forwards.borrow_mut().insert(key.clone(), forward);
                 json!({"id":key,"address":address})
+            }
+            "forward_probe" => {
+                use kd_sdk::{FeatureError, TunnelStatus};
+
+                let follows_login = self.windows.as_ref().is_some_and(|windows| {
+                    crate::windows_sessions::active_epoch(&windows.subscribe().borrow()) != 0
+                });
+                match self.handle.probe_port(r.host, r.remote_port).await {
+                    Ok(TunnelStatus::Success) if !follows_login => "open",
+                    Ok(TunnelStatus::Success) | Err(FeatureError::Unavailable) => "loginBound",
+                    Ok(TunnelStatus::Refused) => "refused",
+                    Ok(TunnelStatus::PermissionDenied) | Err(FeatureError::PermissionDenied) => {
+                        "denied"
+                    }
+                    Ok(_) => "unreachable",
+                    Err(error) => return Err(failure(error)),
+                }
+                .into()
             }
             "forward_close" => {
                 self.forwards.borrow_mut().remove(&r.handle);

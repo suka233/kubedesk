@@ -2148,6 +2148,10 @@ impl HostSession {
         let relative_mouse_negotiated = ready.negotiated.relative_mouse;
         let supports_video_codec_switch = ready.supports_video_codec_switch();
         let presence = collaboration::negotiated(&ready.negotiated);
+        let windows_negotiated = ready
+            .negotiated
+            .features
+            .contains(&wire::Feature::WindowsSessions);
         let automatic_default = default_video_codec(ready.peer_platform, &ready.video_codecs);
         let initial_codec = ready.negotiated.codec;
         let mut automatic_codec = false;
@@ -2187,6 +2191,17 @@ impl HostSession {
         }
         if let Some(screen) = &second_screen {
             screen.publish().await?;
+        }
+        if windows_negotiated && self.windows_sessions.is_none() {
+            // The controller waits for a state, also where no login will be shown.
+            sender
+                .send(message(Payload::WindowsSessionStatus(
+                    wire::WindowsSessionStatus {
+                        phase: wire::WindowsSessionPhase::Unavailable as i32,
+                        ..Default::default()
+                    },
+                )))
+                .await?;
         }
         if has_display_access(&grants) && !agent_session && self.windows_ready() {
             sender

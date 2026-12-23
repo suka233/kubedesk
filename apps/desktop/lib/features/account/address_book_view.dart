@@ -7,6 +7,7 @@ import 'package:kd_ui/kd_ui.dart';
 import '../../l10n/l10n.dart';
 import '../connect/saved_password.dart';
 import '../home/home_styles.dart';
+import '../rdp/rdp_open.dart';
 import 'address_book_controller.dart';
 import 'address_book_dialogs.dart';
 import 'address_book_recent_picker.dart';
@@ -412,6 +413,7 @@ class _EntryRow extends StatelessWidget {
           RowConnectButton(label: l.addressBookConnect, onPressed: busy ? null : onConnect),
           MenuAnchor(
             menuChildren: [
+              if (RdpMenuItem.offeredFor(platform)) RdpMenuItem(peerId: e.deviceId, name: title),
               MenuItemButton(
                 leadingIcon: const Icon(Icons.edit_outlined, size: 18),
                 onPressed: onEdit,

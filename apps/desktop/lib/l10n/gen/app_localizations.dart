@@ -9927,6 +9927,132 @@ abstract class AppLocalizations {
   /// **'The number of people connected changed. Please confirm again'**
   String get powerCountChanged;
 
+  /// No description provided for @rdpOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open with Remote Desktop'**
+  String get rdpOpen;
+
+  /// No description provided for @rdpOpening.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening Remote Desktop…'**
+  String get rdpOpening;
+
+  /// No description provided for @rdpIntroBody.
+  ///
+  /// In en, this message translates to:
+  /// **'After you sign in, the other computer\'s screen locks. Sign in with the Windows account and password of that computer, not the KubeDesk password.'**
+  String get rdpIntroBody;
+
+  /// No description provided for @rdpIntroAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Desktop shows the address 127.0.0.1 and may say that it cannot verify the computer. Both are expected: the connection runs through KubeDesk, which has already verified and encrypted it.'**
+  String get rdpIntroAddress;
+
+  /// No description provided for @rdpNoAppTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Windows App is not installed'**
+  String get rdpNoAppTitle;
+
+  /// No description provided for @rdpNoAppBody.
+  ///
+  /// In en, this message translates to:
+  /// **'On a Mac, Remote Desktop opens in Windows App, a free app from Microsoft. Install it from the App Store, then try again.'**
+  String get rdpNoAppBody;
+
+  /// No description provided for @rdpNoAppGet.
+  ///
+  /// In en, this message translates to:
+  /// **'Open the App Store'**
+  String get rdpNoAppGet;
+
+  /// No description provided for @rdpOffTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Desktop is off on the other computer'**
+  String get rdpOffTitle;
+
+  /// No description provided for @rdpOffBody.
+  ///
+  /// In en, this message translates to:
+  /// **'On that computer, open Settings › System › Remote Desktop and turn it on, then try again. Windows Home does not have this feature.'**
+  String get rdpOffBody;
+
+  /// No description provided for @rdpDeniedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Port forwarding is not allowed'**
+  String get rdpDeniedTitle;
+
+  /// No description provided for @rdpDeniedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Desktop needs the port forwarding permission. Allow it in KubeDesk on that computer. If an administrator manages the permissions, ask them.'**
+  String get rdpDeniedBody;
+
+  /// No description provided for @rdpOldPeerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update KubeDesk on the other computer'**
+  String get rdpOldPeerTitle;
+
+  /// No description provided for @rdpOldPeerBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The KubeDesk version on that computer would end the connection as soon as you sign in with Remote Desktop. Update it, then try again.'**
+  String get rdpOldPeerBody;
+
+  /// No description provided for @rdpClientFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Desktop did not open'**
+  String get rdpClientFailedTitle;
+
+  /// No description provided for @rdpClientFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The Remote Desktop app on this computer could not be started. The connection has been closed.'**
+  String get rdpClientFailedBody;
+
+  /// No description provided for @rdpTunnelTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Desktop · {name}'**
+  String rdpTunnelTitle(String name);
+
+  /// No description provided for @rdpTunnelWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for you to sign in'**
+  String get rdpTunnelWaiting;
+
+  /// No description provided for @rdpTunnelConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get rdpTunnelConnected;
+
+  /// No description provided for @rdpTunnelReconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection interrupted, reconnecting'**
+  String get rdpTunnelReconnecting;
+
+  /// No description provided for @rdpTunnelLost.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected'**
+  String get rdpTunnelLost;
+
+  /// No description provided for @rdpTunnelReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open again'**
+  String get rdpTunnelReopen;
+
   /// Tooltip of the button that puts a shortcut of a remote app in the Start menu or on the desktop
   ///
   /// In en, this message translates to:

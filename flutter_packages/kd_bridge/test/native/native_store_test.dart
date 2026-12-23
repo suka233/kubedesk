@@ -104,7 +104,7 @@ void main() {
     },
   );
 
-  test('the privacy notice flag is off until set, and is kept once it is', () async {
+  test('the flags of one-time notices are off until set, and are kept once they are', () async {
     final directory = await Directory.systemTemp.createTemp('native-preferences-');
     addTearDown(() => directory.delete(recursive: true));
     await File('${directory.path}/desktop.json').writeAsString(
@@ -117,11 +117,17 @@ void main() {
     expect(store.settings.privacyNoticeDismissed, isFalse);
     expect(const AppSettings().privacyNoticeDismissed, isFalse);
 
-    store.settings = store.settings.copyWith(privacyNoticeDismissed: true);
+    expect(store.settings.remoteDesktopExplained, isFalse);
+
+    store.settings = store.settings.copyWith(
+      privacyNoticeDismissed: true,
+      remoteDesktopExplained: true,
+    );
     await store.save();
     final restored = NativeStore(directory);
     await restored.load();
     expect(restored.settings.privacyNoticeDismissed, isTrue);
+    expect(restored.settings.remoteDesktopExplained, isTrue);
     // Other changes keep it.
     expect(restored.settings.copyWith(theme: ThemeSetting.dark).privacyNoticeDismissed, isTrue);
     expect(restored.settings.serverAddress, 'https://example.com');

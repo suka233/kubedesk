@@ -20,11 +20,16 @@ use tokio::{
 pub struct PortForward {
     address: SocketAddr,
     stopped: watch::Sender<bool>,
+    connections: watch::Receiver<usize>,
 }
 impl PortForward {
     /// Actual local address, including an allocated ephemeral port when zero was requested.
     pub fn local_addr(&self) -> SocketAddr {
         self.address
+    }
+    /// Number of local programs connected right now, and its changes.
+    pub fn connections(&self) -> watch::Receiver<usize> {
+        self.connections.clone()
     }
     /// Stops the listener and all connections belonging to it.
     pub fn close(&self) {
@@ -36,12 +41,8 @@ impl Drop for PortForward {
         self.close();
     }
 }
-pub(super) async fn listen(
-    ctx: Arc<Context>,
-    local_port: u16,
-    host: String,
-    port: u16,
-) -> Result<PortForward> {
+/// Checks that this controller may forward to the destination.
+fn check(ctx: &Context, host: &str, port: u16) -> Result<()> {
     if !cfg!(feature = "tunnel") {
         return Err(Error::Unsupported("tunnel"));
     }
@@ -53,9 +54,53 @@ pub(super) async fn listen(
     if host.is_empty() || host.len() > 253 || port == 0 {
         return Err(Error::Protocol("invalid tunnel destination"));
     }
+    Ok(())
+}
+/// Opens one stream and waits until the host has dialed the destination.
+async fn dial(
+    ctx: &Context,
+    host: String,
+    port: u16,
+) -> Result<(TunnelStatus, MessageSender, MessageReceiver)> {
+    ctx.require(Permission::Tunnel)?;
+    let (sender, mut receiver) = ctx.session.open_channel(ChannelKind::Tunnel).await?;
+    sender
+        .send_wait(message(Payload::TunnelOpen(wire::TunnelOpen {
+            host,
+            port: port.into(),
+        })))
+        .await?;
+    // Agent approval can wait up to 45 seconds before dialing.
+    let timeout = if ctx.session.permissions().contains(&Permission::Agent) {
+        60
+    } else {
+        10
+    };
+    let response = tokio::time::timeout(Duration::from_secs(timeout), receiver.recv())
+        .await
+        .map_err(|_| Error::Timeout)??;
+    let Some(Payload::TunnelResult(result)) = response.payload else {
+        return Err(Error::Protocol("tunnel requires a result"));
+    };
+    Ok((result.status(), sender, receiver))
+}
+pub(super) async fn probe(ctx: Arc<Context>, host: String, port: u16) -> Result<TunnelStatus> {
+    check(&ctx, &host, port)?;
+    let (status, sender, _) = dial(&ctx, host, port).await?;
+    sender.finish().await?;
+    Ok(status)
+}
+pub(super) async fn listen(
+    ctx: Arc<Context>,
+    local_port: u16,
+    host: String,
+    port: u16,
+) -> Result<PortForward> {
+    check(&ctx, &host, port)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, local_port)).await?;
     let address = listener.local_addr()?;
     let (stopped, mut stop) = watch::channel(false);
+    let (count, connected) = watch::channel(0);
     let context = ctx.clone();
     ctx.spawn(async move {
         let run = async {
@@ -65,15 +110,9 @@ pub(super) async fn listen(
                     incoming = listener.accept(), if connections.len() < 32 => {
                         let (stream, _) = incoming?; let ctx = context.clone(); let host = host.clone();
                         connections.spawn(async move {
-                            ctx.require(Permission::Tunnel)?;
-                            let (sender, mut receiver) = ctx.session.open_channel(ChannelKind::Tunnel).await?;
-                            sender.send_wait(message(Payload::TunnelOpen(wire::TunnelOpen { host, port: port.into() }))).await?;
-                            // Agent approval can wait up to 45 seconds before dialing.
-                            let timeout = if ctx.session.permissions().contains(&Permission::Agent) { 60 } else { 10 };
-                            let response = tokio::time::timeout(Duration::from_secs(timeout), receiver.recv()).await.map_err(|_| Error::Timeout)??;
-                            match response.payload {
-                                Some(Payload::TunnelResult(result)) if result.status == TunnelStatus::Success as i32 => pump(stream, sender, &mut receiver).await,
-                                Some(Payload::TunnelResult(result)) if result.status == TunnelStatus::PermissionDenied as i32 => Err(Error::PermissionDenied),
+                            match dial(&ctx, host, port).await? {
+                                (TunnelStatus::Success, sender, mut receiver) => pump(stream, sender, &mut receiver).await,
+                                (TunnelStatus::PermissionDenied, ..) => Err(Error::PermissionDenied),
                                 _ => Err(Error::Protocol("tunnel connection refused")),
                             }
                         });
@@ -82,12 +121,17 @@ pub(super) async fn listen(
                         if let Ok(Err(error)) = completed { let _ = context.events.send(super::FeatureEvent::Error(error.to_string())); }
                     },
                 }
+                count.send_if_modified(|count| std::mem::replace(count, connections.len()) != connections.len());
             }
             #[allow(unreachable_code)] Ok::<_, Error>(())
         };
         tokio::select! { result = run => result, _ = stop.changed() => Ok(()), _ = context.denied(Permission::Tunnel) => Err(Error::PermissionDenied) }
     })?;
-    Ok(PortForward { address, stopped })
+    Ok(PortForward {
+        address,
+        stopped,
+        connections: connected,
+    })
 }
 pub(super) async fn serve(
     ctx: Arc<Context>,

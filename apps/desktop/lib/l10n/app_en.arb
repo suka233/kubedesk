@@ -4146,6 +4146,34 @@
     }
   },
   "powerCountChanged": "The number of people connected changed. Please confirm again",
+  "rdpOpen": "Open with Remote Desktop",
+  "rdpOpening": "Opening Remote Desktop…",
+  "rdpIntroBody": "After you sign in, the other computer's screen locks. Sign in with the Windows account and password of that computer, not the KubeDesk password.",
+  "rdpIntroAddress": "Remote Desktop shows the address 127.0.0.1 and may say that it cannot verify the computer. Both are expected: the connection runs through KubeDesk, which has already verified and encrypted it.",
+  "rdpNoAppTitle": "Windows App is not installed",
+  "rdpNoAppBody": "On a Mac, Remote Desktop opens in Windows App, a free app from Microsoft. Install it from the App Store, then try again.",
+  "rdpNoAppGet": "Open the App Store",
+  "rdpOffTitle": "Remote Desktop is off on the other computer",
+  "rdpOffBody": "On that computer, open Settings › System › Remote Desktop and turn it on, then try again. Windows Home does not have this feature.",
+  "rdpDeniedTitle": "Port forwarding is not allowed",
+  "rdpDeniedBody": "Remote Desktop needs the port forwarding permission. Allow it in KubeDesk on that computer. If an administrator manages the permissions, ask them.",
+  "rdpOldPeerTitle": "Update KubeDesk on the other computer",
+  "rdpOldPeerBody": "The KubeDesk version on that computer would end the connection as soon as you sign in with Remote Desktop. Update it, then try again.",
+  "rdpClientFailedTitle": "Remote Desktop did not open",
+  "rdpClientFailedBody": "The Remote Desktop app on this computer could not be started. The connection has been closed.",
+  "rdpTunnelTitle": "Remote Desktop · {name}",
+  "@rdpTunnelTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "rdpTunnelWaiting": "Waiting for you to sign in",
+  "rdpTunnelConnected": "Connected",
+  "rdpTunnelReconnecting": "Connection interrupted, reconnecting",
+  "rdpTunnelLost": "Disconnected",
+  "rdpTunnelReopen": "Open again",
   "appShortcutTooltip": "Shortcut",
   "@appShortcutTooltip": {
     "description": "Tooltip of the button that puts a shortcut of a remote app in the Start menu or on the desktop"

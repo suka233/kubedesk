@@ -1,4 +1,5 @@
 import '../api/app_view_windows.dart';
+import '../api/channels.dart';
 import '../api/host_platform.dart';
 import '../api/models.dart';
 import '../api/windows_install.dart';
@@ -126,6 +127,7 @@ class MockOptions {
     this.windowsPortableElevation = false,
     this.elevationOutcome = MockElevationOutcome.unavailable,
     this.windowsSessionSelection = false,
+    this.remotePortStatus = RemotePortStatus.open,
     this.workspaceSupported = true,
     this.workspaceClipboardWrite = true,
     this.workspaceVirtualDisplay = false,
@@ -168,6 +170,7 @@ class MockOptions {
     this.windowsPortableElevation = false,
     this.elevationOutcome = MockElevationOutcome.unavailable,
     this.windowsSessionSelection = false,
+    this.remotePortStatus = RemotePortStatus.open,
     this.workspaceSupported = true,
     this.workspaceClipboardWrite = true,
     this.workspaceVirtualDisplay = false,
@@ -338,6 +341,9 @@ class MockOptions {
 
   /// Gives a Windows peer an authenticated console and RDP session inventory.
   final bool windowsSessionSelection;
+
+  /// What a session answers when a port of the other computer is tried.
+  final RemotePortStatus remotePortStatus;
 
   /// Whether the simulated host advertises a window workspace.
   final bool workspaceSupported;

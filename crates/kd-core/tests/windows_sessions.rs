@@ -829,3 +829,88 @@ async fn annotation_without_view_follows_disconnect_reconnect_switch_and_logoff(
         })
         .await;
 }
+
+#[cfg(feature = "tunnel")]
+#[tokio::test]
+async fn port_forwarding_alone_does_not_depend_on_a_login() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn echoes(stream: &mut tokio::net::TcpStream) {
+        tokio::time::timeout(WAIT, async {
+            stream.write_all(b"ping").await.unwrap();
+            let mut reply = [0; 4];
+            stream.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply, b"ping");
+        })
+        .await
+        .unwrap();
+    }
+
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let device = node(&directory, "device");
+            let viewer = node(&directory, "viewer");
+            let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = echo.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = echo.accept().await {
+                    tokio::spawn(async move {
+                        let (mut read, mut write) = stream.split();
+                        let _ = tokio::io::copy(&mut read, &mut write).await;
+                    });
+                }
+            });
+            // Nobody has signed in at the console yet.
+            let windows = windows(vec![candidate(1, WindowsSessionKind::Console, "")]);
+            let mut host = device
+                .host(HostConfig {
+                    approval: Approval::Auto,
+                    windows_sessions: Some(windows.clone()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let mut session = viewer
+                .connect_direct(
+                    device.local_addr().unwrap(),
+                    None,
+                    ConnectConfig {
+                        permissions: vec![Permission::Tunnel],
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let forward = session
+                .features()
+                .open_port_forward(0, "127.0.0.1", port)
+                .await
+                .unwrap();
+            let mut stream = tokio::net::TcpStream::connect(forward.local_addr())
+                .await
+                .unwrap();
+            echoes(&mut stream).await;
+
+            // Signing in through the forwarded port replaces the console session.
+            let mut disconnected = candidate(1, WindowsSessionKind::Console, "EXAMPLE\\user");
+            disconnected.key = 5;
+            disconnected.connection = WindowsSessionConnection::Disconnected as i32;
+            *windows.candidates.borrow_mut() = vec![
+                disconnected,
+                candidate(3, WindowsSessionKind::Rdp, "EXAMPLE\\user"),
+            ];
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            echoes(&mut stream).await;
+            let mut second = tokio::net::TcpStream::connect(forward.local_addr())
+                .await
+                .unwrap();
+            echoes(&mut second).await;
+            assert!(windows.accessed.lock().unwrap().is_empty());
+            assert_eq!(session.close_reason(), None);
+
+            session.close().await.unwrap();
+            host.stop().await.unwrap();
+        })
+        .await;
+}

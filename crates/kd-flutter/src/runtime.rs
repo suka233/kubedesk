@@ -62,6 +62,8 @@ mod windows_elevation;
 pub(crate) mod cast;
 #[path = "second_screen.rs"]
 pub(crate) mod second_screen;
+#[path = "tunnel.rs"]
+mod tunnel;
 
 type Reply<T> = oneshot::Sender<Result<T, BridgeError>>;
 type ViewerCommand = (SessionCommand, Reply<()>, u64);
@@ -335,6 +337,7 @@ enum Command {
         cursor_follow: bool,
         preferred_video_codec: Option<kd_sdk::VideoCodec>,
         defer_display_selection: bool,
+        tunnel_only: bool,
         reply: Reply<SessionInfo>,
     },
     HasSavedPassword(String, Reply<bool>),
@@ -395,6 +398,7 @@ pub(crate) async fn connect(
     cursor_follow: bool,
     preferred_video_codec: Option<String>,
     defer_display_selection: bool,
+    tunnel_only: bool,
 ) -> Result<SessionInfo, BridgeError> {
     let (reply, received) = oneshot::channel();
     dispatch(Command::Connect {
@@ -411,6 +415,7 @@ pub(crate) async fn connect(
             preferred_video_codec.as_deref().unwrap_or("auto"),
         )?,
         defer_display_selection,
+        tunnel_only,
         reply,
     })?;
     receive(received).await
@@ -3604,6 +3609,7 @@ impl Root {
                 cursor_follow,
                 preferred_video_codec,
                 defer_display_selection,
+                tunnel_only,
                 reply,
             } => {
                 let options = connect_options(
@@ -3619,6 +3625,10 @@ impl Root {
                 match options {
                     Ok(mut options) => {
                         options.defer_display_selection = defer_display_selection;
+                        if tunnel_only {
+                            options.permissions = vec![kd_sdk::Permission::Tunnel];
+                            options.switch_control = false;
+                        }
                         self.spawn_connect(
                             operation,
                             Target::Peer {
@@ -4463,6 +4473,9 @@ async fn open_session(
             (session, target)
         }
     };
+    if options.permissions == [kd_sdk::Permission::Tunnel] {
+        return Ok(tunnel::register(session, sessions, features, local_root));
+    }
     let observer = desk.clone();
     let result = register_viewer(
         session,

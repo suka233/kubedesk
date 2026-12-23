@@ -733,6 +733,15 @@ impl FeatureHandle {
     pub async fn open_terminal(&self, shell: &str, rows: u32, columns: u32) -> Result<Terminal> {
         terminal::open(self.context.clone(), shell, rows, columns).await
     }
+    /// Has the host dial a destination once, without a local listener. `Unavailable` means
+    /// that the host has no login it could forward ports for.
+    pub async fn probe_port(
+        &self,
+        remote_host: impl Into<String>,
+        remote_port: u16,
+    ) -> Result<wire::TunnelStatus> {
+        tunnel::probe(self.context.clone(), remote_host.into(), remote_port).await
+    }
     /// Listens on IPv4 loopback and opens one encrypted stream per incoming TCP connection.
     pub async fn open_port_forward(
         &self,
@@ -1058,7 +1067,17 @@ impl Features {
         let mut desktop_available = desktop
             .as_ref()
             .map(|desktop| desktop.available.subscribe());
-        let availability = if resource && ctx.session.info().role == Role::Device {
+        let ready = ctx.session.ready().expect("authenticated features");
+        let device = ctx.session.info().role == Role::Device;
+        // The controller names the login it means on every such channel, even
+        // where this session is not tied to one.
+        let names_login = device
+            && crate::core::windows_session_bound_channel(kind)
+            && ready
+                .negotiated
+                .features
+                .contains(&wire::Feature::WindowsSessions);
+        let availability = if resource && device && !ready.tunnel_only() {
             if ctx.windows.is_some() {
                 desktop.as_ref().map(|desktop| desktop.user.clone())
             } else {
@@ -1069,9 +1088,7 @@ impl Features {
         };
         self.context.spawn(async move {
             let mut receiver = receiver;
-            let eligible = if ctx.windows.is_some()
-                && crate::core::windows_session_bound_channel(kind)
-                && ctx.session.ready().expect("authenticated features").negotiated.features.contains(&wire::Feature::WindowsSessions) {
+            let eligible = if names_login {
                 let request = tokio::time::timeout(std::time::Duration::from_secs(5), receiver.recv())
                     .await.map_err(|_| Error::Timeout)??;
                 match request.payload {

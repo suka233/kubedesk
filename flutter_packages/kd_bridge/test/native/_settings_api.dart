@@ -45,6 +45,7 @@ class FakeSettingsApi implements KdRustApi {
   rust.BridgeError? connectError;
   String? connectPreferredVideoCodec;
   bool? connectDeferredDisplay;
+  bool? connectTunnelOnly;
   Future<void> Function(rust.SessionCommand)? onSessionCommand;
   Future<String>? accountRestore;
   Future<String> Function(Map<String, dynamic>)? onAccountCall;
@@ -162,9 +163,11 @@ class FakeSettingsApi implements KdRustApi {
     required bool cursorFollow,
     String? preferredVideoCodec,
     required bool deferDisplaySelection,
+    required bool tunnelOnly,
   }) async {
     connectPreferredVideoCodec = preferredVideoCodec;
     connectDeferredDisplay = deferDisplaySelection;
+    connectTunnelOnly = tunnelOnly;
     if (connectGate case final gate?) await gate;
     if (connectError case final error?) throw error;
     return connectReply!;

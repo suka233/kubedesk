@@ -126,6 +126,12 @@ impl SessionReady {
                 .is_some_and(|cast| cast.request.second_screen.is_some())
     }
 
+    /// Whether the controller asked for port forwarding alone. Such a session shares no
+    /// desktop, so it depends on nobody being signed in and outlives any login.
+    pub fn tunnel_only(&self) -> bool {
+        self.requested_permissions == [Permission::Tunnel]
+    }
+
     pub(super) fn supports_video_codec_switch(&self) -> bool {
         !self.video_codecs.is_empty()
             && self

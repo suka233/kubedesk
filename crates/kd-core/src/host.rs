@@ -3325,6 +3325,9 @@ async fn run_host(
         .permissions
         .clone();
     let requested = candidate.session.ready().expect("authenticated").requested_permissions.clone();
+    // Signing in through a forwarded Remote Desktop port ends the console login. A
+    // session that only forwards ports must survive that, so it follows no login.
+    let windows = windows.filter(|_| !candidate.session.ready().expect("authenticated").tunnel_only());
     directive_sender.send_modify(|directive| directive.ceiling = Some(ceiling.clone()));
     let mut desired = ceiling.clone();
     let mut local_permissions = directive_sender.subscribe();

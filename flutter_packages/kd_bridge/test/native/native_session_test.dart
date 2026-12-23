@@ -167,6 +167,33 @@ void main() {
     keyboardMode: keyboardMode,
   );
 
+  test('port probes and forwards report the port and the live connections', () async {
+    final viewer = session();
+    api.workspaceReplyFor = (request) => switch (request['kind']) {
+      'forward_probe' => request['remote_port'] == 3389 ? '"open"' : '"loginBound"',
+      'forward_open' => '{"id":"forward-0","address":"127.0.0.1:53000"}',
+      _ => 'null',
+    };
+    expect(await viewer.probePort(host: '127.0.0.1', port: 3389), RemotePortStatus.open);
+    expect(await viewer.probePort(host: '127.0.0.1', port: 1), RemotePortStatus.loginBound);
+
+    final forward = await viewer.openPortForward(remoteHost: '127.0.0.1', remotePort: 3389);
+    expect(forward.localAddress, '127.0.0.1:53000');
+    expect(forward.connections, 0);
+    final changes = <int>[];
+    final done = forward.connectionChanges.listen(changes.add).asFuture<void>();
+    for (final (handle, connections) in [('forward-0', 2), ('forward-1', 5), ('forward-0', 1)]) {
+      appInputEvent(viewer, 'forward', {'handle': handle, 'connections': connections});
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(changes, [2, 1]);
+
+    await viewer.disposeStreams();
+    await done;
+    expect(changes, [2, 1, 0]);
+    expect(forward.connections, 0);
+  });
+
   test('native cast publishes its current sending list, approval and replacement', () async {
     final cast = NativeCast(() => false, () => null);
     addTearDown(cast.dispose);

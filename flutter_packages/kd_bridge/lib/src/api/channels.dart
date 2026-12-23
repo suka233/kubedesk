@@ -19,9 +19,31 @@ abstract class RemoteTerminal {
   Future<void> close();
 }
 
+/// What answered when a port of the other computer was tried.
+enum RemotePortStatus {
+  open,
+
+  /// Nothing listens on the port.
+  refused,
+
+  /// The port did not answer in time.
+  unreachable,
+
+  /// This connection may not forward ports.
+  denied,
+
+  /// The other computer ties port forwarding to its current login, and ends it
+  /// when somebody signs in another way.
+  loginBound,
+}
+
 /// A local loopback listener and all of its forwarded connections.
 abstract class RemotePortForward {
   String get localAddress;
+
+  /// How many programs are connected to [localAddress].
+  int get connections;
+  Stream<int> get connectionChanges;
   Future<void> close();
 }
 
@@ -33,6 +55,9 @@ abstract class SessionChannels {
     required String remoteHost,
     required int remotePort,
   });
+
+  /// Tries a port of the other computer without opening a local listener.
+  Future<RemotePortStatus> probePort({required String host, required int port});
 }
 
 /// Channel entry points available through the shared session contract.
@@ -58,6 +83,12 @@ extension RemoteSessionChannels on RemoteSession {
         remotePort: remotePort,
       );
     }
+    throw const KdError('unsupported', 'Port forwarding is unavailable in this implementation');
+  }
+
+  Future<RemotePortStatus> probePort({required String host, required int port}) {
+    final self = this;
+    if (self is SessionChannels) return (self as SessionChannels).probePort(host: host, port: port);
     throw const KdError('unsupported', 'Port forwarding is unavailable in this implementation');
   }
 }

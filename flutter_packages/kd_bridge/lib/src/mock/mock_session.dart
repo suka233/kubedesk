@@ -33,6 +33,7 @@ import 'mock_group_chat.dart';
 import 'mock_options.dart';
 import 'mock_second_screen.dart';
 import 'mock_social.dart';
+import 'mock_tunnel.dart';
 import 'mock_workspace.dart';
 
 /// Fake remote-control session. Everything about it is procedural: the screen
@@ -43,7 +44,7 @@ import 'mock_workspace.dart';
 /// frame. Consumers must never dispose them and should paint
 /// [latestFrame] instead of retaining an event's image.
 class MockRemoteSession
-    with MockSessionAssistance, MockSessionAnnotation
+    with MockSessionAssistance, MockSessionAnnotation, MockSessionTunnel
     implements
         RemoteSession,
         SessionHealth,
@@ -200,6 +201,7 @@ class MockRemoteSession
     _terminal('session started with $peerName');
   }
 
+  @override
   final MockOptions options;
   @override
   final bool passwordSaved;
@@ -2720,6 +2722,7 @@ class MockRemoteSession
     setRemoteCursorMotion(false);
     disposeAssistance();
     disposeAnnotation();
+    disposeTunnel();
     files.dispose();
     mockCollaboration.dispose();
     unawaited(mockGroupChat.dispose());

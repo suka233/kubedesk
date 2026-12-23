@@ -323,9 +323,28 @@ class NativePortForward implements RemotePortForward {
   @override
   final String localAddress;
   final FeatureCall call;
+  final _changes = StreamController<int>.broadcast();
+  int _connections = 0;
+
+  @override
+  int get connections => _connections;
+  @override
+  Stream<int> get connectionChanges => _changes.stream;
+
+  void receive(int connections) {
+    if (_connections == connections || _changes.isClosed) return;
+    _connections = connections;
+    _changes.add(connections);
+  }
+
   @override
   Future<void> close() async {
     await call({'kind': 'forward_close', 'handle': id});
+  }
+
+  void dispose() {
+    receive(0);
+    unawaited(_changes.close());
   }
 }
 

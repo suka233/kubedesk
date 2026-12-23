@@ -1137,6 +1137,77 @@ async fn tunnel_raw_bytes_half_close_and_live_revocation() {
 }
 
 #[tokio::test]
+async fn port_probes_report_the_answer_and_forwards_count_their_connections() {
+    use kd_proto::v1::TunnelStatus;
+
+    LocalSet::new()
+        .run_until(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let open = listener.local_addr().unwrap().port();
+            let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let closed = unused.local_addr().unwrap().port();
+            drop(unused);
+            let running = Running::new(None, Arc::default(), Arc::default()).await;
+            let features = &running.viewer_features;
+            for (host, port, status) in [
+                ("127.0.0.1", open, TunnelStatus::Success),
+                ("127.0.0.1", closed, TunnelStatus::Refused),
+                ("192.0.2.1", open, TunnelStatus::PermissionDenied),
+            ] {
+                assert_eq!(features.probe_port(host, port).await.unwrap(), status);
+            }
+            // The probe leaves no connection behind.
+            let (mut probed, _) = listener.accept().await.unwrap();
+            assert_eq!(probed.read(&mut [0]).await.unwrap(), 0);
+
+            let forward = features
+                .open_port_forward(0, "127.0.0.1", open)
+                .await
+                .unwrap();
+            let mut connections = forward.connections();
+            assert_eq!(*connections.borrow(), 0);
+            let mut streams = Vec::new();
+            for count in 1..=2 {
+                streams.push(
+                    tokio::net::TcpStream::connect(forward.local_addr())
+                        .await
+                        .unwrap(),
+                );
+                let _ = listener.accept().await.unwrap();
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    connections.wait_for(|connections| *connections == count),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            }
+            drop(streams);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                connections.wait_for(|connections| *connections == 0),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            forward.close();
+
+            running
+                .host_handle
+                .set_permissions(Vec::new())
+                .await
+                .unwrap();
+            support::wait_for(|| running.viewer_handle.permissions().is_empty()).await;
+            assert!(matches!(
+                features.probe_port("127.0.0.1", open).await,
+                Err(kd_session::Error::PermissionDenied)
+            ));
+            running.close().await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn unauthorized_wire_requests_are_refused_by_host() {
     LocalSet::new().run_until(async {
     let mut pair = support::pair(Default::default()).await; let policy = support::policy(false); policy.lock().unwrap().permissions = Vec::new();
