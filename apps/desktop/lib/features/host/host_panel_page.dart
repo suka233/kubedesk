@@ -9,6 +9,7 @@ import '../../util/labels.dart';
 import '../../util/line_separator.dart';
 import '../../util/second_clock.dart';
 import '../collaboration/participant_style.dart';
+import '../files/format_utils.dart';
 import '../home/home_styles.dart';
 import 'host_admin_mode.dart';
 import 'host_annotation.dart';
@@ -16,7 +17,6 @@ import 'host_app_view.dart';
 import 'host_camera.dart';
 import 'host_collaboration.dart';
 import 'host_disconnect_button.dart';
-import 'host_format.dart';
 import 'host_live.dart';
 import 'host_match_window.dart';
 import 'host_panel_controller.dart';
@@ -162,21 +162,19 @@ class _CollapsedBar extends StatelessWidget {
                                             children: [
                                               factSeparator(context),
                                               TextSpan(
-                                                text: formatElapsed(
+                                                text: formatDuration(
+                                                  l,
                                                   now.difference(first.startedAt),
-                                                ),
-                                                style: monoStyle(
-                                                  context,
-                                                  size: 12,
-                                                  weight: FontWeight.w400,
-                                                  color: t.textSecondary,
                                                 ),
                                               ),
                                             ],
                                           ),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: text.bodySmall!.copyWith(color: t.textSecondary),
+                                          style: text.bodySmall!.copyWith(
+                                            color: t.textSecondary,
+                                            fontFeatures: KdTheme.tabularFigures,
+                                          ),
                                         ),
                                       ),
                                       const SizedBox(width: 6),
@@ -447,7 +445,12 @@ class _ExpandedPanel extends StatelessWidget {
                         TextSpan(
                           children: joinFacts(context, [
                             TextSpan(text: session.controllerId),
-                            TextSpan(text: formatElapsed(now.difference(session.startedAt))),
+                            TextSpan(
+                              text: l.hostConnectedFor(
+                                formatDuration(l, now.difference(session.startedAt)),
+                              ),
+                              style: text.bodySmall!.copyWith(color: t.textTertiary),
+                            ),
                           ]),
                         ),
                         maxLines: 1,

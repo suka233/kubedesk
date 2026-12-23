@@ -46,6 +46,7 @@ import '../home/home_navigation.dart';
 import '../home/home_page.dart';
 import '../settings/settings_assist.dart';
 import 'host_banner.dart';
+import 'host_control_pill.dart';
 import 'host_coordinator.dart';
 import 'host_panel_controller.dart';
 import 'host_voice.dart';
@@ -180,6 +181,7 @@ Future<void> main() async {
     MultiViewApp(
       workspace: Workspace.instance,
       bannerBuilder: (context) => const HostBanner(),
+      controlNoteBuilder: (context, place) => HostControlPill(place: place),
       homeBuilder: (context) => _Scene(client: client),
     ),
   );

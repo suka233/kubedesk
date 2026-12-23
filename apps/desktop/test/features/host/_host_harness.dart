@@ -154,6 +154,7 @@ class HostEnv {
     WidgetTester tester, {
     MockOptions? options,
     HostSpyClient? spy,
+    WindowCapabilities? caps,
   }) async {
     final client =
         spy ??
@@ -172,7 +173,7 @@ class HostEnv {
     final settings = SettingsController(client);
     SettingsController.instance = settings;
     await tester.runAsync(settings.load);
-    final host = FakeWindowHost()
+    final host = (caps == null ? FakeWindowHost() : FakeWindowHost(caps: caps))
       ..addWindow(0, const Rect.fromLTWH(0, 0, 1100, 720), kind: WindowKind.main);
     final workspace = Workspace(host: host);
     Workspace.instance = workspace;

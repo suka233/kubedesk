@@ -2947,6 +2947,19 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get hostPillLabel => '被控中';
+
+  @override
+  String hostPillLabelMany(int count) {
+    return '被控中 · $count 人';
+  }
+
+  @override
+  String hostConnectedFor(String duration) {
+    return '已连接 $duration';
+  }
+
+  @override
   String hostBannerDisconnectName(String name) {
     return '断开 $name';
   }

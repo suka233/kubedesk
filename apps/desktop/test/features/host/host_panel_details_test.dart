@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
-import 'package:kubedesk_desktop/features/host/host_banner.dart';
+import 'package:kubedesk_desktop/features/host/host_control_pill.dart';
 import 'package:kubedesk_desktop/features/host/host_live.dart';
 import 'package:kubedesk_desktop/features/host/host_panel_controller.dart';
 import 'package:kubedesk_desktop/features/host/host_panel_page.dart';
@@ -436,7 +436,7 @@ void main() {
       expect(find.text('And from Alex'), findsOneWidget);
     });
 
-    testWidgets('the banner of the main window counts unread messages and brings the chat back', (
+    testWidgets('the pill of the other windows counts unread messages and brings the chat back', (
       tester,
     ) async {
       final env = await HostEnv.create(tester);
@@ -444,17 +444,19 @@ void main() {
       final info = env.client.simulateHostSession(controllerName: 'Alex Chen');
       c.start();
       await _flush(tester);
-      await pumpApp(tester, const HostBanner(), size: const Size(900, 120));
-      expect(find.byKey(const ValueKey('host-banner-unread')), findsNothing);
+      await pumpApp(tester, const Center(child: HostControlPill()), size: const Size(900, 600));
+      await tester.tap(find.byKey(const ValueKey('host-pill')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('host-pill-unread')), findsNothing);
 
-      // The control window was closed, so the banner is the only place to see it.
+      // The control window was closed, so the pill is the only place to see it.
       env.host.emit(WindowCloseRequested(c.viewId!));
       await _flush(tester);
       env.client.simulateHostChatMessage(info.sessionId, 'Hi there');
       await _flush(tester);
       expect(find.text('1 new message'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('host-banner-unread')));
+      await tester.tap(find.byKey(const ValueKey('host-pill-unread')));
       await _flush(tester);
       await _flush(tester);
       expect(c.tab, HostPanelTab.chat);

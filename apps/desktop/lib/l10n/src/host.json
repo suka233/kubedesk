@@ -45,6 +45,17 @@
     "zh": "{name} 等 {count} 个其他会话正在控制这台电脑",
     "placeholders": {"name": "String", "count": "int"}
   },
+  "hostPillLabel": {"en": "Being controlled", "zh": "被控中"},
+  "hostPillLabelMany": {
+    "en": "Being controlled · {count}",
+    "zh": "被控中 · {count} 人",
+    "placeholders": {"count": "int"}
+  },
+  "hostConnectedFor": {
+    "en": "Connected for {duration}",
+    "zh": "已连接 {duration}",
+    "placeholders": {"duration": "String"}
+  },
   "hostBannerDisconnectName": {
     "en": "Disconnect {name}",
     "zh": "断开 {name}",

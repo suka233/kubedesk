@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
-import 'package:kubedesk_desktop/features/host/host_banner.dart';
+import 'package:kubedesk_desktop/features/host/host_control_pill.dart';
 import 'package:kubedesk_desktop/features/host/host_live.dart';
 import 'package:kubedesk_desktop/features/host/host_sessions_card.dart';
 import 'package:kubedesk_desktop/util/labels.dart';
@@ -53,7 +53,7 @@ void main() {
     expect(find.text('CONTROLLING THIS COMPUTER'), findsOneWidget);
     expect(find.text('Admin Console'), findsOneWidget);
     expect(find.text(env.client.currentHostSessions.single.controllerId), findsOneWidget);
-    expect(find.textContaining(RegExp(r'^Since \d\d:\d\d · \d\d:\d\d$')), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^Since \d\d:\d\d · \d+ s$')), findsOneWidget);
     // View, input, clipboard and file grant nine operations, including annotation.
     expect(find.text('9 on · up to 9 approved'), findsOneWidget);
     expect(find.text('Disconnect'), findsOneWidget);
@@ -313,7 +313,7 @@ void main() {
   });
 
   group('how long it has lasted', () {
-    testWidgets('the card and the banner show the same time, from the first second on', (
+    testWidgets('the card and the pill show the same time, from the first second on', (
       tester,
     ) async {
       final env = await HostEnv.create(tester);
@@ -323,37 +323,44 @@ void main() {
         tester,
         const Column(
           children: [
-            HostBanner(),
+            HostControlPill(),
             Expanded(child: SingleChildScrollView(child: HostSessionsCard(gap: 20))),
           ],
         ),
         size: const Size(520, 900),
       );
       await _flush(tester);
+      await tester.tap(find.byKey(const ValueKey('host-pill')));
+      await tester.pumpAndSettle();
 
-      String banner() =>
-          tester.widget<Text>(find.byKey(const ValueKey('host-banner-elapsed'))).data!;
+      String pill() => tester
+          .widget<Text>(find.byKey(ValueKey('host-pill-since-${info.sessionId}')))
+          .textSpan!
+          .toPlainText()
+          .split('Connected for ')
+          .last;
       String card() => tester
           .widget<Text>(find.byKey(ValueKey('host-card-since-${info.sessionId}')))
           .data!
           .split(' · ')
           .last;
 
-      expect(banner(), '00:00');
-      expect(card(), '00:00');
+      expect(pill(), '1 s');
+      expect(card(), '1 s');
 
-      // One tick later both have moved: the card is not stuck at 00:00.
-      await clock.advance(tester, const Duration(seconds: 1));
-      expect(banner(), '00:01');
-      expect(card(), '00:01');
+      // A tick later both have moved: the card is not stuck where it began.
+      await clock.advance(tester, const Duration(seconds: 2));
+      expect(pill(), '2 s');
+      expect(card(), '2 s');
 
-      await clock.advance(tester, const Duration(seconds: 55));
-      expect(banner(), '00:56');
-      expect(card(), banner());
+      await clock.advance(tester, const Duration(seconds: 54));
+      expect(pill(), '56 s');
+      expect(card(), pill());
 
-      await clock.advance(tester, const Duration(minutes: 60));
-      expect(banner(), '1:00:56');
-      expect(card(), banner());
+      // Nothing that could be read as the time of day.
+      await clock.advance(tester, const Duration(hours: 21, minutes: 7));
+      expect(pill(), '21 h 7 min');
+      expect(card(), pill());
     });
   });
 

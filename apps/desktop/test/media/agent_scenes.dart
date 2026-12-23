@@ -8,6 +8,7 @@ import 'package:kubedesk_desktop/features/home/home_navigation.dart';
 import 'package:kubedesk_desktop/features/home/home_page.dart';
 import 'package:kubedesk_desktop/features/host/agent_confirmation_page.dart';
 import 'package:kubedesk_desktop/features/host/host_banner.dart';
+import 'package:kubedesk_desktop/features/host/host_control_pill.dart';
 import 'package:kubedesk_desktop/l10n/l10n.dart';
 import 'package:kubedesk_desktop/shell/settings_controller.dart';
 import 'package:kubedesk_desktop/util/second_clock.dart';
@@ -64,6 +65,7 @@ Future<Widget> _hostShell(MockKubeDeskClient client) async {
       window: workspace.mainWindow,
       tabBarPosition: settings.value.tabBarPosition,
       bannerBuilder: (context) => const HostBanner(),
+      controlNoteBuilder: (context, place) => HostControlPill(place: place),
       tabBuilder: (_, tab) => const HomePage(),
     ),
   );

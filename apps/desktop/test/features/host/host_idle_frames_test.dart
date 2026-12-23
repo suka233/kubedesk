@@ -5,8 +5,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_bridge/mock.dart' show MockOptions;
-import 'package:kubedesk_desktop/features/host/host_banner.dart';
-import 'package:kubedesk_desktop/features/host/host_format.dart';
+import 'package:kubedesk_desktop/features/files/format_utils.dart';
+import 'package:kubedesk_desktop/features/host/host_control_pill.dart';
 import 'package:kubedesk_desktop/features/host/host_panel_controller.dart';
 import 'package:kubedesk_desktop/l10n/l10n.dart';
 import 'package:kubedesk_desktop/shell/settings_controller.dart';
@@ -69,7 +69,7 @@ void _report(String what, FrameMeter meter) {
   );
 }
 
-/// The main window of the application, with its banner and the home page, as the
+/// The main window of the application, with the pill and the home page, as the
 /// only window of the test.
 Future<HostEnv> _pumpMainWindow(WidgetTester tester) async {
   final env = await HostEnv.create(tester);
@@ -78,7 +78,10 @@ Future<HostEnv> _pumpMainWindow(WidgetTester tester) async {
     ..physicalSize = const Size(800, 900);
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
-    MultiViewApp(workspace: env.workspace, bannerBuilder: (_) => const HostBanner()),
+    MultiViewApp(
+      workspace: env.workspace,
+      controlNoteBuilder: (_, place) => HostControlPill(place: place),
+    ),
     wrapWithView: false,
   );
   _twoControllers(env.client);
@@ -180,8 +183,9 @@ void main() {
     testWidgets('shown again: moves again, and tells the time of now', (tester) async {
       final env = await _pumpMainWindow(tester);
       final meter = FrameMeter(tester);
-      final elapsed = find.byKey(const ValueKey('host-banner-elapsed'));
-      String shown() => tester.widget<Text>(elapsed).data!;
+      final session = env.client.currentHostSessions.first;
+      final since = find.byKey(ValueKey('host-card-since-${session.sessionId}'));
+      String shown() => tester.widget<Text>(since).data!.split(' · ').last;
 
       env.host.emit(const WindowVisibilityChanged(0, false));
       await _settle(tester);
@@ -192,8 +196,13 @@ void main() {
       env.host.emit(const WindowVisibilityChanged(0, true));
       await tester.pump();
       await tester.pump();
-      final started = env.client.currentHostSessions.first.startedAt;
-      expect(shown(), formatElapsed(SecondClock.currentTime().difference(started)));
+      expect(
+        shown(),
+        formatDuration(
+          lookupAppLocalizations(const Locale('en')),
+          SecondClock.currentTime().difference(session.startedAt),
+        ),
+      );
       expect(shown(), isNot(before));
       expect(await meter.framesIn(const Duration(seconds: 2)), greaterThan(20));
     });

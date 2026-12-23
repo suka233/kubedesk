@@ -9,6 +9,7 @@ import 'package:kd_bridge/native.dart';
 
 import 'brand.dart';
 import 'features/host/host_banner.dart';
+import 'features/host/host_control_pill.dart';
 import 'features/host/host_coordinator.dart';
 import 'features/install/installer_offer_host.dart';
 import 'features/onboarding/mac_permission_guide.dart';
@@ -186,6 +187,7 @@ Future<void> launchDesktop({
         return MultiViewApp(
           workspace: workspace,
           launchArguments: arguments,
+          controlNoteBuilder: (context, place) => HostControlPill(place: place),
           bannerBuilder: (context) => Column(
             children: [
               const HostBanner(),

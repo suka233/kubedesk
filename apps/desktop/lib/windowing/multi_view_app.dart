@@ -3,6 +3,7 @@ import 'dart:ui' show FlutterView;
 
 import 'package:flutter/material.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_ui/kd_ui.dart';
 
 import '../features/camera/camera_page.dart';
 import '../features/connect/connection_tab.dart';
@@ -18,6 +19,7 @@ import '../features/session/session_page.dart';
 import '../shell/kd_app.dart';
 import '../shell/settings_controller.dart';
 import 'shortcuts.dart';
+import 'window_chrome.dart';
 import 'window_controls.dart';
 import 'window_shell.dart';
 import 'workspace.dart';
@@ -36,6 +38,7 @@ class MultiViewApp extends StatefulWidget {
     this.cameraBuilder,
     this.displayBuilder,
     this.bannerBuilder,
+    this.controlNoteBuilder,
     this.launchArguments,
   });
 
@@ -56,6 +59,10 @@ class MultiViewApp extends StatefulWidget {
 
   /// Bar shown above the content of every tabbed window.
   final WidgetBuilder? bannerBuilder;
+
+  /// Tells in every window but the small auxiliary ones that somebody controls
+  /// this computer.
+  final ControlNoteBuilder? controlNoteBuilder;
   final List<String>? launchArguments;
 
   @override
@@ -156,6 +163,7 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
                         window: window,
                         tabBuilder: _tabContent,
                         bannerBuilder: widget.bannerBuilder,
+                        controlNoteBuilder: widget.controlNoteBuilder,
                         launchArguments: window.isMain ? widget.launchArguments : null,
                       ),
                     ),
@@ -173,7 +181,27 @@ class _MultiViewAppState extends State<MultiViewApp> with WidgetsBindingObserver
               ),
             );
           } else if (content != null) {
-            final app = KdApp(home: Builder(builder: content));
+            final note = aux == null && !appViews.isPopup(view.viewId)
+                ? widget.controlNoteBuilder
+                : null;
+            final app = KdApp(
+              home: note == null
+                  ? Builder(builder: content)
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Builder(builder: content),
+                        // The top of the picture has the app's own title bar.
+                        Positioned(
+                          left: KdTokens.s12,
+                          bottom: KdTokens.s12,
+                          child: Builder(
+                            builder: (context) => note(context, ControlNotePlace.floating),
+                          ),
+                        ),
+                      ],
+                    ),
+            );
             views.add(
               View(
                 key: ValueKey('view-${view.viewId}'),
@@ -202,6 +230,7 @@ class _TabbedWindow extends StatelessWidget {
     required this.window,
     required this.tabBuilder,
     this.bannerBuilder,
+    this.controlNoteBuilder,
     this.launchArguments,
   });
 
@@ -209,6 +238,7 @@ class _TabbedWindow extends StatelessWidget {
   final WindowState window;
   final TabContentBuilder tabBuilder;
   final WidgetBuilder? bannerBuilder;
+  final ControlNoteBuilder? controlNoteBuilder;
   final List<String>? launchArguments;
 
   @override
@@ -222,6 +252,7 @@ class _TabbedWindow extends StatelessWidget {
         tabBarPosition: settings.value.tabBarPosition,
         tabBuilder: tabBuilder,
         bannerBuilder: bannerBuilder,
+        controlNoteBuilder: controlNoteBuilder,
       ),
     );
     final arguments = launchArguments;

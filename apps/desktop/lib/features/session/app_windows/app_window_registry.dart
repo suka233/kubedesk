@@ -15,6 +15,7 @@ class RemoteAppViewRegistry extends ChangeNotifier {
 
   RemoteAppWindows? _windows;
   final Map<int, WidgetBuilder> _builders = {};
+  final Set<int> _popups = {};
 
   /// The native window layer; null where there is none.
   RemoteAppWindows? get windows => _windows;
@@ -27,12 +28,17 @@ class RemoteAppViewRegistry extends ChangeNotifier {
   /// What the view [viewId] shows, or null where it is not a window of a remote app.
   WidgetBuilder? builderFor(int viewId) => _builders[viewId];
 
-  void register(int viewId, WidgetBuilder builder) {
+  /// Whether that view is a menu or a tooltip of an app rather than a window.
+  bool isPopup(int viewId) => _popups.contains(viewId);
+
+  void register(int viewId, WidgetBuilder builder, {bool popup = false}) {
     _builders[viewId] = builder;
+    if (popup) _popups.add(viewId);
     notifyListeners();
   }
 
   void unregister(int viewId) {
+    _popups.remove(viewId);
     if (_builders.remove(viewId) != null) notifyListeners();
   }
 }

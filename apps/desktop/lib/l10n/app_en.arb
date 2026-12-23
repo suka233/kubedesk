@@ -2114,6 +2114,23 @@
       }
     }
   },
+  "hostPillLabel": "Being controlled",
+  "hostPillLabelMany": "Being controlled · {count}",
+  "@hostPillLabelMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hostConnectedFor": "Connected for {duration}",
+  "@hostConnectedFor": {
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
   "hostBannerDisconnectName": "Disconnect {name}",
   "@hostBannerDisconnectName": {
     "placeholders": {

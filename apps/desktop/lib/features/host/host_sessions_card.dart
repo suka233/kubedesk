@@ -9,6 +9,7 @@ import '../../util/labels.dart';
 import '../../util/second_clock.dart';
 import '../collaboration/participant_avatar.dart';
 import '../collaboration/participant_style.dart';
+import '../files/format_utils.dart';
 import '../home/home_styles.dart';
 import '../voice/voice_live.dart';
 import 'host_admin_mode.dart';
@@ -446,10 +447,13 @@ class _SessionRow extends StatelessWidget {
                       builder: (context, now) => Text(
                         l.hostSessionsSince(
                           formatClock(info.startedAt),
-                          formatElapsed(now.difference(info.startedAt)),
+                          formatDuration(l, now.difference(info.startedAt)),
                         ),
                         key: ValueKey('host-card-since-${info.sessionId}'),
-                        style: text.bodySmall!.copyWith(color: t.textSecondary),
+                        style: text.bodySmall!.copyWith(
+                          color: t.textSecondary,
+                          fontFeatures: KdTheme.tabularFigures,
+                        ),
                       ),
                     ),
                     Text(

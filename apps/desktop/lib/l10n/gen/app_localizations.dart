@@ -5397,6 +5397,24 @@ abstract class AppLocalizations {
   /// **'{name} and {count, plural, =1{1 other} other{{count} others}} are controlling this computer'**
   String hostBannerMany(String name, int count);
 
+  /// No description provided for @hostPillLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Being controlled'**
+  String get hostPillLabel;
+
+  /// No description provided for @hostPillLabelMany.
+  ///
+  /// In en, this message translates to:
+  /// **'Being controlled · {count}'**
+  String hostPillLabelMany(int count);
+
+  /// No description provided for @hostConnectedFor.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected for {duration}'**
+  String hostConnectedFor(String duration);
+
   /// No description provided for @hostBannerDisconnectName.
   ///
   /// In en, this message translates to:

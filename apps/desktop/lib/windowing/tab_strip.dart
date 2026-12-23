@@ -13,6 +13,7 @@ import '../features/session/session_view_state.dart';
 import '../l10n/l10n.dart';
 import 'drag_controller.dart';
 import 'tab_menu.dart';
+import 'title_bar.dart';
 import 'window_chrome.dart';
 import 'workspace.dart';
 
@@ -28,15 +29,20 @@ class TabStrip extends StatefulWidget {
     required this.window,
     required this.chrome,
     this.vertical = false,
+    this.controlNoteBuilder,
   });
 
   final Workspace workspace;
   final WindowState window;
   final WindowChrome chrome;
   final bool vertical;
+  final ControlNoteBuilder? controlNoteBuilder;
 
   static const double verticalWidth = 224;
   static const double _itemGap = 4;
+
+  /// Room that is left to move the window by when the tabs fill the strip.
+  static const double _grip = 40;
 
   @override
   State<TabStrip> createState() => _TabStripState();
@@ -112,8 +118,9 @@ class _TabStripState extends State<TabStrip> implements StripGeometry {
         final inset = vertical ? chrome.verticalTopInset : chrome.leadingInset;
 
         // The strip moves the window like a title bar does, except in full
-        // screen, where there is no window to move.
-        final dragArea = chrome.integrated && !chrome.fullscreen
+        // screen, where there is no window to move. On Windows the system does
+        // that by itself, by the parts marked here.
+        final dragArea = chrome.integrated && !chrome.fullscreen && !chrome.drawsButtons
             ? GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onPanStart: (_) => unawaited(host.startWindowDrag(window.viewId)),
@@ -158,16 +165,49 @@ class _TabStripState extends State<TabStrip> implements StripGeometry {
             child: Stack(clipBehavior: Clip.none, children: contentChildren),
           );
           final viewportExtent = math.min(extent, available);
-          return SizedBox(
-            width: vertical ? null : viewportExtent,
-            height: vertical ? viewportExtent : null,
-            child: SingleChildScrollView(
-              scrollDirection: vertical ? Axis.vertical : Axis.horizontal,
-              physics: const ClampingScrollPhysics(),
-              child: content,
+          return TitleBarPart.hole(
+            margin: vertical
+                ? EdgeInsets.zero
+                : EdgeInsets.symmetric(vertical: (chrome.stripHeight - _itemHeight) / 2),
+            child: SizedBox(
+              width: vertical ? null : viewportExtent,
+              height: vertical ? viewportExtent : null,
+              child: SingleChildScrollView(
+                scrollDirection: vertical ? Axis.vertical : Axis.horizontal,
+                physics: const ClampingScrollPhysics(),
+                child: content,
+              ),
             ),
           );
         }
+
+        final note = widget.controlNoteBuilder?.call(
+          context,
+          vertical ? ControlNotePlace.sidebar : ControlNotePlace.titleBar,
+        );
+        final tabArea = LayoutBuilder(
+          builder: (context, c) {
+            if (vertical) {
+              final avail = math.max(0.0, c.maxHeight - inset - 8);
+              return Padding(
+                padding: EdgeInsets.only(top: inset),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: body(avail),
+                ),
+              );
+            }
+            final grip = chrome.drawsButtons ? TabStrip._grip : 0;
+            final avail = math.max(0.0, c.maxWidth - inset - 10 - grip);
+            return Padding(
+              padding: EdgeInsets.only(left: inset),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: body(avail),
+              ),
+            );
+          },
+        );
 
         final strip = Container(
           key: _stripKey,
@@ -184,33 +224,26 @@ class _TabStripState extends State<TabStrip> implements StripGeometry {
             children: [
               Positioned.fill(child: dragArea),
               Positioned.fill(
-                child: LayoutBuilder(
-                  builder: (context, c) {
-                    if (vertical) {
-                      final avail = math.max(0.0, c.maxHeight - inset - 8);
-                      return Padding(
-                        padding: EdgeInsets.only(top: inset),
-                        child: Align(
-                          alignment: Alignment.topCenter,
-                          child: body(avail),
-                        ),
-                      );
-                    }
-                    final avail = math.max(0.0, c.maxWidth - inset - 10);
-                    return Padding(
-                      padding: EdgeInsets.only(left: inset),
-                      child: Align(
+                child: Flex(
+                  direction: vertical ? Axis.vertical : Axis.horizontal,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: tabArea),
+                    if (note != null)
+                      Align(
                         alignment: Alignment.centerLeft,
-                        child: body(avail),
+                        widthFactor: vertical ? null : 1,
+                        heightFactor: vertical ? 1 : null,
+                        child: TitleBarPart.hole(child: note),
                       ),
-                    );
-                  },
+                    if (chrome.drawsButtons && !vertical) const WindowButtons(),
+                  ],
                 ),
               ),
             ],
           ),
         );
-        return strip;
+        return TitleBarPart.caption(child: strip);
       },
     );
   }

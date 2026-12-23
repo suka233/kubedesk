@@ -1,7 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:kd_ui/kd_ui.dart';
 
 import '../l10n/l10n.dart';
+import '../windowing/title_bar.dart';
+import '../windowing/window_chrome.dart';
+import '../windowing/workspace.dart';
 import 'kd_app.dart';
 
 /// Waits for the local start-up. Shows nothing while it runs, [ready] once it
@@ -76,22 +80,45 @@ class StartupFailedPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    final page = KdEmptyState(
+      icon: Icons.error_outline_rounded,
+      title: l.startupFailedTitle,
+      message: l.startupFailedBody,
+      action: FilledButton(
+        key: const ValueKey('startup-retry'),
+        onPressed: retrying ? null : onRetry,
+        child: retrying
+            ? const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Text(l.actionRetry),
+      ),
+    );
     return Scaffold(
       backgroundColor: context.kd.canvas,
-      body: KdEmptyState(
-        icon: Icons.error_outline_rounded,
-        title: l.startupFailedTitle,
-        message: l.startupFailedBody,
-        action: FilledButton(
-          key: const ValueKey('startup-retry'),
-          onPressed: retrying ? null : onRetry,
-          child: retrying
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Text(l.actionRetry),
-        ),
+      body: defaultTargetPlatform == TargetPlatform.windows ? _titled(context, page) : page,
+    );
+  }
+
+  /// The window has no other title bar on Windows.
+  Widget _titled(BuildContext context, Widget page) {
+    final host = Workspace.instance.host;
+    return TitleBarScope(
+      key: ObjectKey(host),
+      host: host,
+      viewId: View.of(context).viewId,
+      enabled: true,
+      child: Column(
+        children: [
+          const SizedBox(
+            height: kCaptionHeight,
+            child: TitleBarPart.caption(
+              child: Align(alignment: Alignment.centerRight, child: WindowButtons()),
+            ),
+          ),
+          Expanded(child: page),
+        ],
       ),
     );
   }

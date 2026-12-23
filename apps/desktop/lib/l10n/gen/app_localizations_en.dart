@@ -3160,6 +3160,19 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get hostPillLabel => 'Being controlled';
+
+  @override
+  String hostPillLabelMany(int count) {
+    return 'Being controlled · $count';
+  }
+
+  @override
+  String hostConnectedFor(String duration) {
+    return 'Connected for $duration';
+  }
+
+  @override
   String hostBannerDisconnectName(String name) {
     return 'Disconnect $name';
   }

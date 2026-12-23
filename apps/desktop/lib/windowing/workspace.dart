@@ -1344,6 +1344,7 @@ class Workspace extends ChangeNotifier {
         auxWindows[viewId]?.visible.value = visible;
       case WindowFocusChanged() || WindowCloseRequested() || WindowClosed():
       case WindowGeometryChanged() || WindowDragEnded() || WindowStateChanged():
+      case TitleBarButtonChanged():
         break;
       case QuitRequested():
         unawaited(requestCloseWindow(mainWindow.viewId));

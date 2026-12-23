@@ -25,6 +25,9 @@ class FakeWindowHost implements WindowHost {
   int emptyQuitChecks = 0;
   bool ghostVisible = false;
   final Map<int, String> titles = {};
+
+  /// The title bars that the interface drew itself.
+  final Map<int, TitleBarLayout> titleBars = {};
   final Map<int, Uint8List?> icons = {};
   final Map<int, CreateWindowSpec> remoteAppSpecs = {};
   final Map<int, RemoteAppWindowState> remoteAppStates = {};
@@ -186,6 +189,16 @@ class FakeWindowHost implements WindowHost {
 
   @override
   Future<void> zoomWindow(int viewId) async => calls.add('zoom:$viewId');
+
+  @override
+  Future<({bool focused, bool maximized})?> setTitleBar(int viewId, TitleBarLayout layout) async {
+    titleBars[viewId] = layout;
+    return null;
+  }
+
+  @override
+  Future<void> pressTitleBarButton(int viewId, TitleBarButton button) async =>
+      calls.add('${button.name}:$viewId');
 
   @override
   Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec) async {

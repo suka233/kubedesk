@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -34,6 +35,51 @@ constexpr UINT kVisibilityIntervalMs = 100;
 
 bool IsRemoteApp(WindowKind kind) {
   return kind == WindowKind::kRemoteApp || kind == WindowKind::kRemoteAppPopup;
+}
+
+// The interface draws the title bar of these windows, as a part of the view.
+bool HasTitleBar(WindowKind kind) {
+  return kind == WindowKind::kMain || kind == WindowKind::kSession;
+}
+
+struct TitleBarButton {
+  const char* name;
+  LRESULT hit;
+};
+constexpr TitleBarButton kTitleBarButtons[] = {
+    {"minimize", HTMINBUTTON}, {"maximize", HTMAXBUTTON}, {"close", HTCLOSE}};
+
+const TitleBarButton* TitleBarButtonAt(LRESULT hit) {
+  for (const auto& button : kTitleBarButtons) {
+    if (button.hit == hit) return &button;
+  }
+  return nullptr;
+}
+
+// Does what the system does after a click on that button of a native caption.
+void PressTitleBarButton(HWND hwnd, LRESULT hit) {
+  const WPARAM command = hit == HTMINBUTTON  ? SC_MINIMIZE
+                         : hit == HTCLOSE    ? SC_CLOSE
+                         : IsZoomed(hwnd)    ? SC_RESTORE
+                                             : SC_MAXIMIZE;
+  PostMessage(hwnd, WM_SYSCOMMAND, command, 0);
+}
+
+// The system opens this menu itself only for a caption that it draws.
+void ShowSystemMenu(HWND hwnd, LPARAM position) {
+  const HMENU menu = GetSystemMenu(hwnd, FALSE);
+  const auto enable = [menu](UINT item, bool on) {
+    EnableMenuItem(menu, item, MF_BYCOMMAND | (on ? MF_ENABLED : MF_GRAYED));
+  };
+  const bool zoomed = IsZoomed(hwnd) != FALSE;
+  enable(SC_RESTORE, zoomed);
+  enable(SC_MOVE, !zoomed);
+  enable(SC_SIZE, !zoomed);
+  enable(SC_MAXIMIZE, !zoomed);
+  const UINT align = GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
+  const int command = TrackPopupMenu(menu, TPM_RETURNCMD | align, GET_X_LPARAM(position),
+                                     GET_Y_LPARAM(position), 0, hwnd, nullptr);
+  if (command) PostMessage(hwnd, WM_SYSCOMMAND, command, 0);
 }
 
 bool TracksOcclusion(WindowKind kind) {
@@ -128,7 +174,31 @@ void RemoteCreateError(flutter::MethodResult<EncodableValue>& result,
   result.Error(code, message, EncodableValue(details));
 }
 
-LRESULT RemoteFrameHitTest(HWND hwnd, LPARAM position) {
+// At maximum size the system's outer frame extends past the work area. Keeps
+// those invisible pixels, and a taskbar that hides itself, out of |rect|.
+void ClipToWorkArea(RECT& rect) {
+  MONITORINFO info = {sizeof(info), {}, {}, 0};
+  if (!GetMonitorInfo(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST), &info)) return;
+  RECT area = info.rcWork;
+  // Such a taskbar comes out when the pointer reaches the edge of the screen,
+  // which it cannot do if the window has those pixels.
+  const auto hides_at = [&info](UINT edge) {
+    APPBARDATA bar = {};
+    bar.cbSize = sizeof(bar);
+    bar.uEdge = edge;
+    bar.rc = info.rcMonitor;
+    return SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar) != 0;
+  };
+  constexpr LONG kReveal = 2;
+  if (hides_at(ABE_LEFT)) area.left += kReveal;
+  if (hides_at(ABE_TOP)) area.top += kReveal;
+  if (hides_at(ABE_RIGHT)) area.right -= kReveal;
+  if (hides_at(ABE_BOTTOM)) area.bottom -= kReveal;
+  RECT visible;
+  if (IntersectRect(&visible, &rect, &area)) rect = visible;
+}
+
+LRESULT ResizeHitTest(HWND hwnd, LPARAM position) {
   RECT rect;
   if (IsZoomed(hwnd) || !(GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME) ||
       !GetWindowRect(hwnd, &rect)) {
@@ -161,18 +231,19 @@ LRESULT RemoteFrameHitTest(HWND hwnd, LPARAM position) {
   return HTCLIENT;
 }
 
-LRESULT CALLBACK RemoteViewProc(HWND hwnd, UINT message, WPARAM wparam,
+LRESULT CALLBACK FramedViewProc(HWND hwnd, UINT message, WPARAM wparam,
                                 LPARAM lparam, UINT_PTR subclass_id,
                                 DWORD_PTR popup) {
   if (message == WM_NCDESTROY) {
-    RemoveWindowSubclass(hwnd, RemoteViewProc, subclass_id);
+    RemoveWindowSubclass(hwnd, FramedViewProc, subclass_id);
   } else if (popup && message == WM_MOUSEACTIVATE) {
     return MA_NOACTIVATE;
   } else if (!popup && message == WM_NCHITTEST) {
     // The Flutter child fills the frame. Let its same-thread parent handle
-    // native resize grips without taking any pixels away from the view.
+    // native resize grips and the title bar without taking any pixels away
+    // from the view.
     const HWND parent = GetParent(hwnd);
-    if (parent && RemoteFrameHitTest(parent, lparam) != HTCLIENT) {
+    if (parent && WindowManager::Instance().FrameHitTest(parent, lparam) != HTCLIENT) {
       return HTTRANSPARENT;
     }
   }
@@ -290,6 +361,18 @@ int64_t Int(const EncodableMap& m, const char* key, int64_t fallback = -1) {
   if (const auto* i = std::get_if<int32_t>(v)) return *i;
   if (const auto* l = std::get_if<int64_t>(v)) return *l;
   return fallback;
+}
+
+// Rectangles as Dart sends them: left, top, right and bottom of each in a row.
+std::vector<RECT> Rects(const EncodableMap& m, const char* key) {
+  std::vector<RECT> rects;
+  const EncodableValue* v = Find(m, key);
+  if (const auto* edges = v ? std::get_if<std::vector<int32_t>>(v) : nullptr) {
+    for (size_t i = 0; i + 3 < edges->size(); i += 4) {
+      rects.push_back({(*edges)[i], (*edges)[i + 1], (*edges)[i + 2], (*edges)[i + 3]});
+    }
+  }
+  return rects;
 }
 
 std::optional<LONG> Pixel(double value) {
@@ -478,6 +561,16 @@ BOOL CALLBACK EnumProc(HWND hwnd, LPARAM lparam) {
 
 }  // namespace
 
+LRESULT TitleBarCalcSize(HWND hwnd, WPARAM wparam, LPARAM lparam) {
+  auto& rect = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                      : *reinterpret_cast<RECT*>(lparam);
+  const LONG top = rect.top;
+  const LRESULT result = DefWindowProc(hwnd, WM_NCCALCSIZE, wparam, lparam);
+  rect.top = top;
+  if (IsZoomed(hwnd)) ClipToWorkArea(rect);
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // ViewWindow
 // ---------------------------------------------------------------------------
@@ -516,8 +609,8 @@ bool ViewWindow::OnCreate() {
     return false;
   }
   InstallAccessibilityGate(content);
-  if (IsRemoteApp(kind_) &&
-      !SetWindowSubclass(content, RemoteViewProc, 3,
+  if (kind_ != WindowKind::kAux &&
+      !SetWindowSubclass(content, FramedViewProc, 3,
                          kind_ == WindowKind::kRemoteAppPopup)) {
     create_failure_stage_ = "subclass_flutter_hwnd";
     return false;
@@ -554,23 +647,19 @@ LRESULT ViewWindow::MessageHandler(HWND hwnd, UINT const message,
     }
     if (message == WM_NCCALCSIZE) {
       // Keep the shell's caption and sizing styles, but make the whole window
-      // client area. At maximum size the system's outer frame extends past the
-      // work area, so keep those invisible pixels out of the Flutter view.
+      // client area.
       if (IsZoomed(hwnd)) {
-        auto& rect = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
-                            : *reinterpret_cast<RECT*>(lparam);
-        MONITORINFO info = {sizeof(info), {}, {}, 0};
-        if (GetMonitorInfo(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST), &info)) {
-          RECT visible;
-          if (IntersectRect(&visible, &rect, &info.rcWork)) rect = visible;
-        }
+        ClipToWorkArea(wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                              : *reinterpret_cast<RECT*>(lparam));
       }
       return 0;
     }
-    if (message == WM_NCHITTEST) return RemoteFrameHitTest(hwnd, lparam);
+    if (message == WM_NCHITTEST) return ResizeHitTest(hwnd, lparam);
   } else if (kind_ == WindowKind::kRemoteAppPopup) {
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (message == WM_ACTIVATE) return 0;
+  } else if (kind_ == WindowKind::kSession && message == WM_NCCALCSIZE) {
+    return TitleBarCalcSize(hwnd, wparam, lparam);
   }
   LRESULT hooked = 0;
   if (WindowManager::Instance().HandleMessage(hwnd, message, wparam, lparam,
@@ -668,6 +757,7 @@ void WindowManager::AttachMain(FlutterDesktopViewControllerRef controller,
       FlutterDesktopViewControllerGetView(controller));
   entry.kind = WindowKind::kMain;
   entry.min_size = {940, 620};
+  SetWindowSubclass(entry.view_hwnd, FramedViewProc, 3, FALSE);
   entries_.emplace(main_view_id_, std::move(entry));
 }
 
@@ -746,6 +836,96 @@ void WindowManager::RequestQuitIfNoWindows() {
   }
 }
 
+LRESULT WindowManager::FrameHitTest(HWND hwnd, LPARAM position) {
+  const Entry* entry = FindByHwnd(hwnd);
+  if (!entry || !HasTitleBar(entry->kind)) return ResizeHitTest(hwnd, position);
+  POINT point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+  ScreenToClient(hwnd, &point);
+  const auto in = [&point](const std::vector<RECT>& areas) {
+    return std::any_of(areas.begin(), areas.end(),
+                       [&point](const RECT& area) { return PtInRect(&area, point); });
+  };
+  const auto& bar = entry->title_bar;
+  for (size_t i = 0; i < std::size(kTitleBarButtons); ++i) {
+    if (in(bar.buttons[i])) return kTitleBarButtons[i].hit;
+  }
+  if (in(bar.holes)) return HTCLIENT;
+  const LRESULT edge = ResizeHitTest(hwnd, position);
+  if (edge != HTCLIENT) return edge;
+  return in(bar.captions) ? HTCAPTION : HTCLIENT;
+}
+
+void WindowManager::SetHotButton(Entry& entry, LRESULT hit, bool pressed) {
+  auto& bar = entry.title_bar;
+  const TitleBarButton* button = TitleBarButtonAt(hit);
+  if (!button) hit = HTNOWHERE;
+  // A press lasts for as long as the pointer stays on the button.
+  if (hit == bar.hot && (bar.pressed || !pressed)) return;
+  bar.hot = hit;
+  bar.pressed = pressed;
+  Send("titleBarButtonChanged",
+       {{Value("viewId"), Value(entry.view_id)},
+        {Value("button"), button ? Value(button->name) : Value()},
+        {Value("pressed"), Value(pressed)}});
+}
+
+bool WindowManager::HandleTitleBar(Entry& entry, UINT message, WPARAM wparam,
+                                   LPARAM lparam, LRESULT* result) {
+  const HWND hwnd = entry.hwnd;
+  const LRESULT hit = static_cast<LRESULT>(wparam);
+  switch (message) {
+    case WM_NCHITTEST:
+      *result = FrameHitTest(hwnd, lparam);
+      return true;
+    case WM_NCMOUSEMOVE: {
+      SetHotButton(entry, hit);
+      TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE | TME_NONCLIENT, hwnd, 0};
+      TrackMouseEvent(&track);
+      return false;
+    }
+    case WM_NCMOUSELEAVE:
+      SetHotButton(entry, HTNOWHERE);
+      return false;
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+      if (TitleBarButtonAt(hit)) {
+        // The system would draw its own buttons while one is held down.
+        SetHotButton(entry, hit, true);
+        *result = 0;
+        return true;
+      }
+      if (message == WM_NCLBUTTONDOWN && hit == HTCAPTION) {
+        // The view does not see this click, but an open menu closes on it. What
+        // the click does there can end |entry|.
+        const HWND view = entry.view_hwnd;
+        POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(view, &point);
+        const LPARAM position =
+            MAKELPARAM(static_cast<WORD>(point.x), static_cast<WORD>(point.y));
+        SendMessage(view, WM_LBUTTONDOWN, MK_LBUTTON, position);
+        SendMessage(view, WM_LBUTTONUP, 0, position);
+        SendMessage(view, WM_MOUSELEAVE, 0, 0);  // or it keeps the pointer's shape
+        *result = DefWindowProc(hwnd, message, wparam, lparam);
+        return true;
+      }
+      return false;
+    case WM_NCLBUTTONUP:
+      if (!TitleBarButtonAt(hit)) return false;
+      if (entry.title_bar.pressed && entry.title_bar.hot == hit) {
+        PressTitleBarButton(hwnd, hit);
+      }
+      SetHotButton(entry, HTNOWHERE);
+      *result = 0;
+      return true;
+    case WM_NCRBUTTONUP:
+      if (hit != HTCAPTION) return false;
+      ShowSystemMenu(hwnd, lparam);
+      *result = 0;
+      return true;
+  }
+  return false;
+}
+
 bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
                                   LPARAM lparam, LRESULT* result) {
   if (pointer_lock_ && pointer_lock_->HandleMessage(hwnd, message, wparam, lparam, result)) {
@@ -767,6 +947,8 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
   Entry* entry = FindByHwnd(hwnd);
   if (!entry) return false;
   const bool remote = IsRemoteApp(entry->kind);
+  const bool title_bar = HasTitleBar(entry->kind);
+  if (title_bar && HandleTitleBar(*entry, message, wparam, lparam, result)) return true;
   // The first auxiliary visibility timer tick follows the createWindow reply.
   const bool visibility_ready =
       entry->kind != WindowKind::kAux || entry->visible.has_value();
@@ -803,10 +985,8 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
       }
       return false;  // allow the default WM_MOVE and WM_SIZE dispatch
     case WM_SIZE:
-      if (remote) {
-        SendRemoteState(*entry);
-        ApplyRemoteCorners(*entry);
-      }
+      if (remote || title_bar) SendState(*entry);
+      if (remote) ApplyRemoteCorners(*entry);
       if (visibility_ready) SendVisibility(*entry);
       [[fallthrough]];
     case WM_MOVE:
@@ -844,6 +1024,7 @@ bool WindowManager::HandleMessage(HWND hwnd, UINT message, WPARAM wparam,
                                FALSE,
                                static_cast<DWORD>(GetWindowLongPtr(hwnd, GWL_EXSTYLE)),
                                dpi);
+      if (title_bar) r.top = 0;  // the caption is a part of the content
       info->ptMinTrackSize.x = r.right - r.left;
       info->ptMinTrackSize.y = r.bottom - r.top;
       *result = 0;
@@ -929,14 +1110,14 @@ void WindowManager::SendRemoteGeometry(Entry& entry) {
   if (args.size() > 1) Send("windowGeometryChanged", std::move(args));
 }
 
-void WindowManager::SendRemoteState(Entry& entry) {
+void WindowManager::SendState(Entry& entry) {
   if (entry.positioning_fullscreen) return;
   const char* state = IsIconic(entry.hwnd) ? "minimized"
                       : entry.fullscreen  ? "fullscreen"
                       : IsZoomed(entry.hwnd) ? "maximized"
                                             : "normal";
-  if (entry.remote.state == state) return;
-  entry.remote.state = state;
+  if (entry.state == state) return;
+  entry.state = state;
   Send("windowStateChanged", {{Value("viewId"), Value(entry.view_id)},
                               {Value("state"), Value(state)}});
 }
@@ -1138,6 +1319,7 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
                                FALSE,
                                static_cast<DWORD>(GetWindowLongPtr(entry->hwnd, GWL_EXSTYLE)),
                                dpi);
+      if (HasTitleBar(entry->kind)) r.top = 0;
       SetWindowPos(entry->hwnd, nullptr, 0, 0, r.right - r.left, r.bottom - r.top,
                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -1189,6 +1371,27 @@ void WindowManager::Handle(const flutter::MethodCall<Value>& call,
   } else if (method == "zoomWindow") {
     if (entry && entry->kind != WindowKind::kRemoteAppPopup && !entry->fullscreen) {
       ShowWindow(entry->hwnd, IsZoomed(entry->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    }
+    result->Success();
+  } else if (method == "setTitleBar") {
+    if (!entry || !HasTitleBar(entry->kind)) {
+      result->Success();
+      return;
+    }
+    auto& bar = entry->title_bar;
+    bar.captions = Rects(args, "captions");
+    bar.holes = Rects(args, "holes");
+    for (size_t i = 0; i < std::size(kTitleBarButtons); ++i) {
+      bar.buttons[i] = Rects(args, kTitleBarButtons[i].name);
+    }
+    result->Success(Value(Map{
+        {Value("focused"), Value(entry->hwnd == GetForegroundWindow())},
+        {Value("maximized"), Value(IsZoomed(entry->hwnd) != FALSE)},
+    }));
+  } else if (method == "pressTitleBarButton") {
+    const std::string name = Str(args, "button");
+    for (const auto& button : kTitleBarButtons) {
+      if (entry && name == button.name) PressTitleBarButton(entry->hwnd, button.hit);
     }
     result->Success();
   } else if (method == "snapshot") {
@@ -1269,16 +1472,15 @@ void WindowManager::CreateWindowFromArgs(const Map& args,
   }
   HWND hwnd = window->GetHandle();
 
-  if (kind == WindowKind::kAux || !minimizable) {
+  // A session window has all three buttons in its title bar.
+  if (kind == WindowKind::kAux) {
     LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
+    style &= ~static_cast<LONG_PTR>(WS_MAXIMIZEBOX);
     if (!minimizable) style &= ~static_cast<LONG_PTR>(WS_MINIMIZEBOX);
-    if (kind == WindowKind::kAux) {
-      style &= ~static_cast<LONG_PTR>(WS_MAXIMIZEBOX);
-      if (!resizable) style &= ~static_cast<LONG_PTR>(WS_THICKFRAME);
-      if (minimizable) {
-        const LONG_PTR ex_style = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style | WS_EX_APPWINDOW);
-      }
+    if (!resizable) style &= ~static_cast<LONG_PTR>(WS_THICKFRAME);
+    if (minimizable) {
+      const LONG_PTR ex_style = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+      SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style | WS_EX_APPWINDOW);
     }
     SetWindowLongPtr(hwnd, GWL_STYLE, style);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
@@ -1531,11 +1733,9 @@ void WindowManager::SetFullscreen(Entry& entry, bool value) {
   MarkFullscreenWindow(hwnd, value);
   Send("fullscreenChanged", {{Value("viewId"), Value(entry.view_id)},
                              {Value("value"), Value(value)}});
-  if (IsRemoteApp(entry.kind)) {
-    ApplyRemoteCorners(entry);
-    SendRemoteState(entry);
-    QueueRemoteGeometry(entry);
-  }
+  if (IsRemoteApp(entry.kind)) ApplyRemoteCorners(entry);
+  if (entry.kind != WindowKind::kAux) SendState(entry);
+  if (IsRemoteApp(entry.kind)) QueueRemoteGeometry(entry);
 }
 
 WindowManager::Value WindowManager::Snapshot() {

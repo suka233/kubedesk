@@ -135,6 +135,7 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_NCCALCSIZE) return TitleBarCalcSize(hwnd, wparam, lparam);
   if (message == WM_DESTROY) {
     ::RemovePropW(hwnd, kInstanceWindow);
   }

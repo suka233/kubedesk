@@ -23,7 +23,7 @@ class HostChatPreview {
 /// What the host side shows beyond the list of sessions: what each controller
 /// is doing right now, and the one chat of everybody who controls this computer
 /// with its unread count. One per client, shared by the home page card, the
-/// banner and the control window so they never disagree.
+/// pill and the control window so they never disagree.
 ///
 /// Everything here depends on the optional [HostPanel] of the client; without
 /// it nothing is tracked and the interface hides the related parts.

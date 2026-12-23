@@ -10,6 +10,7 @@ import '../l10n/l10n.dart';
 import 'drop_target.dart';
 import 'exit_fullscreen_key.dart';
 import 'tab_strip.dart';
+import 'title_bar.dart';
 import 'window_chrome.dart';
 import 'window_controls.dart';
 import 'workspace.dart';
@@ -26,6 +27,7 @@ class WindowShell extends StatefulWidget {
     required this.tabBarPosition,
     required this.tabBuilder,
     this.bannerBuilder,
+    this.controlNoteBuilder,
   });
 
   final Workspace workspace;
@@ -33,8 +35,12 @@ class WindowShell extends StatefulWidget {
   final TabBarPosition tabBarPosition;
   final TabContentBuilder tabBuilder;
 
-  /// Optional bar shown above the content (for example "being controlled").
+  /// Optional bar shown above the content (for example why a session ended).
   final WidgetBuilder? bannerBuilder;
+
+  /// Tells that somebody controls this computer. It is in every window, in full
+  /// screen too.
+  final ControlNoteBuilder? controlNoteBuilder;
 
   @override
   State<WindowShell> createState() => _WindowShellState();
@@ -223,63 +229,81 @@ class _WindowShellState extends State<WindowShell> {
         );
         // The strip has its own room, except in full screen: there the picture
         // fills the window and the strip slides over it when asked for. Where
-        // the title bar is drawn by the application (macOS), a window without a
-        // strip keeps a slim title there, in place of the strip, and in full
-        // screen not even that.
+        // the title bar is drawn by the application (macOS and Windows), a window
+        // without a strip keeps a slim title there, in place of the strip, and in
+        // full screen not even that. On Windows a vertical strip has one next to
+        // it, for the window buttons.
+        final titled = !full && (immersive ? chrome.integrated : vertical && chrome.drawsButtons);
         final EdgeInsets room;
         if (immersive) {
-          room = EdgeInsets.only(top: chrome.integrated && !full ? chrome.stripHeight : 0);
+          room = EdgeInsets.only(top: titled ? chrome.titleHeight : 0);
         } else if (full) {
           room = EdgeInsets.zero;
         } else if (vertical) {
-          room = const EdgeInsets.only(left: TabStrip.verticalWidth);
+          room = EdgeInsets.only(
+            left: TabStrip.verticalWidth,
+            top: titled ? chrome.titleHeight : 0,
+          );
         } else {
           room = EdgeInsets.only(top: chrome.stripHeight);
         }
         final tab = window.activeTab;
+        final note = widget.controlNoteBuilder;
         return Scaffold(
           backgroundColor: context.kd.canvas,
           resizeToAvoidBottomInset: false,
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              Padding(padding: room, child: main),
-              if (!immersive)
-                _StripLayer(
-                  workspace: ws,
-                  fullscreen: full,
-                  vertical: vertical,
-                  strip: TabStrip(
+          body: TitleBarScope(
+            host: ws.host,
+            viewId: window.viewId,
+            enabled: chrome.drawsButtons,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Padding(padding: room, child: main),
+                if (!immersive)
+                  _StripLayer(
                     workspace: ws,
-                    window: window,
-                    chrome: chrome,
+                    fullscreen: full,
                     vertical: vertical,
+                    strip: TabStrip(
+                      workspace: ws,
+                      window: window,
+                      chrome: chrome,
+                      vertical: vertical,
+                      controlNoteBuilder: note,
+                    ),
+                    floatingNote: note?.call(context, ControlNotePlace.floating),
                   ),
-                )
-              else if (chrome.integrated && !full && tab != null)
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: chrome.stripHeight,
-                  child: ImmersiveTitleBar(
-                    tab: tab,
-                    chrome: chrome,
-                    onDrag: () => unawaited(ws.host.startWindowDrag(window.viewId)),
-                    onZoom: () => unawaited(ws.host.zoomWindow(window.viewId)),
+                if (titled && tab != null)
+                  Positioned(
+                    top: 0,
+                    left: immersive ? 0 : TabStrip.verticalWidth,
+                    right: 0,
+                    height: chrome.titleHeight,
+                    child: SlimTitleBar(
+                      tab: tab,
+                      chrome: chrome,
+                      controlNote: immersive
+                          ? note?.call(context, ControlNotePlace.titleBar)
+                          : null,
+                      onDrag: () => unawaited(ws.host.startWindowDrag(window.viewId)),
+                      onZoom: () => unawaited(ws.host.zoomWindow(window.viewId)),
+                    ),
+                  )
+                else if (immersive && note != null)
+                  _FloatingNote(child: note(context, ControlNotePlace.floating)),
+                DragFeedback(workspace: ws, viewId: window.viewId),
+                if (full)
+                  _FullscreenHint(
+                    shown: _hintShown,
+                    withToolbar:
+                        tab != null &&
+                        tab.cast == null &&
+                        tab.secondScreen == null &&
+                        (tab.kind == TabKind.session || tab.kind == TabKind.display),
                   ),
-                ),
-              DragFeedback(workspace: ws, viewId: window.viewId),
-              if (full)
-                _FullscreenHint(
-                  shown: _hintShown,
-                  withToolbar:
-                      tab != null &&
-                      tab.cast == null &&
-                      tab.secondScreen == null &&
-                      (tab.kind == TabKind.session || tab.kind == TabKind.display),
-                ),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -287,80 +311,110 @@ class _WindowShellState extends State<WindowShell> {
   }
 }
 
-/// The title of a window that is one remote app, where the application draws the
-/// title bar itself (macOS): the app's picture and name between the window
-/// buttons, a place to move the window by and nothing else.
-class ImmersiveTitleBar extends StatelessWidget {
-  const ImmersiveTitleBar({
+/// Where the note about being controlled is when there is neither a strip nor a
+/// title bar: at the top, clear of the toolbar in the middle and of where the
+/// window buttons of the other computer are.
+class _FloatingNote extends StatelessWidget {
+  const _FloatingNote({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Positioned(top: 6, right: 152, child: child);
+}
+
+/// A title bar without tabs, where the application draws the title bar itself
+/// (macOS and Windows): the picture and the name of [tab], and a place to move
+/// the window by. It is the title of a window that is one remote app.
+class SlimTitleBar extends StatelessWidget {
+  const SlimTitleBar({
     super.key,
     required this.tab,
     required this.chrome,
     required this.onDrag,
     required this.onZoom,
+    this.controlNote,
   });
 
   final TabState tab;
   final WindowChrome chrome;
+  final Widget? controlNote;
   final VoidCallback onDrag;
   final VoidCallback onZoom;
 
   @override
   Widget build(BuildContext context) {
     final t = context.kd;
-    return DecoratedBox(
-      key: const ValueKey('window-immersive-title'),
-      decoration: BoxDecoration(
-        color: t.surfaceSunken,
-        border: Border(bottom: BorderSide(color: t.outline)),
-      ),
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onPanStart: (_) => onDrag(),
-        onDoubleTap: onZoom,
-        child: ListenableBuilder(
-          listenable: tab,
-          builder: (context, _) {
-            final icon = tab.icon;
-            // As much room on the right as the buttons take on the left, so that
-            // the title is in the middle of the window.
-            final inset = chrome.leadingInset;
-            return Padding(
-              padding: EdgeInsets.symmetric(horizontal: inset),
-              child: Center(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (icon != null) ...[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: Image.memory(
-                          icon,
-                          width: 16,
-                          height: 16,
-                          fit: BoxFit.cover,
-                          filterQuality: FilterQuality.medium,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    Flexible(
-                      child: Text(
-                        tab.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelLarge!.copyWith(
-                          color: t.textSecondary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
+    final title = ListenableBuilder(
+      listenable: tab,
+      builder: (context, _) {
+        final icon = tab.icon;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: Image.memory(
+                  icon,
+                  width: 16,
+                  height: 16,
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.medium,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
                 ),
               ),
-            );
-          },
+              const SizedBox(width: 8),
+            ],
+            Flexible(
+              child: Text(
+                tab.isHome ? Brand.productName : tab.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelLarge!.copyWith(
+                  color: t.textSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    return TitleBarPart.caption(
+      child: DecoratedBox(
+        key: const ValueKey('window-slim-title'),
+        decoration: BoxDecoration(
+          color: t.surfaceSunken,
+          border: Border(bottom: BorderSide(color: t.outline)),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // On Windows the system moves the window by itself.
+            if (!chrome.drawsButtons)
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onPanStart: (_) => onDrag(),
+                onDoubleTap: onZoom,
+              ),
+            // The title is in the middle of the window on macOS, and at the start
+            // of it on Windows, as the system does it.
+            NavigationToolbar(
+              leading: SizedBox(width: chrome.leadingInset),
+              middle: IgnorePointer(child: title),
+              centerMiddle: !chrome.drawsButtons,
+              middleSpacing: KdTokens.s12,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (controlNote case final note?) TitleBarPart.hole(child: note),
+                  if (chrome.drawsButtons) const WindowButtons(),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -377,12 +431,16 @@ class _StripLayer extends StatefulWidget {
     required this.fullscreen,
     required this.vertical,
     required this.strip,
+    this.floatingNote,
   });
 
   final Workspace workspace;
   final bool fullscreen;
   final bool vertical;
   final Widget strip;
+
+  /// Shown in full screen while the strip is put away.
+  final Widget? floatingNote;
 
   @override
   State<_StripLayer> createState() => _StripLayerState();
@@ -452,11 +510,13 @@ class _StripLayerState extends State<_StripLayer> {
   Widget build(BuildContext context) {
     final vertical = widget.vertical;
     final full = widget.fullscreen;
+    // A tab being dragged keeps the strip out, so that it can be dropped on it.
+    final drag = widget.workspace.drag;
+    bool putAway() => full && !_out && !drag.active;
     final strip = ListenableBuilder(
-      // A tab being dragged keeps the strip out, so that it can be dropped on it.
-      listenable: widget.workspace.drag,
+      listenable: drag,
       builder: (context, child) {
-        final hidden = full && !_out && !widget.workspace.drag.active;
+        final hidden = putAway();
         return IgnorePointer(
           ignoring: hidden,
           child: ExcludeFocus(
@@ -495,6 +555,18 @@ class _StripLayerState extends State<_StripLayer> {
                 hitTestBehavior: HitTestBehavior.translucent,
                 onEnter: (_) => _enterEdge(),
                 onExit: (_) => _exitEdge(),
+              ),
+            ),
+          if (full && widget.floatingNote != null)
+            _FloatingNote(
+              child: ListenableBuilder(
+                listenable: drag,
+                builder: (context, child) => Visibility(
+                  visible: putAway(),
+                  maintainState: true,
+                  child: child!,
+                ),
+                child: widget.floatingNote,
               ),
             ),
           Positioned(

@@ -313,44 +313,7 @@ void main() {
   });
 
   group('host banner', () {
-    testWidgets('appears with the first session, shows the time and disconnects', (tester) async {
-      final env = await createEnv(tester);
-      await pumpApp(tester, const HostBanner());
-      expect(find.textContaining('is controlling this computer'), findsNothing);
-      expect(find.text('Disconnect'), findsNothing);
-
-      await env.client.simulateIncomingRequest(controllerName: 'Alice').approve({Permission.view});
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('Alice is controlling this computer'), findsOneWidget);
-      expect(find.textContaining(RegExp(r'^\d\d:\d\d$')), findsOneWidget);
-
-      await tester.tap(find.text('Disconnect'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(env.client.currentHostSessions, isEmpty);
-      expect(find.textContaining('is controlling this computer'), findsNothing);
-    });
-
-    testWidgets('with several sessions a menu disconnects them one by one', (tester) async {
-      final env = await createEnv(tester);
-      await pumpApp(tester, const HostBanner());
-      await env.client.simulateIncomingRequest(controllerName: 'Alice').approve({Permission.view});
-      await env.client.simulateIncomingRequest(controllerName: 'Bob').approve({Permission.view});
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('Alice and 1 other are controlling this computer'), findsOneWidget);
-
-      await tester.tap(find.text('Disconnect'));
-      await settleMenu(tester);
-      await tester.tap(find.text('Disconnect Bob'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(env.client.currentHostSessions.map((s) => s.controllerName), ['Alice']);
-      expect(find.text('Alice is controlling this computer'), findsOneWidget);
-    });
-
-    testWidgets('does not take space or input while hidden', (tester) async {
+    testWidgets('takes no space for a session either', (tester) async {
       final env = await createEnv(tester);
       await pumpApp(
         tester,
@@ -362,22 +325,11 @@ void main() {
         ),
       );
       expect(tester.getSize(find.byType(HostBanner)).height, 0);
-      expect(env.client.currentHostSessions, isEmpty);
-      expect(find.text('content'), findsOneWidget);
-    });
-
-    testWidgets('reads in Chinese and dark', (tester) async {
-      final env = await createEnv(tester);
-      await env.settings.update(
-        (s) => s.copyWith(language: LanguageSetting.zh, theme: ThemeSetting.dark),
-      );
-      await pumpApp(tester, const HostBanner(), size: const Size(500, 200));
-      await env.client.simulateIncomingRequest(controllerName: '小李').approve({Permission.view});
+      env.client.simulateHostSession();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('小李 正在控制这台电脑'), findsOneWidget);
-      expect(find.text('断开连接'), findsOneWidget);
-      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.getSize(find.byType(HostBanner)).height, 0);
+      expect(find.text('content'), findsOneWidget);
     });
   });
 }

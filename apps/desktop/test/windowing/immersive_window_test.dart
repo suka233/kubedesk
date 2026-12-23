@@ -31,15 +31,16 @@ void main() {
   }
 
   group('the window of a remote app', () {
-    testWidgets('has no tab strip, and the app has the whole window', (tester) async {
-      await setUpWorkspace();
+    testWidgets('has no tab strip, and the app has the whole window under the title bar of the '
+        'system (Linux)', (tester) async {
+      await setUpWorkspace(caps: const WindowCapabilities(platform: 'linux', multiView: true));
       final a = TestSession('a');
       ws.openSession(a);
       final window = await openApp(a);
       expect(window.immersive, isTrue);
       await pumpShell(tester, ws, window, size: const Size(900, 600));
       expect(find.byType(TabStrip), findsNothing);
-      expect(find.byKey(const ValueKey('window-immersive-title')), findsNothing);
+      expect(find.byKey(const ValueKey('window-slim-title')), findsNothing);
       // The content starts at the very top, and reaches the sides and the bottom.
       final content = find.text('content app-view-a');
       expect(content, findsOneWidget);
@@ -66,7 +67,7 @@ void main() {
       final window = await openApp(a, icon: icon);
       await pumpShell(tester, ws, window, size: const Size(900, 600));
       expect(find.byType(TabStrip), findsNothing);
-      final title = find.byKey(const ValueKey('window-immersive-title'));
+      final title = find.byKey(const ValueKey('window-slim-title'));
       expect(title, findsOneWidget);
       expect(tester.getSize(title).height, 40);
       expect(
@@ -84,7 +85,7 @@ void main() {
       ws.openSession(a);
       final window = await openApp(a);
       await pumpShell(tester, ws, window);
-      final title = find.byKey(const ValueKey('window-immersive-title'));
+      final title = find.byKey(const ValueKey('window-slim-title'));
       await tester.dragFrom(tester.getCenter(title), const Offset(40, 0));
       await tester.pump();
       expect(host.calls, contains('drag:${window.viewId}'));
@@ -102,7 +103,7 @@ void main() {
       final window = await openApp(a);
       window.fullscreen.value = true;
       await pumpShell(tester, ws, window, size: const Size(900, 600));
-      expect(find.byKey(const ValueKey('window-immersive-title')), findsNothing);
+      expect(find.byKey(const ValueKey('window-slim-title')), findsNothing);
       expect(find.byType(TabStrip), findsNothing);
       expect(tester.getCenter(find.text('content app-view-a')), const Offset(450, 300));
       await tester.pump(const Duration(seconds: 5));

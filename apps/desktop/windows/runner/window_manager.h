@@ -8,6 +8,7 @@
 #include <flutter_windows.h>
 #include <windows.h>
 
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -22,6 +23,10 @@
 
 // What a window is used for. Mirrors the Dart enum `WindowKind`.
 enum class WindowKind { kMain, kSession, kAux, kRemoteApp, kRemoteAppPopup };
+
+// Answers WM_NCCALCSIZE for a window whose title bar the interface draws: the
+// view goes up to the top edge, the other edges keep the system's frame.
+LRESULT TitleBarCalcSize(HWND hwnd, WPARAM wparam, LPARAM lparam);
 
 // A secondary top-level window that hosts one extra Flutter view of the shared
 // engine. The main window is a FlutterWindow (see flutter_window.h).
@@ -77,6 +82,10 @@ class WindowManager {
   bool HandleMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
                      LRESULT* result);
 
+  // What the frame of a window has at |position|, in screen coordinates: the
+  // edges to resize by, and the title bar that the interface draws.
+  LRESULT FrameHitTest(HWND hwnd, LPARAM position);
+
   // Fullscreen and placement restoration use explicit physical bounds.
   bool KeepsBoundsOnDpiChange(HWND hwnd);
 
@@ -104,13 +113,22 @@ class WindowManager {
     HICON icon_small = nullptr;
     bool shell_grouped = false;
     std::optional<bool> visible;
+    std::string state = "normal";
+
+    // The title bar that the interface draws, in pixels of the view.
+    struct {
+      std::vector<RECT> captions;
+      std::vector<RECT> holes;  // inside the captions, for the view itself
+      std::array<std::vector<RECT>, 3> buttons;  // minimize, maximize, close
+      LRESULT hot = HTNOWHERE;  // the button under the pointer
+      bool pressed = false;
+    } title_bar;
 
     struct {
       bool geometry_pending = false;
       bool setting_bounds = false;
       std::optional<RECT> last_content;
       double last_scale = 0;
-      std::string state = "normal";
       double corner_radius = 0;
       RECT region_rect = {};
       int region_diameter = 0;
@@ -130,7 +148,10 @@ class WindowManager {
   bool SetRemoteBounds(Entry& entry, POINT origin, SIZE size, UINT flags);
   void QueueRemoteGeometry(Entry& entry);
   void SendRemoteGeometry(Entry& entry);
-  void SendRemoteState(Entry& entry);
+  void SendState(Entry& entry);
+  bool HandleTitleBar(Entry& entry, UINT message, WPARAM wparam, LPARAM lparam,
+                      LRESULT* result);
+  void SetHotButton(Entry& entry, LRESULT hit, bool pressed = false);
   void SendVisibility(Entry& entry);
   void ApplyRemoteCorners(Entry& entry);
   void RequestQuit() { quit_requested_ = true; }

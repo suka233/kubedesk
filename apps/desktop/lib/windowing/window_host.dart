@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -17,6 +18,38 @@ enum WindowKind {
 
 /// The presentation state of a remote application's native top-level window.
 enum RemoteAppWindowState { normal, minimized, maximized, fullscreen }
+
+/// The buttons of a title bar that the interface draws.
+enum TitleBarButton { minimize, maximize, close }
+
+/// Where the title bar that the interface draws is, in physical pixels of the
+/// view. The system uses it to move, maximize and snap the window.
+@immutable
+class TitleBarLayout {
+  const TitleBarLayout({
+    this.captions = const [],
+    this.holes = const [],
+    this.buttons = const {},
+  });
+
+  /// Areas that act as the caption of the window.
+  final List<Rect> captions;
+
+  /// Areas inside [captions] that take the pointer themselves.
+  final List<Rect> holes;
+  final Map<TitleBarButton, Rect> buttons;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TitleBarLayout &&
+      listEquals(other.captions, captions) &&
+      listEquals(other.holes, holes) &&
+      mapEquals(other.buttons, buttons);
+
+  @override
+  int get hashCode =>
+      Object.hash(Object.hashAll(captions), Object.hashAll(holes), Object.hashAll(buttons.values));
+}
 
 /// What the native layer supports on this system.
 @immutable
@@ -44,8 +77,8 @@ class WindowCapabilities {
   final bool screenPositions;
   final int mainViewId;
 
-  /// Height of the strip drawn inside the native title area (macOS), or the
-  /// height used for the strip below the native caption (Windows and Linux).
+  /// Height of the strip, which is the title bar itself where it is integrated
+  /// (macOS and Windows) and sits below the native caption on Linux.
   final double chromeHeight;
 
   /// Width reserved for native window buttons at the leading edge of the
@@ -55,8 +88,9 @@ class WindowCapabilities {
   bool get isMac => platform == 'macos';
   bool get isWindows => platform == 'windows';
 
-  /// True when the strip is drawn inside a transparent native title bar.
-  bool get integratedChrome => isMac;
+  /// True when the strip is the title bar: inside a transparent native one on
+  /// macOS, in place of the native one on Windows.
+  bool get integratedChrome => isMac || isWindows;
 
   factory WindowCapabilities.fromMap(Map<Object?, Object?> m) => WindowCapabilities(
     platform: (m['platform'] as String?) ?? 'unknown',
@@ -242,11 +276,24 @@ class WindowDragEnded extends WindowEvent {
   final int viewId;
 }
 
-/// A native presentation state change for a remote app window.
+/// A native presentation state change, of a remote app window or of a window
+/// whose title bar the interface draws.
 class WindowStateChanged extends WindowEvent {
   const WindowStateChanged(this.viewId, this.state);
   final int viewId;
   final RemoteAppWindowState state;
+}
+
+/// The pointer came to, pressed or left a button of the title bar that the
+/// interface draws. The system owns those buttons, so the view gets no pointer
+/// events for them.
+class TitleBarButtonChanged extends WindowEvent {
+  const TitleBarButtonChanged(this.viewId, this.button, {this.pressed = false});
+  final int viewId;
+
+  /// The button under the pointer, or null.
+  final TitleBarButton? button;
+  final bool pressed;
 }
 
 /// Whether the native window is presented on the controller.
@@ -294,6 +341,13 @@ abstract class WindowHost {
 
   /// Zooms (maximises / restores) the window like a title bar double click.
   Future<void> zoomWindow(int viewId);
+
+  /// Tells the system where the title bar that the interface draws is, and
+  /// returns how the window stands. Only Windows needs it; null elsewhere.
+  Future<({bool focused, bool maximized})?> setTitleBar(int viewId, TitleBarLayout layout);
+
+  /// Does what a click on [button] of that title bar does.
+  Future<void> pressTitleBarButton(int viewId, TitleBarButton button);
 
   /// Updates a remote app view using physical pixels.
   Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec);
@@ -382,6 +436,14 @@ class NativeWindowHost implements WindowHost {
           _ => null,
         };
         if (state != null) _events.add(WindowStateChanged(id, state));
+      case 'titleBarButtonChanged' when id != null:
+        _events.add(
+          TitleBarButtonChanged(
+            id,
+            TitleBarButton.values.asNameMap()[args['button']],
+            pressed: args['pressed'] == true,
+          ),
+        );
       case 'windowVisibilityChanged' when id != null && args['visible'] is bool:
         _events.add(WindowVisibilityChanged(id, args['visible'] as bool));
       case 'quitRequested':
@@ -498,6 +560,26 @@ class NativeWindowHost implements WindowHost {
   Future<void> startWindowDrag(int viewId) => _call('startWindowDrag', {'viewId': viewId});
   @override
   Future<void> zoomWindow(int viewId) => _call('zoomWindow', {'viewId': viewId});
+  @override
+  Future<({bool focused, bool maximized})?> setTitleBar(int viewId, TitleBarLayout layout) async {
+    Int32List flat(Iterable<Rect> rects) => Int32List.fromList([
+      for (final r in rects)
+        for (final edge in [r.left, r.top, r.right, r.bottom]) edge.round(),
+    ]);
+    final state = await _channel.invokeMapMethod<String, Object?>('setTitleBar', {
+      'viewId': viewId,
+      'captions': flat(layout.captions),
+      'holes': flat(layout.holes),
+      for (final entry in layout.buttons.entries) entry.key.name: flat([entry.value]),
+    });
+    return state == null
+        ? null
+        : (focused: state['focused'] == true, maximized: state['maximized'] == true);
+  }
+
+  @override
+  Future<void> pressTitleBarButton(int viewId, TitleBarButton button) =>
+      _call('pressTitleBarButton', {'viewId': viewId, 'button': button.name});
   @override
   Future<void> updateRemoteAppWindow(int viewId, CreateWindowSpec spec) => _channel
       .invokeMethod<void>('updateRemoteAppWindow', {'viewId': viewId, ..._windowArgs(spec)});

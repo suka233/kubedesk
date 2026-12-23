@@ -10,6 +10,7 @@ import 'package:kubedesk_desktop/features/connect/connection_tab.dart';
 import 'package:kubedesk_desktop/features/session/session_view_state.dart';
 import 'package:kubedesk_desktop/shell/kd_app.dart';
 import 'package:kubedesk_desktop/shell/tab_pin_memory.dart';
+import 'package:kubedesk_desktop/windowing/tab_strip.dart';
 import 'package:kubedesk_desktop/windowing/window_controls.dart';
 import 'package:kubedesk_desktop/windowing/window_host.dart';
 import 'package:kubedesk_desktop/windowing/window_shell.dart';
@@ -706,7 +707,9 @@ void main() {
       expect(x('PC a'), lessThan(x('PC b')));
       await _pumpWindow(tester, env, position: TabBarPosition.left);
       await tester.pumpAndSettle();
-      double y(String title) => tester.getTopLeft(find.text(title)).dy;
+      double y(String title) => tester
+          .getTopLeft(find.descendant(of: find.byType(TabStrip), matching: find.text(title)))
+          .dy;
       expect(y('Home'), lessThan(y('PC c')));
       expect(y('PC c'), lessThan(y('PC a')));
       expect(y('PC a'), lessThan(y('PC b')));
@@ -737,7 +740,7 @@ void main() {
       env.workspace.openSession(TestSession('a', peerName: '办公室电脑'));
       env.workspace.openSession(TestSession('b', peerName: 'PC b'));
       env.workspace.setPinned('tab-a', true);
-      await _pumpWindow(tester, env, size: const Size(360, 600));
+      await _pumpWindow(tester, env, size: const Size(480, 600));
       await _rightClick(tester, '办公室电脑');
       expect(find.text('取消固定'), findsOneWidget);
       expect(tester.takeException(), isNull);

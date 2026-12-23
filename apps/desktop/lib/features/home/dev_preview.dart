@@ -38,6 +38,7 @@ import '../../windowing/workspace.dart';
 import '../account/add_to_address_book.dart';
 import '../connect/connect_flow.dart';
 import '../host/host_banner.dart';
+import '../host/host_control_pill.dart';
 import '../host/host_coordinator.dart';
 import 'home_navigation.dart';
 import 'home_page.dart';
@@ -96,6 +97,7 @@ Future<void> main() async {
     MultiViewApp(
       workspace: Workspace.instance,
       bannerBuilder: (context) => const HostBanner(),
+      controlNoteBuilder: (context, place) => HostControlPill(place: place),
       homeBuilder: (context) => _Scene(client: client),
     ),
   );

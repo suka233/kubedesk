@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart';
 
 /// One clock that ticks once a second, shared by everything that shows for
 /// how long something has lasted. Because every number is computed from the
-/// same tick, the home page, the banner and the control window always agree.
+/// same tick, the home page, the pill and the control window always agree.
 ///
 /// The timer only runs while somebody listens.
 class SecondClock extends ChangeNotifier {

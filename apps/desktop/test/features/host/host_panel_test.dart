@@ -4,7 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
-import 'package:kubedesk_desktop/features/host/host_banner.dart';
+import 'package:kubedesk_desktop/features/host/host_control_pill.dart';
 import 'package:kubedesk_desktop/features/host/host_coordinator.dart';
 import 'package:kubedesk_desktop/features/host/host_panel_controller.dart';
 import 'package:kubedesk_desktop/features/host/host_panel_page.dart';
@@ -258,7 +258,7 @@ void main() {
 
       expect(find.text('Alex Chen'), findsOneWidget);
       expect(find.textContaining('Controlling this computer'), findsOneWidget);
-      expect(find.textContaining('00:0', findRichText: true), findsOneWidget);
+      expect(find.textContaining(RegExp(r'\d s$'), findRichText: true), findsOneWidget);
       expect(find.byType(Switch), findsNothing);
       expect(_chip(SessionPermission.input), findsNothing);
 
@@ -512,24 +512,25 @@ void main() {
     });
   });
 
-  group('banner in the main window', () {
-    testWidgets('offers to bring the panel back only after it was closed', (tester) async {
+  group('the pill in the other windows', () {
+    testWidgets('brings the panel back after it was closed', (tester) async {
       final env = await HostEnv.create(tester);
       final coordinator = HostCoordinator(client: env.client, workspace: env.workspace)..start();
       addTearDown(coordinator.dispose);
-      await pumpApp(tester, const HostBanner());
+      await pumpApp(tester, const Center(child: HostControlPill()));
       env.client.simulateHostSession();
       await _flush(tester);
-      expect(find.byTooltip('Show control window'), findsNothing);
+      expect(env.workspace.auxWindows, hasLength(1));
 
       env.host.emit(WindowCloseRequested(coordinator.panel!.viewId!));
       await _flush(tester);
-      expect(find.byTooltip('Show control window'), findsOneWidget);
+      expect(env.workspace.auxWindows, isEmpty);
 
-      await tester.tap(find.byTooltip('Show control window'));
+      await tester.tap(find.byKey(const ValueKey('host-pill')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Show control window'));
       await _flush(tester);
       expect(env.workspace.auxWindows, hasLength(1));
-      expect(find.byTooltip('Show control window'), findsNothing);
     });
   });
 }

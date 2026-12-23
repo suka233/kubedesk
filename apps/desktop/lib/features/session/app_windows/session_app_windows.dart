@@ -587,6 +587,7 @@ class SessionAppWindows extends ChangeNotifier {
           RemoteAppViewRegistry.instance.register(
             popupView,
             (context) => AppPopupView(windows: this, popup: popup),
+            popup: true,
           );
         } on Object {
           _popups.remove(popup.id);

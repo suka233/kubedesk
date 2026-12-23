@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
 import 'package:kd_ui/kd_ui.dart';
 import 'package:kubedesk_desktop/l10n/l10n.dart';
+import 'package:kubedesk_desktop/windowing/window_chrome.dart';
 import 'package:kubedesk_desktop/windowing/window_controls.dart';
 import 'package:kubedesk_desktop/windowing/window_host.dart';
 import 'package:kubedesk_desktop/windowing/window_shell.dart';
@@ -18,6 +19,7 @@ Future<void> pumpShell(
   Locale locale = const Locale('en'),
   Brightness brightness = Brightness.light,
   TabContentBuilder? tabBuilder,
+  ControlNoteBuilder? controlNoteBuilder,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -35,6 +37,7 @@ Future<void> pumpShell(
           window: window,
           tabBarPosition: position,
           tabBuilder: tabBuilder ?? (context, tab) => Center(child: Text('content ${tab.id}')),
+          controlNoteBuilder: controlNoteBuilder,
         ),
       ),
     ),

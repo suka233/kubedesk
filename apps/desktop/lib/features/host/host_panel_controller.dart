@@ -31,7 +31,7 @@ enum HostPanelTab { permissions, chat }
 /// what the other person is typing is not interrupted. It comes in two sizes:
 /// a slim bar (the default) and an expanded panel with the permission
 /// switches. Closing the window only hides it for the rest of the session;
-/// the banner in the main window offers to bring it back.
+/// the pill in the other windows offers to bring it back.
 class HostPanelController extends ChangeNotifier {
   HostPanelController({
     required this.client,
@@ -40,7 +40,7 @@ class HostPanelController extends ChangeNotifier {
     this.topLeftFor,
   }) : editor = HostPermissionEditor(client);
 
-  /// The controller of the running application, for the banner's "show" button.
+  /// The controller of the running application, for the pill's "show" button.
   static HostPanelController? current;
 
   static const double width = 420;
@@ -528,7 +528,7 @@ class HostPanelController extends ChangeNotifier {
       // The same content size on every platform, whatever the frame adds.
       await workspace.host.setContentSize(id, size);
     } on Object catch (error) {
-      // No window can be shown here; the banner in the main window still
+      // No window can be shown here; the pill in the other windows still
       // tells that somebody is in control.
       debugPrint('The control window could not be opened: $error');
     } finally {
