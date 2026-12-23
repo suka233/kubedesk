@@ -226,10 +226,17 @@ void main() {
       await tester.tap(_switchButton);
       await settle(tester);
       expect(find.byType(SessionThumbnail), findsNWidgets(2));
+      List<String> cards() => [
+        for (final card in tester.widgetList<SessionThumbnail>(find.byType(SessionThumbnail)))
+          card.open.session.peerId,
+      ];
+      expect(cards(), ['mac-mini', 'office-pc']);
       await tester.tap(find.byType(SessionThumbnail).last);
       await tester.pump();
       // At once, without waiting for an animation.
       expect(_shownPeer, 'office-pc');
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(cards(), ['mac-mini', 'office-pc'], reason: 'the list stays as it is while it closes');
       await settle(tester);
       expect(ModalRoute.of(tester.element(_page)), same(route));
       expect(find.byType(SessionThumbnail), findsNothing);

@@ -177,18 +177,23 @@ class _OpenSessionRow extends StatelessWidget {
 /// Shows the open sessions as cards to pick another one from. Completes with true when the
 /// user disconnected the current one, which its page has to see through.
 Future<bool> showSessionSwitcher(BuildContext context, {required OpenSession current}) async {
+  final order = OpenSessions.instance.all;
   final leave = await showKdSheet<bool>(
     context,
     title: context.l10n.switchTitle,
-    builder: (_) => _SwitcherSheet(current: current),
+    builder: (_) => _SwitcherSheet(current: current, order: order),
   );
   return leave ?? false;
 }
 
 class _SwitcherSheet extends StatelessWidget {
-  const _SwitcherSheet({required this.current});
+  const _SwitcherSheet({required this.current, required this.order});
 
   final OpenSession current;
+
+  /// The sessions as they stood when the sheet came up. A tap moves the chosen one to the
+  /// front of the list, and the cards must not change places while the sheet goes away.
+  final List<OpenSession> order;
 
   Future<void> _close(BuildContext context, OpenSession open) async {
     if (open != current) {
@@ -209,6 +214,11 @@ class _SwitcherSheet extends StatelessWidget {
         listenable: sessions,
         builder: (context, _) => LayoutBuilder(
           builder: (context, constraints) {
+            final all = sessions.all;
+            final cards = [
+              ...order.where(all.contains),
+              ...all.where((s) => !order.contains(s)),
+            ];
             const gap = KdTokens.s12;
             // Two in a row on an upright phone; all of them, and what is below them, on one
             // that lies down.
@@ -233,7 +243,7 @@ class _SwitcherSheet extends StatelessWidget {
                   spacing: gap,
                   runSpacing: gap,
                   children: [
-                    for (final s in sessions.all)
+                    for (final s in cards)
                       SizedBox(
                         key: ObjectKey(s),
                         width: width,
