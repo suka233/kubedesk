@@ -2,7 +2,7 @@
   "app": "mobile",
   "variants": [["zh", "light"], ["en", "light"]],
   "formats": ["webp", "png"],
-  "webp": {"quality": 75},
+  "webp": {"quality": 82, "max_bytes": 3500000},
   "website": {
     "slot": "phone-switch-short",
     "ratio": "16:10",

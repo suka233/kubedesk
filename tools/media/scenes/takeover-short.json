@@ -2,7 +2,7 @@
   "app": "mobile",
   "variants": [["zh", "light"], ["en", "light"]],
   "formats": ["webp", "png"],
-  "webp": {"quality": 82, "keyframes": 15},
+  "webp": {"quality": 80, "keyframes": 3, "max_bytes": 3500000},
   "website": {
     "slot": "takeover-short",
     "ratio": "16:10",
