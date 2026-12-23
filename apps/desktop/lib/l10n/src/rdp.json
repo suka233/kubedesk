@@ -22,8 +22,12 @@
   },
   "rdpDeniedTitle": {"en": "Port forwarding is not allowed", "zh": "对方不允许端口转发"},
   "rdpDeniedBody": {
-    "en": "Remote Desktop needs the port forwarding permission. Allow it in KubeDesk on that computer. If an administrator manages the permissions, ask them.",
-    "zh": "远程桌面需要“端口转发”权限。请在那台电脑的 KubeDesk 里允许；如果权限由管理员统一管理，请联系管理员。"
+    "en": "Remote Desktop connects through port forwarding, which that computer does not allow.",
+    "zh": "系统远程桌面要通过端口转发连接，而那台电脑目前不允许端口转发。"
+  },
+  "rdpDeniedHint": {
+    "en": "An administrator can turn it on in the admin console: Policies › Permissions › Port forwarding. If that computer runs the portable edition of KubeDesk, also select Port forwarding there: Settings › Security of this device › Default permissions.",
+    "zh": "管理员可以在管理后台的“策略 › 权限 › 端口转发”里开启。如果那台电脑用的是免安装版 KubeDesk，还要在它的“设置 › 本机安全 › 默认权限”里选中“端口转发”。"
   },
   "rdpOldPeerTitle": {"en": "Update KubeDesk on the other computer", "zh": "请先更新对方的 KubeDesk"},
   "rdpOldPeerBody": {

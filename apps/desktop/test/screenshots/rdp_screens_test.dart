@@ -3,6 +3,7 @@
 // runs when KD_SHOT_DIR names a folder to write them to (see _shot_support.dart).
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -154,6 +155,38 @@ void main() {
       for (final tunnel in RdpTunnels.instance.all) {
         unawaited(tunnel.close());
       }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    shot('session menu without port forwarding $look', (tester) async {
+      shotSize(tester, const Size(1000, 720));
+      final session = MockRemoteSession(
+        options: const MockOptions.test(),
+        sessionId: 'session-1',
+        peerId: 'office-pc',
+        peerName: 'Office PC',
+        peerPlatform: DevicePlatform.windows,
+      );
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        shotApp(
+          SessionPage(session: session),
+          brightness: brightness,
+          locale: locale,
+        ),
+      );
+      session.simulatePermissions(
+        SessionPermission.values.toSet()..remove(SessionPermission.tunnel),
+      );
+      await tester.pump();
+      await openToolbarMore(tester);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(find.byType(RdpMenuItem)));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 300));
+      await saveShot(tester, 'session-menu-denied-$look');
+      await mouse.removePointer();
       await tester.pumpWidget(const SizedBox.shrink());
     });
 

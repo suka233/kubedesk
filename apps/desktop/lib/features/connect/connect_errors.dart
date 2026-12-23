@@ -66,6 +66,17 @@ ConnectErrorInfo describeConnectError(
   bool passwordSupplied = false,
 }) => _describe(l, error, peerId: peerId, passwordSupplied: passwordSupplied).withDetail(error);
 
+/// Why a connection that only forwards a port was refused, and where that is changed.
+ConnectErrorInfo describeForwardingDenied(AppLocalizations l) => ConnectErrorInfo(
+  code: KdErrorCode.permissionDenied,
+  tone: KdTone.warning,
+  icon: Icons.connected_tv_rounded,
+  title: l.rdpDeniedTitle,
+  body: l.rdpDeniedBody,
+  hint: l.rdpDeniedHint,
+  retryable: false,
+);
+
 ConnectErrorInfo _describe(
   AppLocalizations l,
   KdError error, {

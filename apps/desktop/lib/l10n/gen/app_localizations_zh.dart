@@ -5606,7 +5606,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get rdpDeniedTitle => '对方不允许端口转发';
 
   @override
-  String get rdpDeniedBody => '远程桌面需要“端口转发”权限。请在那台电脑的 KubeDesk 里允许；如果权限由管理员统一管理，请联系管理员。';
+  String get rdpDeniedBody => '系统远程桌面要通过端口转发连接，而那台电脑目前不允许端口转发。';
+
+  @override
+  String get rdpDeniedHint =>
+      '管理员可以在管理后台的“策略 › 权限 › 端口转发”里开启。如果那台电脑用的是免安装版 KubeDesk，还要在它的“设置 › 本机安全 › 默认权限”里选中“端口转发”。';
 
   @override
   String get rdpOldPeerTitle => '请先更新对方的 KubeDesk';

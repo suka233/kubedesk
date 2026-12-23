@@ -145,7 +145,7 @@ fn game_fields_are_additive_and_relative_motion_preserves_signed_pixels() {
 }
 
 #[test]
-fn a_legacy_auth_result_reader_ignores_the_desktop_detail() {
+fn a_legacy_auth_result_reader_ignores_the_reason_of_a_refusal() {
     #[derive(Clone, PartialEq, prost::Message)]
     struct LegacyAuthResult {
         #[prost(int32, tag = "1")]
@@ -157,6 +157,7 @@ fn a_legacy_auth_result_reader_ignores_the_desktop_detail() {
         status: AuthStatus::Denied as i32,
         granted_permissions: Vec::new(),
         desktop_unavailable: DesktopUnavailable::WaylandSignIn as i32,
+        not_permitted: true,
     };
     let old = LegacyAuthResult::decode(denial.encode_to_vec().as_slice()).unwrap();
     assert_eq!(old.status, AuthStatus::Denied as i32);
@@ -166,6 +167,7 @@ fn a_legacy_auth_result_reader_ignores_the_desktop_detail() {
         decoded.desktop_unavailable,
         DesktopUnavailable::Unspecified as i32
     );
+    assert!(!decoded.not_permitted);
 }
 
 #[test]
@@ -516,6 +518,7 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
                 status: AuthStatus::Success as i32,
                 granted_permissions: vec![Permission::View as i32],
                 desktop_unavailable: 0,
+                not_permitted: false,
             }
         ),
         session!(
@@ -525,6 +528,7 @@ fn session_samples() -> Vec<(&'static str, SessionMessage)> {
                 status: AuthStatus::InvalidCredentials as i32,
                 granted_permissions: vec![],
                 desktop_unavailable: 0,
+                not_permitted: false,
             }
         ),
         session!(

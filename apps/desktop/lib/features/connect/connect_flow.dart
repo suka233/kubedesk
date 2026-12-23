@@ -394,12 +394,14 @@ abstract final class ConnectFlow {
     required bool canRemember,
     required bool savedRejected,
   }) async {
-    final info = describeConnectError(
-      l,
-      error,
-      peerId: label,
-      passwordSupplied: request.password != null,
-    );
+    final info = request.tunnelOnly && error.code == KdErrorCode.permissionDenied
+        ? describeForwardingDenied(l)
+        : describeConnectError(
+            l,
+            error,
+            peerId: label,
+            passwordSupplied: request.password != null,
+          );
     switch (error.code) {
       case KdErrorCode.wrongPassword:
         return _askPassword(

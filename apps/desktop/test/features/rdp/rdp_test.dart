@@ -24,8 +24,12 @@ class _Client extends SpyClient {
 
   final sessions = <MockRemoteSession>[];
 
+  /// Ends every attempt to connect with this.
+  KdError? refusal;
+
   @override
   Future<RemoteSession> connect(ConnectRequest request, {String viewerName = 'You'}) async {
+    if (refusal case final error?) throw error;
     final session = await super.connect(request, viewerName: viewerName);
     sessions.add(session as MockRemoteSession);
     return session;
@@ -253,6 +257,22 @@ void main() {
       expect(find.text(_row), findsNothing);
     });
   }
+
+  _testOnWindows('says where port forwarding is turned on when the device refuses it', (
+    tester,
+  ) async {
+    final programs = _Programs();
+    final client = await _pump(tester);
+    client.refusal = const KdError(KdErrorCode.permissionDenied, 'operation is not permitted');
+    await _open(tester);
+    expect(find.text('Port forwarding is not allowed'), findsOneWidget);
+    expect(find.textContaining('Policies › Permissions › Port forwarding'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    await tester.tap(find.text('Close'));
+    await settle(tester);
+    expect(find.text('Port forwarding is not allowed'), findsNothing);
+    expect(programs.started, isEmpty);
+  });
 
   _testOnWindows('says that the client did not start', (tester) async {
     _Programs().failure = const ProcessException('mstsc.exe', []);

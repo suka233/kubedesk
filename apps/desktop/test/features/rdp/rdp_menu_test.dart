@@ -1,7 +1,7 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kd_bridge/kd_bridge.dart';
+import 'package:kd_bridge/mock.dart';
 import 'package:kubedesk_desktop/features/rdp/rdp_open.dart';
 import 'package:kubedesk_desktop/features/session/session_page.dart';
 
@@ -122,6 +122,34 @@ void main() {
       await _openMenu(tester, menus.at(i));
     }
     expect(offered, {'office-pc'});
+  });
+
+  _testOn(TargetPlatform.windows, 'session: off, with the reason, while ports are not forwarded', (
+    tester,
+  ) async {
+    final session = MockRemoteSession(
+      options: const MockOptions.test(),
+      sessionId: 'session-1',
+      peerId: 'office-pc',
+      peerName: 'Office PC',
+      peerPlatform: DevicePlatform.windows,
+    );
+    addTearDown(session.close);
+    await pumpSession(tester, SessionPage(session: session), controls: FakeWindowControls());
+    session.simulatePermissions(
+      SessionPermission.values.toSet()..remove(SessionPermission.tunnel),
+    );
+    await tester.pump();
+    await openToolbarMore(tester);
+    final button = find.descendant(of: _item, matching: find.byType(MenuItemButton));
+    expect(tester.widget<MenuItemButton>(button).onPressed, isNull);
+    expect(find.text('Port forwarding is not allowed'), findsOneWidget);
+
+    session.simulatePermissions(SessionPermission.values.toSet());
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<MenuItemButton>(button).onPressed, isNotNull);
+    expect(find.text('Port forwarding is not allowed'), findsNothing);
   });
 
   for (final (system, offered) in [

@@ -118,6 +118,32 @@ pub(crate) fn advertise(hello: &mut wire::Hello) {
     }
 }
 
+/// What a session that follows no login reports. Controllers wait for an active login,
+/// and insist on the one they named, so they are given one that answers to it.
+pub(super) fn detached_status(named: Option<&WindowsSessionSelector>) -> WindowsSessionStatus {
+    let mut current = WindowsSessionCandidate {
+        id: 1,
+        key: 1,
+        kind: WindowsSessionKind::Console as i32,
+        connection: WindowsSessionConnection::Active as i32,
+        ..Default::default()
+    };
+    match named {
+        Some(WindowsSessionSelector::Id(id)) => current.id = *id,
+        Some(WindowsSessionSelector::User(name)) => {
+            current.username.clone_from(name);
+            current.logon_time_ms = Some(0);
+        }
+        Some(WindowsSessionSelector::Console) | None => {}
+    }
+    WindowsSessionStatus {
+        phase: WindowsSessionPhase::Active as i32,
+        current: Some(current),
+        input_epoch: 1,
+        detached: true,
+    }
+}
+
 /// Whether the session has a desktop that can be attached.
 pub fn selectable(candidate: &WindowsSessionCandidate) -> bool {
     candidate.connection() == WindowsSessionConnection::Active

@@ -267,6 +267,7 @@ impl HostSession {
                             phase: Phase::Active as i32,
                             current: Some(candidate.clone()),
                             input_epoch: epoch,
+                            ..Default::default()
                         };
                         windows.backend.current_desktop(Some(&candidate));
                         self.windows_status(windows, status).await?;
@@ -531,6 +532,7 @@ mod tests {
             phase: phase as i32,
             current: Some(current),
             input_epoch: 3,
+            ..Default::default()
         }
     }
 

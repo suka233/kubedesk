@@ -24,11 +24,15 @@ class RdpMenuItem extends StatelessWidget {
     required this.peerId,
     required this.name,
     this.iconSize = 18,
+    this.allowed = true,
   });
 
   final String peerId;
   final String name;
   final double iconSize;
+
+  /// False where it is known already that the device does not allow port forwarding.
+  final bool allowed;
 
   /// Whether a device that runs [platform] can be opened from this computer.
   static bool offeredFor(DevicePlatform platform) =>
@@ -38,11 +42,38 @@ class RdpMenuItem extends StatelessWidget {
   Widget build(BuildContext context) {
     // The menu is already gone when its entry is carried out.
     final window = Navigator.of(context, rootNavigator: true).context;
-    return MenuItemButton(
-      key: const ValueKey('menu-open-rdp'),
-      leadingIcon: Icon(Icons.connected_tv_rounded, size: iconSize),
-      onPressed: () => unawaited(openWithRdp(window, peerId: peerId, name: name)),
-      child: Text(context.l10n.rdpOpen),
+    final l = context.l10n;
+    final icon = Icon(Icons.connected_tv_rounded, size: iconSize);
+    if (allowed) {
+      return MenuItemButton(
+        key: const ValueKey('menu-open-rdp'),
+        leadingIcon: icon,
+        onPressed: () => unawaited(openWithRdp(window, peerId: peerId, name: name)),
+        child: Text(l.rdpOpen),
+      );
+    }
+    final t = context.kd;
+    return Tooltip(
+      message: l.rdpDeniedHint,
+      constraints: const BoxConstraints(maxWidth: 360),
+      child: MenuItemButton(
+        leadingIcon: icon,
+        style: ButtonStyle(
+          foregroundColor: WidgetStatePropertyAll(t.textTertiary),
+          iconColor: WidgetStatePropertyAll(t.textTertiary),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(l.rdpOpen),
+            Text(
+              l.rdpDeniedTitle,
+              style: Theme.of(context).textTheme.bodySmall!.copyWith(color: t.textTertiary),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -147,8 +178,13 @@ Future<void> _offerClient(BuildContext window) {
 
 Future<void> _explainFailure(BuildContext window, RemotePortStatus status) {
   final l = window.l10n;
+  if (status == RemotePortStatus.denied) {
+    return showDialog<void>(
+      context: window,
+      builder: (_) => ConnectErrorDialog(info: describeForwardingDenied(l)),
+    );
+  }
   final (title, body) = switch (status) {
-    RemotePortStatus.denied => (l.rdpDeniedTitle, l.rdpDeniedBody),
     RemotePortStatus.loginBound => (l.rdpOldPeerTitle, l.rdpOldPeerBody),
     _ => (l.rdpOffTitle, l.rdpOffBody),
   };

@@ -914,3 +914,128 @@ async fn port_forwarding_alone_does_not_depend_on_a_login() {
         })
         .await;
 }
+
+/// Controllers that are already in use wait until a login is active before they forward a
+/// port, and insist on the login they were told to use.
+#[cfg(feature = "tunnel")]
+#[tokio::test]
+async fn port_forwarding_satisfies_controllers_that_wait_for_a_login() {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let device = node(&directory, "device");
+            let viewer = node(&directory, "viewer");
+            let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = target.local_addr().unwrap().port();
+            // A session with a picture would have to choose between these.
+            let windows = windows(vec![
+                candidate(3, WindowsSessionKind::Rdp, "EXAMPLE\\first"),
+                candidate(4, WindowsSessionKind::Rdp, "EXAMPLE\\second"),
+            ]);
+            let mut host = device
+                .host(HostConfig {
+                    approval: Approval::Auto,
+                    windows_sessions: Some(windows.clone()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            for named in [
+                None,
+                Some(WindowsSessionSelector::Console),
+                Some(WindowsSessionSelector::Id(4)),
+                Some(WindowsSessionSelector::User("second".into())),
+            ] {
+                let mut session = viewer
+                    .connect_direct(
+                        device.local_addr().unwrap(),
+                        None,
+                        ConnectConfig {
+                            permissions: vec![Permission::Tunnel],
+                            windows_session: named.clone(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap_or_else(|error| panic!("{named:?}: {error}"));
+                let state = session.windows_sessions().unwrap().borrow().clone();
+                assert_eq!(state.status.phase(), WindowsSessionPhase::Active);
+                assert!(state.status.detached);
+                assert!(state.candidates.is_empty());
+                assert_eq!(
+                    session
+                        .features()
+                        .probe_port("127.0.0.1", port)
+                        .await
+                        .unwrap(),
+                    kd_proto::v1::TunnelStatus::Success
+                );
+                session.close().await.unwrap();
+            }
+            assert!(windows.accessed.lock().unwrap().is_empty());
+            host.stop().await.unwrap();
+        })
+        .await;
+}
+
+#[cfg(feature = "tunnel")]
+#[tokio::test]
+async fn port_forwarding_that_is_not_allowed_asks_nobody() {
+    #[derive(Default)]
+    struct Waits(Cell<usize>);
+    impl kd_core::ConnectDelegate for Waits {
+        fn show_sas(&self, _: &kd_core::PeerInfo) {}
+        fn waiting_approval(&self, _: Duration) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let device = node(&directory, "device");
+            let viewer = node(&directory, "viewer");
+            let windows = windows(vec![candidate(1, WindowsSessionKind::Console, "")]);
+            let mut host = device
+                .host(HostConfig {
+                    approval: Approval::Mode(ApprovalMode::AlwaysConfirm),
+                    windows_sessions: Some(windows.clone()),
+                    policy: kd_core::HostPolicy {
+                        permissions: vec![Permission::View],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let waits = Rc::new(Waits::default());
+            let connect = |permissions| {
+                viewer.connect_direct(
+                    device.local_addr().unwrap(),
+                    None,
+                    ConnectConfig {
+                        permissions,
+                        delegate: Some(waits.clone()),
+                        ..Default::default()
+                    },
+                )
+            };
+            assert!(matches!(
+                connect(vec![Permission::Tunnel]).await,
+                Err(kd_core::Error::Session(kd_session::Error::PermissionDenied))
+            ));
+            assert_eq!(waits.0.get(), 0);
+            assert!(windows.confirmations.borrow().is_empty());
+
+            // Any other session is still confirmed, and opens without the port forwarding.
+            let mut session = connect(vec![Permission::View, Permission::Tunnel])
+                .await
+                .unwrap();
+            assert_eq!(waits.0.get(), 1);
+            assert_eq!(*windows.confirmations.borrow(), [1]);
+            assert_eq!(session.permissions(), [Permission::View]);
+            session.close().await.unwrap();
+            host.stop().await.unwrap();
+        })
+        .await;
+}

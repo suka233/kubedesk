@@ -368,7 +368,7 @@ impl Features {
                 use kd_sdk::{FeatureError, TunnelStatus};
 
                 let follows_login = self.windows.as_ref().is_some_and(|windows| {
-                    crate::windows_sessions::active_epoch(&windows.subscribe().borrow()) != 0
+                    crate::windows_sessions::follows_login(&windows.subscribe().borrow())
                 });
                 match self.handle.probe_port(r.host, r.remote_port).await {
                     Ok(TunnelStatus::Success) if !follows_login => "open",

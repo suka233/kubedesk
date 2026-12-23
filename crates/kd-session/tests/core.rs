@@ -256,6 +256,7 @@ fn desktop_refusal_remains_a_denial_without_a_known_reason() {
             status: wire::AuthStatus::Denied as i32,
             granted_permissions: vec![],
             desktop_unavailable: detail,
+            not_permitted: false,
         });
         assert!(if typed {
             matches!(
@@ -393,6 +394,7 @@ fn authentication_cannot_skip_pake_or_expand_grants() {
                 status: wire::AuthStatus::Success as i32,
                 granted_permissions: vec![1],
                 desktop_unavailable: 0,
+                not_permitted: false,
             })
             .is_err()
     );

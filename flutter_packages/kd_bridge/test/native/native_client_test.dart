@@ -681,6 +681,49 @@ void main() {
     await recoveries;
   });
 
+  test('tunnel, clipboard and elevation changes reach the connected session', () async {
+    api
+      ..connectReply = const rust.SessionInfo(
+        sessionId: 'viewer',
+        peerId: 'example-device',
+        peerName: 'Example',
+        peerPlatform: 'windows',
+        sas: '123456',
+        textureId: 41,
+        displays: [],
+        inputAllowed: true,
+        passwordSaved: false,
+        cursorFollow: false,
+        macShortcutMapping: true,
+        remoteInputMethod: false,
+        permissions: ['input', 'tunnel'],
+        path: 'direct',
+        workspaceCapabilities: [],
+        supportsMultipleDisplays: true,
+      )
+      ..onFeatureCall = (request) async => switch (request['kind']) {
+        'forward_open' => '{"id":"forward-0","address":"127.0.0.1:53000"}',
+        'elevation_state' => '{"phase":"available","portable":true}',
+        _ => throw const rust.BridgeError(code: 'unsupported', message: ''),
+      };
+    await client.start(dataDir: directory.path);
+    final session = await client.connect(const ConnectRequest(peerId: 'example-device'));
+    final forward = await session.openPortForward(remoteHost: '127.0.0.1', remotePort: 3389);
+    expect(forward.connections, 0);
+
+    api.emit('forward', '{"handle":"forward-0","connections":1}', sessionId: 'viewer');
+    api.emit('clipboard_state', '{"enabled":false,"revision":2}', sessionId: 'viewer');
+    api.emit('session_elevation', '{"phase":"waiting_approval"}', sessionId: 'viewer');
+    await Future<void>.delayed(Duration.zero);
+    expect(forward.connections, 1);
+    expect(session.clipboard.enabled, isFalse);
+    expect(
+      (session as SessionElevationAccess).elevationState.phase,
+      ElevationPhase.waitingApproval,
+    );
+    api.emit('closed', 'normal', sessionId: 'viewer');
+  });
+
   test('second-screen companion state reaches the viewer, even before it registers', () async {
     api.connectReply = const rust.SessionInfo(
       sessionId: 'viewer',

@@ -10098,8 +10098,14 @@ abstract class AppLocalizations {
   /// No description provided for @rdpDeniedBody.
   ///
   /// In en, this message translates to:
-  /// **'Remote Desktop needs the port forwarding permission. Allow it in KubeDesk on that computer. If an administrator manages the permissions, ask them.'**
+  /// **'Remote Desktop connects through port forwarding, which that computer does not allow.'**
   String get rdpDeniedBody;
+
+  /// No description provided for @rdpDeniedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'An administrator can turn it on in the admin console: Policies › Permissions › Port forwarding. If that computer runs the portable edition of KubeDesk, also select Port forwarding there: Settings › Security of this device › Default permissions.'**
+  String get rdpDeniedHint;
 
   /// No description provided for @rdpOldPeerTitle.
   ///

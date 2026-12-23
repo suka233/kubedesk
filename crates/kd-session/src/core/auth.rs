@@ -117,6 +117,8 @@ pub enum ApprovalDecision {
     Deny,
     /// Refuse the connection because this desktop cannot accept it.
     DesktopUnavailable(DesktopUnavailable),
+    /// Refuse the connection because nothing it asks for is allowed on this device.
+    NotPermitted,
 }
 
 enum HostState {
@@ -352,6 +354,7 @@ impl HostAuth {
             ApprovalDecision::DesktopUnavailable(reason) => {
                 return Err(Error::DesktopUnavailable(reason));
             }
+            ApprovalDecision::NotPermitted => return Err(Error::PermissionDenied),
         };
         let policy = self.policy.lock().expect("policy lock poisoned");
         let grants = self
@@ -368,7 +371,7 @@ impl HostAuth {
         Ok(AuthResult {
             status: AuthStatus::Success as i32,
             granted_permissions: grants,
-            desktop_unavailable: 0,
+            ..Default::default()
         })
     }
 }
@@ -604,6 +607,9 @@ pub(crate) fn auth_rejection(result: &AuthResult, status: AuthStatus) -> Error {
         && reason != DesktopUnavailable::Unspecified
     {
         return Error::DesktopUnavailable(reason);
+    }
+    if status == AuthStatus::Denied && result.not_permitted {
+        return Error::PermissionDenied;
     }
     Error::Authentication(status)
 }

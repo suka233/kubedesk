@@ -43,6 +43,11 @@ pub(crate) fn active_epoch(state: &WindowsSessions) -> u64 {
     }
 }
 
+/// Whether the session ends with the login it is attached to.
+pub(crate) fn follows_login(state: &WindowsSessions) -> bool {
+    active_epoch(state) != 0 && !state.status.detached
+}
+
 pub(crate) async fn next(
     receiver: &mut Option<watch::Receiver<WindowsSessions>>,
 ) -> WindowsSessions {
@@ -121,5 +126,21 @@ pub(crate) async fn call(
             "unavailable",
             "The Windows desktop is unavailable",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forwarding_session_follows_no_login() {
+        let mut state = WindowsSessions::default();
+        assert!(!follows_login(&state));
+        state.status.phase = WindowsSessionPhase::Active as i32;
+        state.status.input_epoch = 1;
+        assert!(follows_login(&state));
+        state.status.detached = true;
+        assert!(!follows_login(&state));
     }
 }

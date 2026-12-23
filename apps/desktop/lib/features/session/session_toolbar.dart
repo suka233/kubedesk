@@ -1597,6 +1597,7 @@ class _SessionToolbarState extends State<SessionToolbar> {
                 peerId: session.peerId,
                 name: nameOrId(session.peerName, session.peerId),
                 iconSize: 24,
+                allowed: assistAllows(assist, SessionPermission.tunnel),
               ),
             if (assist != null && !widget.secondary) ...[
               const Divider(height: 8),

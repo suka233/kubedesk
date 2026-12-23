@@ -242,6 +242,7 @@ impl SecureSession {
                             status: status as i32,
                             granted_permissions: Vec::new(),
                             desktop_unavailable,
+                            not_permitted: matches!(error, Error::PermissionDenied),
                         }))),
                 )
                 .await;
@@ -302,19 +303,19 @@ impl SecureSession {
         {
             return Err(Error::PermissionDenied);
         }
+        let windows_session_hint = if negotiated
+            .features
+            .contains(&kd_proto::v1::Feature::WindowsSessions)
+        {
+            peer_hello
+                .windows_session_hint
+                .as_ref()
+                .map(super::WindowsSessionSelector::from_wire)
+                .transpose()?
+        } else {
+            None
+        };
         let result = if credential.is_empty() {
-            let windows_session_hint = if negotiated
-                .features
-                .contains(&kd_proto::v1::Feature::WindowsSessions)
-            {
-                peer_hello
-                    .windows_session_hint
-                    .as_ref()
-                    .map(super::WindowsSessionSelector::from_wire)
-                    .transpose()?
-            } else {
-                None
-            };
             let resumption = if second_screen.is_none() {
                 delegate
                     .resume(&peer_hello.lost_session, &requested)
@@ -328,7 +329,7 @@ impl SecureSession {
                 &requested,
                 &request,
                 &peer_hello,
-                windows_session_hint,
+                windows_session_hint.clone(),
                 resumption,
             )
             .await?
@@ -343,7 +344,7 @@ impl SecureSession {
             AuthResult {
                 status: AuthStatus::Success as i32,
                 granted_permissions: SWITCH_PERMISSIONS.iter().map(|p| *p as i32).collect(),
-                desktop_unavailable: 0,
+                ..Default::default()
             }
         };
         let grants = permissions(&result.granted_permissions)?;
@@ -373,6 +374,7 @@ impl SecureSession {
                 && (second_screen.is_some() || hello.second_screen_companion),
             second_screen,
             peer_second_screen_companion: false,
+            windows_session_hint,
         })
     }
 
@@ -588,6 +590,7 @@ impl SecureSession {
                 second_screen: None,
                 second_screen_control: false,
                 peer_second_screen_companion: false,
+                windows_session_hint: None,
             });
         }
         let (requested, request) = requested_permissions(hello, &negotiated)?;
@@ -673,6 +676,7 @@ impl SecureSession {
                             && peer_hello.second_screen
                             && peer_hello.second_screen_companion,
                         second_screen,
+                        windows_session_hint: None,
                     });
                 }
                 _ => return Err(Error::Protocol("unexpected authentication message")),
@@ -684,7 +688,7 @@ impl SecureSession {
 fn auth_status(error: &Error) -> AuthStatus {
     match error {
         Error::Authentication(status) => *status,
-        Error::DesktopUnavailable(_) => AuthStatus::Denied,
+        Error::DesktopUnavailable(_) | Error::PermissionDenied => AuthStatus::Denied,
         Error::Crypto(kd_crypto::Error::RateLimited) => AuthStatus::RateLimited,
         Error::Timeout => AuthStatus::TimedOut,
         _ => AuthStatus::InvalidCredentials,

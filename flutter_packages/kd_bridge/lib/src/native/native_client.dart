@@ -1031,14 +1031,17 @@ class NativeKubeDeskClient
           'app_view_files' ||
           'jobs' ||
           'clipboard' ||
+          'clipboard_state' ||
           'cursor' ||
           'input_source' ||
           'windows_sessions' ||
           'permissions' ||
           'terminal' ||
+          'forward' ||
           'feature_error' ||
           'workspace_target':
       case 'assistance' ||
+          'session_elevation' ||
           'session_permissions' ||
           'session_annotation' ||
           'session_ink' ||

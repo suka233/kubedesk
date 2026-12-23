@@ -47,6 +47,7 @@ class FakeSettingsApi implements KdRustApi {
   bool? connectDeferredDisplay;
   bool? connectTunnelOnly;
   Future<void> Function(rust.SessionCommand)? onSessionCommand;
+  Future<String> Function(Map<String, dynamic>)? onFeatureCall;
   Future<String>? accountRestore;
   Future<String> Function(Map<String, dynamic>)? onAccountCall;
   int reconnectRequests = 0;
@@ -191,6 +192,10 @@ class FakeSettingsApi implements KdRustApi {
   }) async {
     await onSessionCommand?.call(command);
   }
+
+  @override
+  Future<String> crateApiFeatureCall({required String sessionId, required String payload}) =>
+      onFeatureCall!(jsonDecode(payload) as Map<String, dynamic>);
 
   @override
   Future<void> crateApiStop() async {}

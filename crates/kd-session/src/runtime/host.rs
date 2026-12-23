@@ -2169,6 +2169,15 @@ impl HostSession {
             .negotiated
             .features
             .contains(&wire::Feature::WindowsSessions);
+        // What the controller is told where no login will be shown.
+        let windows_status = if ready.tunnel_only() {
+            super::windows_sessions::detached_status(ready.windows_session_hint.as_ref())
+        } else {
+            wire::WindowsSessionStatus {
+                phase: wire::WindowsSessionPhase::Unavailable as i32,
+                ..Default::default()
+            }
+        };
         let automatic_default = default_video_codec(ready.peer_platform, &ready.video_codecs);
         let initial_codec = ready.negotiated.codec;
         let mut automatic_codec = false;
@@ -2212,14 +2221,9 @@ impl HostSession {
             screen.publish().await?;
         }
         if windows_negotiated && self.windows_sessions.is_none() {
-            // The controller waits for a state, also where no login will be shown.
+            // The controller waits for a state even then.
             sender
-                .send(message(Payload::WindowsSessionStatus(
-                    wire::WindowsSessionStatus {
-                        phase: wire::WindowsSessionPhase::Unavailable as i32,
-                        ..Default::default()
-                    },
-                )))
+                .send(message(Payload::WindowsSessionStatus(windows_status)))
                 .await?;
         }
         if has_display_access(&grants) && !agent_session && self.windows_ready() {

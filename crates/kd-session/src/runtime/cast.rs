@@ -359,6 +359,7 @@ fn cast_ready(
         second_screen: None,
         second_screen_control: second_screen,
         peer_second_screen_companion: false,
+        windows_session_hint: None,
     })
 }
 

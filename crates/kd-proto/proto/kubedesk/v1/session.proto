@@ -760,6 +760,9 @@ message WindowsSessionStatus {
   WindowsSessionCandidate current = 2;
   // Changes for each attachment, including reconnects to the same login.
   uint64 input_epoch = 3;
+  // The session depends on no login, as it only forwards ports. The other fields
+  // then merely satisfy controllers that wait for an active login.
+  bool detached = 4;
 }
 
 enum WindowsSessionSelection {
@@ -941,6 +944,8 @@ message AuthResult {
   AuthStatus status = 1;
   repeated Permission granted_permissions = 2;
   DesktopUnavailable desktop_unavailable = 3;
+  // Refused without asking anybody, as the device allows none of the request.
+  bool not_permitted = 4;
 }
 
 // Replaces the entire granted set; an empty set revokes all permissions.

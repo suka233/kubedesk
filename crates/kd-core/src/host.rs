@@ -1811,6 +1811,18 @@ impl Delegate {
         }
     }
 
+    /// Whether port forwarding is all that is asked for, and is not allowed here. There
+    /// is nothing to confirm then. Other sessions still open without what is not allowed.
+    fn forwarding_refused(&self, request: &kd_session::runtime::ApprovalRequest) -> bool {
+        request.requested_permissions == [Permission::Tunnel]
+            && !self
+                .shared
+                .effective
+                .borrow()
+                .permissions
+                .contains(&Permission::Tunnel)
+    }
+
     fn desktop_refusal(
         &self,
         approval: Approval,
@@ -1843,6 +1855,7 @@ impl HostDelegate for Delegate {
         }
         let approval = self.approval_for(request).0;
         matches!(approval, Approval::Prompt)
+            && !self.forwarding_refused(request)
             && self
                 .desktop_refusal(approval, request.password_kind)
                 .is_none()
@@ -1937,6 +1950,9 @@ impl HostDelegate for Delegate {
         }
         let (mode, first_contact) = self.approval_for(&request);
         let password = request.password_kind;
+        if !matches!(mode, Approval::Deny) && self.forwarding_refused(&request) {
+            return ApprovalDecision::NotPermitted;
+        }
         if !matches!(mode, Approval::Deny)
             && let Some(reason) = self.desktop_refusal(mode, password)
         {

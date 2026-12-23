@@ -6043,7 +6043,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get rdpDeniedBody =>
-      'Remote Desktop needs the port forwarding permission. Allow it in KubeDesk on that computer. If an administrator manages the permissions, ask them.';
+      'Remote Desktop connects through port forwarding, which that computer does not allow.';
+
+  @override
+  String get rdpDeniedHint =>
+      'An administrator can turn it on in the admin console: Policies › Permissions › Port forwarding. If that computer runs the portable edition of KubeDesk, also select Port forwarding there: Settings › Security of this device › Default permissions.';
 
   @override
   String get rdpOldPeerTitle => 'Update KubeDesk on the other computer';

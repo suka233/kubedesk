@@ -114,6 +114,8 @@ pub struct SessionReady {
     /// The ordinary host can accept a companion cast authorized by this session.
     pub peer_second_screen_companion: bool,
     pub(super) second_screen_control: bool,
+    /// The login the controller named in advance, as seen by the host.
+    pub(super) windows_session_hint: Option<super::WindowsSessionSelector>,
 }
 
 impl SessionReady {
