@@ -317,8 +317,31 @@ pub struct CodecInfo {
     pub hardware: bool,
 }
 
+/// Starts looking for hardware codecs without waiting, so that the first session finds the answer.
+pub fn start_probes() {
+    #[cfg(all(feature = "platform", target_os = "macos"))]
+    platform::start_probes();
+}
+
+/// Whether [`available_encoders`] now returns its final answer.
+/// On macOS a busy computer can leave the hardware encoders out at first.
+pub fn encoders_probed() -> bool {
+    #[cfg(all(feature = "platform", target_os = "macos"))]
+    return platform::encoders_probed();
+    #[cfg(not(all(feature = "platform", target_os = "macos")))]
+    true
+}
+
+/// Whether [`available_decoders`] now returns its final answer.
+pub fn decoders_probed() -> bool {
+    #[cfg(all(feature = "platform", target_os = "macos"))]
+    return platform::decoders_probed();
+    #[cfg(not(all(feature = "platform", target_os = "macos")))]
+    true
+}
+
 /// Probe encoders on this machine; unavailable native backends are omitted.
-/// macOS caches the VideoToolbox result for the lifetime of the process.
+/// macOS keeps the VideoToolbox answer for the lifetime of the process.
 pub fn available_encoders() -> Vec<CodecInfo> {
     #[allow(unused_mut)]
     let mut codecs = vpx_codecs(cfg!(all(kd_vpx, not(target_os = "ios"))));
@@ -333,7 +356,7 @@ pub fn available_encoders() -> Vec<CodecInfo> {
 }
 
 /// Probe decoders, including dav1d only when linked and successfully opened.
-/// macOS caches the VideoToolbox result for the lifetime of the process.
+/// macOS keeps the VideoToolbox answer for the lifetime of the process.
 /// Windows keeps AV1 available through explicit backend selection.
 pub fn available_decoders() -> Vec<CodecInfo> {
     #[allow(unused_mut)]

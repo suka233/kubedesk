@@ -13,9 +13,9 @@ use std::{
 };
 #[cfg(target_os = "macos")]
 use std::{
-    sync::{OnceLock, mpsc},
+    sync::{Condvar, OnceLock},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(kd_dav1d)]
@@ -108,19 +108,18 @@ fn is_virtual_machine() -> bool {
     })
 }
 
+#[cfg(target_os = "macos")]
+static ENCODERS: Probe<Vec<CodecInfo>> = Probe::new("encoders");
+#[cfg(target_os = "macos")]
+static DECODERS: Probe<Vec<CodecInfo>> = Probe::new("decoders");
+
 pub(crate) fn encoders() -> Vec<CodecInfo> {
     #[cfg(target_os = "macos")]
     {
-        static ENCODERS: OnceLock<Vec<CodecInfo>> = OnceLock::new();
-        ENCODERS
-            .get_or_init(|| {
-                if is_virtual_machine() {
-                    tracing::info!("VideoToolbox encoders are disabled in a virtual machine");
-                    return Vec::new();
-                }
-                probe_on_worker("encoders", PROBE_TIMEOUT, probe_encoders)
-            })
-            .clone()
+        if is_virtual_machine() {
+            return Vec::new();
+        }
+        ENCODERS.get(PROBE_TIMEOUT, probe_encoders)
     }
     #[cfg(target_os = "ios")]
     probe_encoders()
@@ -129,109 +128,170 @@ pub(crate) fn encoders() -> Vec<CodecInfo> {
 pub(crate) fn decoders() -> Vec<CodecInfo> {
     #[cfg(target_os = "macos")]
     {
-        static DECODERS: OnceLock<Vec<CodecInfo>> = OnceLock::new();
-        DECODERS
-            .get_or_init(|| {
-                if is_virtual_machine() {
-                    tracing::info!("VideoToolbox decoders are disabled in a virtual machine");
-                    return Vec::new();
-                }
-                probe_on_worker("decoders", PROBE_TIMEOUT, probe_decoders)
-            })
-            .clone()
+        if is_virtual_machine() {
+            return Vec::new();
+        }
+        DECODERS.get(PROBE_TIMEOUT, probe_decoders)
     }
     #[cfg(target_os = "ios")]
     probe_decoders()
 }
 
+/// Whether the encoder probe has an answer that will not change.
+#[cfg(target_os = "macos")]
+pub(crate) fn encoders_probed() -> bool {
+    is_virtual_machine() || ENCODERS.result.get().is_some()
+}
+
+/// Whether the decoder probe has an answer that will not change.
+#[cfg(target_os = "macos")]
+pub(crate) fn decoders_probed() -> bool {
+    is_virtual_machine() || DECODERS.result.get().is_some()
+}
+
+/// Starts both probes without waiting for them.
+#[cfg(target_os = "macos")]
+pub(crate) fn start_probes() {
+    if is_virtual_machine() {
+        tracing::info!("VideoToolbox is disabled in a virtual machine");
+        return;
+    }
+    ENCODERS.start(probe_encoders);
+    DECODERS.start(probe_decoders);
+}
+
 #[cfg(target_os = "macos")]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// A capability query that runs once per process on its own thread.
+///
+/// A busy computer can delay the answer past what callers may wait for, counted
+/// from the start of the query. They go on without it, and the late answer
+/// still serves the next one.
 #[cfg(target_os = "macos")]
-fn probe_on_worker<T: Default + Send + 'static>(
-    direction: &'static str,
-    timeout: Duration,
-    probe: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    // Initializing either side can open a VideoToolbox session. Keep these
-    // probes serialized and leave any stalled native call on its own thread.
-    static PROBE: Mutex<()> = Mutex::new(());
-    let (send, result) = mpsc::channel();
-    if let Err(error) = thread::Builder::new()
-        .name(format!("videotoolbox-{direction}-probe"))
-        .spawn(move || {
-            let _probe = PROBE.lock().expect("VideoToolbox probe lock poisoned");
-            let _ = send.send(probe());
-        })
-    {
-        tracing::warn!(direction, %error, "could not start VideoToolbox capability probe");
-        return T::default();
-    }
-    match result.recv_timeout(timeout) {
-        Ok(codecs) => codecs,
-        Err(error) => {
-            tracing::warn!(direction, %error, "VideoToolbox capability probe failed");
-            T::default()
+struct Probe<T> {
+    name: &'static str,
+    started: Mutex<Option<Instant>>,
+    finished: Condvar,
+    result: OnceLock<T>,
+}
+
+#[cfg(target_os = "macos")]
+impl<T: Clone + Default + Send + Sync + 'static> Probe<T> {
+    const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            started: Mutex::new(None),
+            finished: Condvar::new(),
+            result: OnceLock::new(),
         }
+    }
+
+    fn start(&'static self, probe: impl FnOnce() -> T + Send + 'static) {
+        // Initializing either side can open a VideoToolbox session, so the
+        // probes run one at a time.
+        static SERIAL: Mutex<()> = Mutex::new(());
+        let mut started = self.started.lock().expect("probe lock poisoned");
+        if started.is_some() {
+            return;
+        }
+        match thread::Builder::new()
+            .name(format!("videotoolbox-{}-probe", self.name))
+            .spawn(move || {
+                let result = {
+                    let _serial = SERIAL.lock().expect("VideoToolbox probe lock poisoned");
+                    probe()
+                };
+                let _started = self.started.lock().expect("probe lock poisoned");
+                let _ = self.result.set(result);
+                self.finished.notify_all();
+            }) {
+            Ok(_) => *started = Some(Instant::now()),
+            Err(error) => {
+                tracing::warn!(probe = self.name, %error, "could not start VideoToolbox capability probe");
+            }
+        }
+    }
+
+    fn get(&'static self, timeout: Duration, probe: impl FnOnce() -> T + Send + 'static) -> T {
+        if let Some(result) = self.result.get() {
+            return result.clone();
+        }
+        self.start(probe);
+        let started = self.started.lock().expect("probe lock poisoned");
+        let left = started.map_or(Duration::ZERO, |at| timeout.saturating_sub(at.elapsed()));
+        drop(
+            self.finished
+                .wait_timeout_while(started, left, |_| self.result.get().is_none())
+                .expect("probe lock poisoned"),
+        );
+        self.result.get().cloned().unwrap_or_else(|| {
+            tracing::warn!(
+                probe = self.name,
+                "VideoToolbox capability probe has not answered yet"
+            );
+            T::default()
+        })
     }
 }
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]
-fn stalled_probe_returns_before_the_worker() {
-    let (release, blocked) = mpsc::channel();
-    let (finished, completion) = mpsc::channel();
-    let codecs = probe_on_worker("test", Duration::from_millis(20), move || {
+fn a_late_probe_answer_serves_the_next_caller() {
+    static PROBE: Probe<Vec<CodecInfo>> = Probe::new("test");
+    let found = vec![CodecInfo {
+        kind: CodecKind::H264,
+        hardware: true,
+    }];
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let answer = found.clone();
+    let early = PROBE.get(Duration::from_millis(20), move || {
         blocked.recv().unwrap();
-        finished.send(()).unwrap();
-        vec![CodecInfo {
-            kind: CodecKind::H264,
-            hardware: true,
-        }]
+        answer
     });
-    assert!(codecs.is_empty());
+    assert!(early.is_empty());
+
     release.send(()).unwrap();
-    completion.recv_timeout(PROBE_TIMEOUT).unwrap();
+    let again = || panic!("the probe must run only once");
+    assert_eq!(PROBE.get(Duration::from_secs(60), again), found);
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) fn app_stage_limit(kind: CodecKind) -> Option<(u32, u32)> {
-    static AVC: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    static HEVC: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    static AV1: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    let cache = match kind {
+    static AVC: Probe<Option<(u32, u32)>> = Probe::new("avc-stage");
+    static HEVC: Probe<Option<(u32, u32)>> = Probe::new("hevc-stage");
+    static AV1: Probe<Option<(u32, u32)>> = Probe::new("av1-stage");
+    let limit = match kind {
         CodecKind::H264 => &AVC,
         CodecKind::H265 => &HEVC,
         CodecKind::Av1 => &AV1,
         _ => return None,
     };
-    *cache.get_or_init(|| {
-        probe_on_worker("application stage", PROBE_TIMEOUT, move || {
-            // Exercise the actual hardware session with the stage's encoder settings.
-            [
-                (4096, 2304),
-                (3840, 2160),
-                (2560, 1440),
-                (1920, 1080),
-                (1280, 720),
-            ]
-            .into_iter()
-            .find(|&(width, height)| {
-                Encoder::new(
-                    CodecInfo {
-                        kind,
-                        hardware: true,
-                    },
-                    EncoderConfig {
-                        width,
-                        height,
-                        framerate: 60,
-                        text_content: true,
-                        ..Default::default()
-                    },
-                )
-                .is_ok()
-            })
+    limit.get(PROBE_TIMEOUT, move || {
+        // Exercise the actual hardware session with the stage's encoder settings.
+        [
+            (4096, 2304),
+            (3840, 2160),
+            (2560, 1440),
+            (1920, 1080),
+            (1280, 720),
+        ]
+        .into_iter()
+        .find(|&(width, height)| {
+            Encoder::new(
+                CodecInfo {
+                    kind,
+                    hardware: true,
+                },
+                EncoderConfig {
+                    width,
+                    height,
+                    framerate: 60,
+                    text_content: true,
+                    ..Default::default()
+                },
+            )
+            .is_ok()
         })
     })
 }

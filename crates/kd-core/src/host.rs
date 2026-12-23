@@ -1123,6 +1123,8 @@ impl Node {
             active: self.hosting.clone(),
             resumable: self.resumable.clone(),
         };
+        #[cfg(feature = "screen")]
+        kd_codec::start_probes();
         let workspace_started = std::time::Instant::now();
         #[cfg(all(feature = "workspace", any(target_os = "macos", target_os = "windows")))]
         let workspace =

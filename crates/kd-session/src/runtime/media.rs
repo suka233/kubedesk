@@ -130,15 +130,44 @@ pub struct DesktopEncode {
     pub capture_to_encode: Option<Duration>,
 }
 
+/// Codecs kept for the process once the hardware probe has answered.
+struct ProbedCodecs {
+    known: OnceLock<Vec<CodecKind>>,
+    /// What sessions use while a busy computer has not answered yet.
+    interim: OnceLock<Vec<CodecKind>>,
+}
+
+impl ProbedCodecs {
+    const fn new() -> Self {
+        Self {
+            known: OnceLock::new(),
+            interim: OnceLock::new(),
+        }
+    }
+
+    fn get(&self, probed: impl Fn() -> bool, codecs: impl Fn() -> Vec<CodecKind>) -> &[CodecKind] {
+        if let Some(known) = self.known.get() {
+            return known;
+        }
+        let found = codecs();
+        if probed() {
+            // The answer may have arrived after `found` was read.
+            self.known.get_or_init(codecs)
+        } else {
+            self.interim.get_or_init(|| found)
+        }
+    }
+}
+
 /// Uses the codecs compiled into kd-codec.
 pub struct RegistryEncoderFactory;
 #[async_trait::async_trait(?Send)]
 impl EncoderFactory for RegistryEncoderFactory {
     fn available(&self) -> &[CodecKind] {
-        // Probing creates native encoder sessions, so it runs once per process.
-        static ENCODERS: OnceLock<Vec<CodecKind>> = OnceLock::new();
-        ENCODERS
-            .get_or_init(|| advertised(&kd_codec::available_encoders(), true, &DESKTOP_PREFERENCE))
+        static ENCODERS: ProbedCodecs = ProbedCodecs::new();
+        ENCODERS.get(kd_codec::encoders_probed, || {
+            advertised(&kd_codec::available_encoders(), true, &DESKTOP_PREFERENCE)
+        })
     }
     fn create(
         &self,
@@ -659,8 +688,10 @@ pub fn advertise_cursor_follow(hello: &mut Hello) {
     }
 }
 fn viewer_decoders() -> &'static [CodecKind] {
-    static DECODERS: OnceLock<Vec<CodecKind>> = OnceLock::new();
-    DECODERS.get_or_init(|| viewer_codecs(&kd_codec::available_decoders(), local_platform()))
+    static DECODERS: ProbedCodecs = ProbedCodecs::new();
+    DECODERS.get(kd_codec::decoders_probed, || {
+        viewer_codecs(&kd_codec::available_decoders(), local_platform())
+    })
 }
 
 /// Advertises actual decoder support and explicit viewer permission requests.
@@ -1051,6 +1082,36 @@ impl DisplayMap {
 #[cfg(test)]
 mod capability_tests {
     use super::*;
+
+    #[test]
+    fn hardware_codecs_found_late_replace_the_interim_list() {
+        use std::cell::Cell;
+
+        let codecs = ProbedCodecs::new();
+        let answered = Cell::new(false);
+        let list = || {
+            if answered.get() {
+                vec![CodecKind::H264, CodecKind::Vp9]
+            } else {
+                vec![CodecKind::Vp9]
+            }
+        };
+        assert_eq!(codecs.get(|| answered.get(), list), [CodecKind::Vp9]);
+        answered.set(true);
+        assert_eq!(
+            codecs.get(|| answered.get(), list),
+            [CodecKind::H264, CodecKind::Vp9]
+        );
+
+        // The answer arrives between reading the list and asking whether it is final.
+        let codecs = ProbedCodecs::new();
+        answered.set(false);
+        let probed = || {
+            answered.set(true);
+            true
+        };
+        assert_eq!(codecs.get(probed, list), [CodecKind::H264, CodecKind::Vp9]);
+    }
 
     #[test]
     fn app_view_advertisement_requires_video() {
