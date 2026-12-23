@@ -142,6 +142,7 @@ void main() {
     });
 
     testWidgets('pinned entries stay first even if the data arrives unsorted', (tester) async {
+      await createConnectEnv(tester);
       final now = DateTime.now();
       KubeDeskClient.instance = BareClient([
         RecentConnection(
@@ -176,6 +177,7 @@ void main() {
 
   group('without the operations', () {
     testWidgets('a client that cannot store aliases or pins hides them', (tester) async {
+      await createConnectEnv(tester);
       KubeDeskClient.instance = BareClient([
         RecentConnection(
           peerId: 'office-pc',
