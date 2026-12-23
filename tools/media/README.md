@@ -62,6 +62,10 @@ python3 tools/media/build.py --only web-connect
 | `phone-app-short` | `phone-app-short` | The same in 8 seconds without turning the phone, as a README WebP |
 | `takeover` | `takeover` | 16:10 video at 30 fps on a stage: a PC at work still uses an app of the Mac at home, the phone, connected with the fixed password, takes over after one question, the PC is told who disconnected it, and the app goes on on the phone |
 | `takeover-short` | `takeover-short` | The same in 8 seconds from the list of apps on, as a README WebP |
+| `phone-switch` | `phone-switch` | 16:10 video at 30 fps on a stage: a phone held sideways is connected to a Mac, a front desk computer and a server, a finger ticks an entry on the Mac, the switch button and a card bring the front desk to the phone and a visitor is checked in, then the same way back to the Mac, where the entry is still ticked |
+| `phone-switch-short` | `phone-switch-short` | The same in 8 seconds, starting with the switch button, as a README WebP |
+| `phone-resume` | `phone-resume` | 16:10 video at 30 fps on a stage: a phone writes a speech on a Mac, a message takes it to a chat, a clock runs on by five minutes and the connection is lost, back in the app the session is restored without a password, and the text goes on in the same line |
+| `phone-resume-short` | `phone-resume-short` | The same in 8 seconds, starting with the message, as a README WebP |
 | `admin-console` | `admin-console` | PNG: the device list in a browser frame |
 | `agent-interface` | `agent-interface` | 4:3 video: agent access on the host, paused by local input |
 | `platform-desktop`, `mobile-home`, `web-connect`, `admin` | `platforms`, `admin-console` | Source captures for the two composite images; they stay at native size |

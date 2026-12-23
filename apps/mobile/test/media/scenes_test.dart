@@ -13,6 +13,8 @@ import '../../../desktop/test/media/recorder.dart';
 import 'admin_qr_scene.dart';
 import 'mobile_touch_scene.dart';
 import 'phone_app_scene.dart';
+import 'phone_resume_scene.dart';
+import 'phone_switch_scene.dart';
 import 'scroll_bar_scene.dart';
 import 'takeover_scene.dart';
 
@@ -22,6 +24,8 @@ void main() {
   registerMobileScrollBarScenes();
   registerPhoneAppScenes();
   registerTakeoverScenes();
+  registerPhoneSwitchScenes();
+  registerPhoneResumeScenes();
   mediaScene(
     'mobile-home',
     const MediaSpec(
