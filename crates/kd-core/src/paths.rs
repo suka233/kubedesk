@@ -836,6 +836,124 @@ mod tests {
         server.shutdown().await.unwrap();
     }
 
+    /// The relay that replaces a lost direct path comes with its own record on the server.
+    #[tokio::test]
+    async fn a_session_that_moved_to_a_relay_ends_both_of_its_records() {
+        let exercise = async {
+            let directory = tempfile::tempdir().unwrap();
+            let config = kd_server::Config {
+                data_dir: directory.path().join("server"),
+                http_listen: "127.0.0.1:0".parse().unwrap(),
+                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+                public_url: "http://127.0.0.1:0".into(),
+                ..Default::default()
+            };
+            kd_server::create_admin(&config, "example-admin".into(), "example-password".into())
+                .await
+                .unwrap();
+            let server = kd_server::start(config).await.unwrap();
+            let address = format!("http://{}", server.http_addr);
+            let node = |name| {
+                Node::new(crate::NodeConfig {
+                    data_dir: Some(directory.path().join(name)),
+                    listen: "127.0.0.1:0".parse().unwrap(),
+                    server: Some(address.clone()),
+                    ..Default::default()
+                })
+                .unwrap()
+            };
+            let (device, controller) = (node("device"), node("controller"));
+            let mut host = device
+                .host(crate::HostConfig {
+                    id: Some("device-records".into()),
+                    approval: crate::Approval::Auto,
+                    pattern: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let config = crate::ConnectConfig {
+                path: ConnectionPath::DirectOnly,
+                permissions: vec![crate::Permission::Chat],
+                ..Default::default()
+            };
+            let mut session = controller.connect("device-records", config).await.unwrap();
+            let direct = session.session_id().to_owned();
+            assert_eq!(session.server_session_id().as_ref(), Some(&direct));
+
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let login: serde_json::Value = http
+                .post(format!("{address}/api/v1/auth/login"))
+                .json(&serde_json::json!({"username": "example-admin", "password": "example-password"}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let record = async |id: &str| {
+                let sessions: serde_json::Value = http
+                    .get(format!("{address}/api/v1/sessions"))
+                    .bearer_auth(login["access_token"].as_str().unwrap())
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                let items = sessions["items"].as_array().unwrap();
+                items.iter().find(|item| item["id"] == id).unwrap().clone()
+            };
+            let ended = async |id: &str| {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let record = record(id).await;
+                        if !record["ended_at"].is_null() {
+                            break record;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("the server still lists the session as open")
+            };
+            assert_eq!(record(&direct).await["path"], "direct");
+
+            // Take the same steps as a controller that lost its direct path.
+            let recovery = {
+                let recoveries = controller.recoveries.lock().unwrap();
+                recoveries.values().next().unwrap().handle.clone()
+            };
+            let control = controller.server_control().await.unwrap();
+            let plan = control
+                .connect_request("device-records", Vec::new())
+                .await
+                .unwrap();
+            let link = control
+                .relay_bind(&plan.token, PeerRole::Controller)
+                .await
+                .unwrap();
+            recovery
+                .initiate(link, PathPreference::Relay)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // Administrators end the running session through its first record.
+            assert!(record(&direct).await["ended_at"].is_null());
+
+            session.close().await.unwrap();
+            ended(&plan.session_id).await;
+            assert_eq!(ended(&direct).await["path"], "direct");
+            host.stop().await.unwrap();
+            server.shutdown().await.unwrap();
+        };
+        let local = tokio::task::LocalSet::new();
+        tokio::time::timeout(Duration::from_secs(40), local.run_until(exercise))
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn off_subnet_probe_only_replaces_the_relay_when_measured_faster() {
         let directory = tempfile::tempdir().unwrap();

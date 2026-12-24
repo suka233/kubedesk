@@ -3031,6 +3031,11 @@ async fn run_host(
         #[cfg(not(feature = "assist"))]
         return Err(kd_session::Error::PermissionDenied.into());
     }
+    let first_id = hosted
+        .server_id
+        .lock()
+        .expect("server session ID poisoned")
+        .clone();
     let traffic = candidate.session.traffic();
     let path = if candidate.path.direct_route().is_some() {
         "direct"
@@ -4015,27 +4020,31 @@ async fn run_host(
         .clone();
     drop(hosted);
     if let Some(server_id) = server_id {
-        let path = if server_id == session_id {
-            path
-        } else {
-            "relay"
-        };
         let control = match control {
             Some(control) => Some(control),
             None => node.control.lock().await.clone(),
         };
-        if let Some(control) = control
-            && let Err(error) = control
-                .report_session(kd_proto::v1::SessionReport {
-                    session_id: server_id,
-                    ended: true,
-                    path: path.into(),
-                    bytes: traffic.total_bytes().min(i64::MAX as u64),
-                    ..Default::default()
-                })
-                .await
-        {
-            tracing::debug!(%error, "session end report unavailable");
+        // A relay that took over the session has its own record. The first one stayed open for
+        // administrators to find the session by.
+        let relayed = first_id.as_ref() != Some(&server_id);
+        let records = [
+            first_id.map(|id| (id, path)),
+            relayed.then_some((server_id, "relay")),
+        ];
+        for (session_id, path) in records.into_iter().flatten() {
+            if let Some(control) = &control
+                && let Err(error) = control
+                    .report_session(kd_proto::v1::SessionReport {
+                        session_id,
+                        ended: true,
+                        path: path.into(),
+                        bytes: traffic.total_bytes().min(i64::MAX as u64),
+                        ..Default::default()
+                    })
+                    .await
+            {
+                tracing::debug!(%error, "session end report unavailable");
+            }
         }
     }
     result
