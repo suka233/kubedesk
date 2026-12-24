@@ -1279,7 +1279,16 @@ async fn flow_driver(inner: Arc<Inner>, flow: Arc<Flow>, mut bindings: mpsc::Rec
                         else if flow.id == 0 && path.confirm_by.is_some() && *inner.control_generation.borrow() < generation {
                             inner.disconnected(generation, "replacement overlay control stream failed before confirmation");
                         }
-                        else { flow.fail(); break; }
+                        else {
+                            // A peer that moves to another path drops its streams on this one,
+                            // which can arrive before the new path does.
+                            tokio::select! {
+                                _ = changed.changed() => {}
+                                _ = path.link.closed() => inner.disconnected(generation, "physical link closed during stream I/O"),
+                                _ = stopped.changed() => break,
+                                _ = tokio::time::sleep(HANDSHAKE_TIMEOUT) => { flow.fail(); break; }
+                            }
+                        }
                     },
                     Ok(()) => break,
                 }
@@ -1591,6 +1600,44 @@ mod tests {
             assert!(result.is_err());
         }
         controller.stop().await;
+    }
+
+    /// The peer drops its streams on the old path before this side knows the new one.
+    #[tokio::test(start_paused = true)]
+    async fn channels_survive_a_peer_that_moves_first() {
+        let (a, b) = kd_testkit::memory_link_pair(Default::default()).unwrap();
+        let (control_a, control_b) = tokio::join!(a.open_stream(), b.accept_stream());
+        let old: Arc<dyn Link> = Arc::from(b);
+        let start = |link, role, control: kd_transport::Result<_>| {
+            let (id, key) = ([1; 32], b"test recovery material");
+            let control = control.unwrap();
+            MigratingLink::new(link, role, id, key, control, PathPreference::Relay, None).unwrap()
+        };
+        let (controller, _send_a, _recv_a) = start(Arc::from(a), Role::Controller, control_a);
+        let (device, _send_b, _recv_b) = start(old.clone(), Role::Device, control_b);
+        let (mut send, _reply) = controller.open_stream().await.unwrap();
+        send.write_all(b"before").await.unwrap();
+        let (_answer, mut recv) = device.accept_stream().await.unwrap();
+        let mut text = [0; 6];
+        recv.read_exact(&mut text).await.unwrap();
+
+        let (a, b) = kd_testkit::memory_link_pair(Default::default()).unwrap();
+        // The old link stays open for as long as its close is on the way.
+        device.inner.path.send_modify(|path| {
+            path.link = Arc::from(b);
+            path.generation = 1;
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let link = Arc::from(a);
+        controller
+            .inner
+            .install(link, 1, PathPreference::Lan)
+            .unwrap();
+        send.write_all(b"after!").await.unwrap();
+        recv.read_exact(&mut text).await.unwrap();
+        assert_eq!(&text, b"after!");
+        drop(old);
+        tokio::join!(controller.stop(), device.stop());
     }
 
     #[test]
