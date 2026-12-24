@@ -4,9 +4,11 @@
 
 KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-end encryption. Control other computers, let others control yours, and run the server yourself.
 
-> **New: nearby devices.** The computers, tablets and phones on your desk now work together. Share one keyboard and mouse between your computers, use a tablet or phone as a second screen, or cast your screen to the device next to you. All three are under Nearby devices in the desktop app.
+> **New in 0.4.0: leave your desk and carry on from your phone.** An Android phone can open a single app of a Mac, take over a session that is still open on another computer, and stay connected to several computers and switch between them. Leave to answer a message, and the session comes back by itself. See [Control from your phone](#control-from-your-phone).
 
-![Keyboard and mouse sharing: a Windows PC and a Mac side by side with one keyboard and mouse. The pointer leaves the right edge of the Windows screen and comes in on the Mac, text typed on the keyboard appears in a note on the Mac, and the pointer goes back.](docs/media/kvm-short.en.webp)
+![One Mac app on the phone: a Mac on the left and a phone on the right. With the whole desktop on the phone the text is tiny; after Notes is picked from the app list, its window moves to a screen on the Mac that nobody sees and fills the phone. When the keyboard comes up, the picture moves up with it, and the line being typed stays in sight.](docs/media/phone-app-short.en.webp)
+
+An illustrated demo, not a screen recording.
 
 <!-- Badges: add the CI, release and license badges here once the repository is public. -->
 
@@ -22,6 +24,8 @@ KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-
 
 **One keyboard and mouse for several computers.** Put up to four computers in a group and arrange their screens the way they stand on your desk. Move the pointer over an edge and it carries on at the computer next to it, and the keyboard goes along; move it back and both are yours again. Only the keyboard and mouse travel, not the picture, so the computers need a direct connection, on the same network. Windows PCs and Macs can hand over their keyboard and mouse; a Linux computer can only receive them for now. A Mac asks for the Accessibility permission, and for Input Monitoring before it hands over its own.
 
+![Keyboard and mouse sharing: a Windows PC and a Mac side by side with one keyboard and mouse. The pointer leaves the right edge of the Windows screen and comes in on the Mac, text typed on the keyboard appears in a note on the Mac, and the pointer goes back.](docs/media/kvm-short.en.webp)
+
 **A tablet or phone as a second screen.** A Windows PC or a Mac can use an Android tablet or phone, or another computer running KubeDesk, as an extra screen on any side. Drag a window across the edge and work with it there: tap to click, drag, and scroll with two fingers. A Mac needs macOS 14 or later and has to allow virtual displays under Settings › Host security. A Windows PC needs the KubeDesk virtual display driver, which you install from the app the first time you use this. The installation creates a certificate on that computer to sign the driver, deletes its private key right away, and removes the certificate again when you remove the driver.
 
 ![A tablet as a second screen: the tablet shows its cast code, the Mac adds it as a screen to the right, a window is dragged across the edge onto the tablet and scrolled there with two fingers.](docs/media/second-screen-short.en.webp)
@@ -33,6 +37,8 @@ KubeDesk (积木远程 in Chinese) is an open-source remote desktop with end-to-
 ### Remote apps (preview)
 
 On Windows or on a Mac, use an app of another Mac as a window of your own, like Windows RemoteApp but for the apps of a Mac, such as WeChat, a browser or Claude Code signed in on that Mac. Each window opens on your desktop, so you can move it, resize it and put it next to your other windows, and the Mac's own screen stays as it was. The controlled computer must be a Mac (macOS 14 or later), and it has to allow virtual displays first, under Settings › Host security.
+
+It works from an Android phone too, where one app fills the whole screen; see [Control from your phone](#control-from-your-phone). On a computer, the control at the top of the window can [shrink to a thin bar](https://desk.usekube.com/en/#remote-app-bar) that leaves the title visible.
 
 ![Remote apps: a Windows PC on the left and the Mac it controls on the right. A browser is opened as a second remote app, and its window appears on Windows next to the Notes window, while on the Mac both apps sit on hidden stage screens that are not on its own display.](docs/media/remote-app-short.en.webp)
 
@@ -48,7 +54,7 @@ The controlled Mac gets a virtual screen as large as your window. The windows on
 
 When you open a server's admin console from outside the network, the page shows only a QR code, with no password sign-in. Scan it with the KubeDesk phone app, signed in as an administrator. The phone shows the IP address and browser that asked, and warns that if you approve, this browser can manage the whole server for 30 minutes. You confirm twice, and then the browser enters the console. The code is valid for two minutes and works once, and after 30 minutes a new scan is needed.
 
-"Outside the network" means outside the server's allowed list, which by default is the server itself and the usual private networks. The approving phone has to be signed in as an administrator, either on your private network or with two-step verification. The server program does this by itself, so a server you host yourself works the same way; see "Administrator sign-in" in the self-hosting guide.
+"Outside the network" means outside the server's allowed list, which by default is the server itself and the usual private networks. The approving phone has to be signed in as an administrator, either on your private network or with two-step verification. The server program does this by itself, so a server you host yourself works the same way; see "Admin console" in the self-hosting guide.
 
 ![Opened from outside the network, the admin console shows only a QR code; the phone app scans it, shows the requesting IP and browser, and the browser gets in only after approval.](docs/media/admin-qr-short.en.webp)
 
@@ -76,6 +82,22 @@ The phone app controls your computers with a trackpad mode or a direct-touch mod
 
 ![The phone app controlling a computer: trackpad mode, direct touch and the workspace view.](docs/media/mobile-touch.en.gif)
 
+The next four are new in 0.4.0, and need that version on both the phone and the computer.
+
+**Open just one Mac app (preview).** Choose "Open app" in the Mac's menu on the home page, or "Apps" in the session toolbar. The app is laid out to fit the phone and fills its screen, as in the animation at the top of this page. Turn the phone sideways and the app gets wider; while you type, the picture follows the cursor, so the keyboard never covers it. The Mac needs the same things as for remote apps above.
+
+**Take over a session that is open elsewhere.** If another computer is using a remote app or window matching, the phone tells you who it is as soon as it connects. Press "Take over" and they are disconnected and it is yours; choose "Use together" to leave them connected. You need to connect with the computer's fixed password, or be signed in on the phone to the account that owns it (the server needs 0.4.0 too), and have keyboard and mouse permission.
+
+![Taking over: the front desk computer at the office still has Notes from the Mac at home open. The phone connects to that Mac and sees that the front desk computer is using it; after Notes is picked in the app list and "Take over and open" is confirmed, the front desk computer shows that its session has ended, and Notes opens on the phone.](docs/media/takeover-short.en.webp)
+
+**Stay connected to several computers.** A phone can be connected to up to 4 computers at once. Press "Switch session" in the session toolbar to change to another one, or hold it to go straight back to the previous one. The ones you are not looking at pause picture and sound, and going back to the home page does not disconnect them.
+
+![Switching: one phone held sideways is connected to a MacBook, a front desk computer and a server. The phone shows a to-do list on the Mac; the front desk computer is picked under "Switch session" and a delivery is checked in there, and back on the Mac the to-do list is just as it was left.](docs/media/phone-switch-short.en.webp)
+
+The two clips above are illustrated demos, not screen recordings.
+
+**Leave and come back.** If the connection drops while the phone is in another app, come back to KubeDesk within 10 minutes and it reconnects by itself, with no password to type. It works only for the same phone and once for each lost connection, and not if the other side disconnected you. [Watch the demo on the website](https://desk.usekube.com/en/#phone-resume).
+
 **A scroll bar made for thumbs.** In trackpad mode, dragging one finger across the picture only moves the cursor, so the page stays put. Scrolling starts only on the bar along the right edge: flick it and the page glides on, in the window under the cursor. The arrows at each end nudge it a little with a tap, and keep it scrolling, faster and faster, while held.
 
 ![A phone held sideways controlling a computer: dragging one finger over the picture only moves the cursor; a flick on the scroll bar at the right edge sends a long document gliding through several screens; tapping the down arrow nudges it a little, and holding it keeps it scrolling.](docs/media/mobile-scrollbar-short.en.webp)
@@ -95,7 +117,10 @@ This is a real recording, not an interface mock-up. On the left is the web contr
 ## More features
 
 - **Connection:** picks a LAN connection, a hole-punched direct connection or a relay automatically. LAN discovery finds computers on your local network. QUIC is the default, with WebSocket as the fallback.
-- **Remote desktop:** multiple monitors, tiled in one window or one window per monitor. Tabs and windows. Clipboard sync for text, images and files, and file transfer. Remote audio. Privacy mode on Windows, which blacks out the local screen of the controlled computer. Session recording, from the session toolbar or the [command line](crates/kd-cli/README.md#assistance-commands), saves files an ordinary player can open: WebM for VP8, VP9 and AV1, fragmented MP4 for H.264 and H.265, with the video and any remote audio kept in their original compression. Automatic reconnect after lock, sign-out and restart. Remote terminal, port forwarding and remote wake.
+- **Remote desktop:** multiple monitors, tiled in one window or one window per monitor. Tabs and windows; on Windows, the title bar and the tab bar are one row. Clipboard sync for text, images and files, and file transfer. Remote audio. Privacy mode on Windows, which blacks out the local screen of the controlled computer. Session recording, from the session toolbar or the [command line](crates/kd-cli/README.md#assistance-commands), saves files an ordinary player can open: WebM for VP8, VP9 and AV1, fragmented MP4 for H.264 and H.265, with the video and any remote audio kept in their original compression. Automatic reconnect after lock, sign-out and restart. Remote terminal, port forwarding and remote wake.
+- **The system's Remote Desktop:** from Windows or a Mac, open a Windows computer under My devices with the system's own Remote Desktop. The connection runs through KubeDesk's encrypted channel, so that computer needs no public address. It has to have Remote Desktop on, and an administrator has to turn on Policies › Permissions › Port forwarding in the admin console first, which is off by default; a Mac also needs Windows App from Microsoft. [Watch the demo on the website](https://desk.usekube.com/en/#desktop-rdp).
+- **A thin bar for remote apps:** the island at the top of a remote app window can become a thin bar. Point at it to expand it; its colour and shape change on a poor connection. Choose it under Settings › Remote apps.
+- **A sign that you are being controlled:** for as long as someone is connected to this computer, the tab bar says "Being controlled". Click it to see who it is and for how long, and to disconnect them.
 - **Controlling a Mac (experimental):** add a virtual display on the controlled Mac and switch to it. The controlled Mac has to allow it first; see "Match window size" above.
 - **Agent interface (optional):** a computer can choose to let AI agents operate it, over the MCP protocol. The agent pauses automatically when a person takes over.
 
@@ -105,7 +130,7 @@ This is a real recording, not an interface mock-up. On the left is the web contr
 | --- | --- | --- |
 | Windows | Desktop app; remote apps of a Mac (preview) | Desktop app |
 | macOS (Apple silicon and Intel) | Desktop app; remote apps of another Mac (preview) | Desktop app; virtual displays and window matching are experimental, remote apps are a preview |
-| Android | App | Experimental |
+| Android | App; a single app of a Mac (preview) | Experimental |
 | iOS | Coming soon | No |
 | Linux desktop app (x86_64, arm64) | Desktop app, on X11 and Wayland desktops | GNOME Wayland (through the desktop's remote desktop permission) and X11 desktops; background service with the `.deb` |
 | Linux command line | Command line | X11 desktops, and the command line |
