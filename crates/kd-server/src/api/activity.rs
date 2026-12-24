@@ -23,6 +23,9 @@ use tokio::time::Instant;
 
 const TERMINATION_GRACE: Duration = Duration::from_secs(3);
 const RECONCILIATION_GRACE: Duration = Duration::from_secs(10 * 60);
+/// How long a session has to find another path after its relay closed.
+const RELAY_GRACE: Duration = Duration::from_secs(30);
+const RELAY_ENDED: &str = "relay_ended";
 
 struct PendingSession {
     device_key: Vec<u8>,
@@ -405,12 +408,12 @@ async fn finish_one(
         End::Relay {
             shutting_down: true,
         } if state.platform.is_some() => ("server_shutdown", None),
-        End::Relay { .. } => ("relay_ended", None),
+        End::Relay { .. } => (RELAY_ENDED, None),
         End::Platform(operation) => ("platform", operation),
     };
     let mut tx = state.store.pool.begin().await?;
     let row = sqlx::query(
-        "SELECT tenant_id, device_id, started_at, ended_at, path, confirmed, bytes FROM sessions WHERE id = ?",
+        "SELECT tenant_id, device_id, device_key, started_at, ended_at, path, confirmed, bytes FROM sessions WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -431,9 +434,29 @@ async fn finish_one(
     let tenant_termination = live.is_some_and(|live| live.tenant_termination);
     let bytes = live.map_or(bytes, |live| bytes.max(live.bytes.load(Ordering::Relaxed)));
     let bytes = bytes.min(i64::MAX as u64) as i64;
+    let open = row.get::<Option<i64>, _>("ended_at").is_none();
+    // The session can outlive its relay, and the device reports the path that replaced it.
+    // Without its links, the record already belongs to a session that moved.
+    let relay_closed = matches!(
+        end,
+        End::Relay {
+            shutting_down: false
+        }
+    );
+    let survives = relay_closed && open && confirmed && !tenant_termination;
+    if survives && live.is_some() {
+        sessions.pending.insert(
+            id.to_owned(),
+            PendingSession {
+                device_key: row.get("device_key"),
+                deadline: Instant::now() + RELAY_GRACE,
+                reason: RELAY_ENDED,
+            },
+        );
+    }
     // A relay can close during the candidate race before the direct peer reports selection.
-    let finish = reason != "relay_ended" || confirmed || state.platform.is_none();
-    let first = finish && row.get::<Option<i64>, _>("ended_at").is_none();
+    let finish = !survives && (reason != RELAY_ENDED || confirmed || state.platform.is_none());
+    let first = finish && open;
     let tenant_id: &str = row.get("tenant_id");
     let ended = now();
     sqlx::query(
@@ -451,10 +474,10 @@ async fn finish_one(
         let terminated_by = match reason {
             "platform" => "platform",
             "administrator" => "tenant_admin",
-            "relay_ended" | "device_report" | "control_disconnected" if tenant_termination => {
+            RELAY_ENDED | "device_report" | "control_disconnected" if tenant_termination => {
                 "tenant_admin"
             }
-            "relay_ended" | "device_report" | "control_disconnected" => "peer",
+            RELAY_ENDED | "device_report" | "control_disconnected" => "peer",
             _ => "server",
         };
         let mut event = json!({
@@ -482,7 +505,7 @@ async fn finish_one(
         .await?;
     }
     tx.commit().await?;
-    if finish || row.get::<Option<i64>, _>("ended_at").is_some() {
+    if finish || !open {
         sessions.pending.remove(id);
     }
     sessions.close_links(id);
@@ -509,7 +532,7 @@ pub(crate) async fn report(
     let mut sessions = state.sessions.lock().await;
     let row = sqlx::query(
         "SELECT tenant_id, device_key, device_id, controller_device_id, controller_user_id,
-                agent_token_id, ended_at, confirmed, controller_ip, device_ip
+                agent_token_id, ended_at, path, confirmed, controller_ip, device_ip
          FROM sessions WHERE id = ?",
     )
     .bind(&report.session_id)
@@ -564,11 +587,17 @@ pub(crate) async fn report(
             json!({"session_id":report.session_id,"request_id":action.request_id,"method":action.method,"stage":action.stage,"detail":detail})).await?;
         return Ok(());
     }
-    // Relay accounting comes from forwarded bytes; devices cannot inflate it.
-    let bytes = if report.path == "direct" {
+    // Relay accounting comes from forwarded bytes; devices cannot inflate it. A platform
+    // accounts for them even when the session has left its relay.
+    let relayed = state.platform.is_some()
+        && row.get::<bool, _>("confirmed")
+        && row.get::<&str, _>("path") == "relay";
+    let path = if relayed { "relay" } else { &report.path };
+    let bytes = if path == "direct" {
         report.bytes
     } else {
-        0
+        let live = sessions.links.get(&report.session_id);
+        live.map_or(0, |live| live.bytes.load(Ordering::Relaxed))
     };
     if row.get::<Option<i64>, _>("ended_at").is_none() {
         let update = sqlx::query(
@@ -576,7 +605,7 @@ pub(crate) async fn report(
                  bytes = CASE WHEN bytes < ?2 THEN ?2 ELSE bytes END
              WHERE id = ?3 AND tenant_id = ?4 AND ended_at IS NULL",
         )
-        .bind(&report.path)
+        .bind(path)
         .bind(bytes as i64)
         .bind(&report.session_id)
         .bind(tenant_id);
@@ -612,10 +641,21 @@ pub(crate) async fn report(
             End::Reason("device_report"),
         )
         .await?;
-    } else if report.path == "direct"
-        && let Ok(token) = session_token(&report.session_id)
-    {
-        state.relays.lock().await.cancel(&token);
+    } else if report.path == "direct" {
+        let id = &report.session_id;
+        if relayed {
+            sessions.close_links(id);
+        }
+        if sessions
+            .pending
+            .get(id)
+            .is_some_and(|pending| pending.reason == RELAY_ENDED)
+        {
+            sessions.pending.remove(id);
+        }
+        if let Ok(token) = session_token(id) {
+            state.relays.lock().await.cancel(&token);
+        }
     }
     Ok(())
 }

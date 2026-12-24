@@ -57,8 +57,9 @@ Session entries contain `id`, `tenant_id`, `controller_device_id`,
 `controller_user`, `device_id`, `path`, `confirmed`, `started_at`, `ended_at`,
 `bytes`, `controller_ip`, and `device_ip`. The path is `direct` or `relay`.
 The controlled peer's path report confirms the selection. The byte count
-measures server-forwarded relay payload. An active session has
-`ended_at: null`.
+measures server-forwarded relay payload. A session that continues over a
+direct path after its relay closes stays active, and its path and byte count
+still describe the relay. An active session has `ended_at: null`.
 
 ## Bans and limits
 

@@ -71,9 +71,11 @@ impl Drop for RouteGuard {
     }
 }
 
-type HostedSessionIds = Arc<Mutex<Vec<ServerSessionId>>>;
+/// The first and the current server record of each hosted session.
+type HostedSessionIds = Arc<Mutex<Vec<(Option<String>, ServerSessionId)>>>;
 
 pub(crate) struct HostedSession {
+    pub(crate) first_id: Option<String>,
     pub(crate) server_id: ServerSessionId,
     ids: HostedSessionIds,
 }
@@ -83,7 +85,7 @@ impl Drop for HostedSession {
         self.ids
             .lock()
             .expect("hosted session IDs poisoned")
-            .retain(|id| !Arc::ptr_eq(id, &self.server_id));
+            .retain(|(_, id)| !Arc::ptr_eq(id, &self.server_id));
     }
 }
 
@@ -749,12 +751,13 @@ impl Node {
     }
 
     pub(crate) fn track_hosted_session(&self, id: Option<String>) -> HostedSession {
-        let server_id = Arc::new(Mutex::new(id));
+        let server_id = Arc::new(Mutex::new(id.clone()));
         self.hosted_session_ids
             .lock()
             .expect("hosted session IDs poisoned")
-            .push(server_id.clone());
+            .push((id.clone(), server_id.clone()));
         HostedSession {
+            first_id: id,
             server_id,
             ids: self.hosted_session_ids.clone(),
         }
@@ -839,7 +842,11 @@ impl Node {
                 .lock()
                 .expect("hosted session IDs poisoned")
                 .iter()
-                .filter_map(|id| id.lock().expect("server session ID poisoned").clone())
+                .flat_map(|(first, id)| {
+                    let id = id.lock().expect("server session ID poisoned").clone();
+                    let first = first.clone().filter(|first| id.as_ref() != Some(first));
+                    first.into_iter().chain(id)
+                })
                 .collect()
         });
         // Report and save trust only after the control connection authenticates the server.

@@ -10,7 +10,11 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use futures::{
+    FutureExt, StreamExt,
+    future::{BoxFuture, Fuse},
+    stream::FuturesUnordered,
+};
 use kd_crypto::PublicIdentity;
 use kd_proto::v1::PeerRole;
 use kd_session::{
@@ -231,6 +235,7 @@ async fn monitor(
     let mut overlay_upgrade_after = None;
     let mut checks = node.connection_checks();
     let mut checked_until = None;
+    let mut report = Fuse::terminated();
     loop {
         let Some(current) = recovery.status() else {
             return;
@@ -239,6 +244,18 @@ async fn monitor(
         if observed_path.replace(path) != Some(path) {
             // A probe launched before the outage must not win the relay recovery round.
             attempts.clear();
+            if options.role == Role::Device
+                && current.connected
+                && current.generation > 0
+                && current.preference != PathPreference::Relay
+            {
+                let id = options
+                    .server_id
+                    .lock()
+                    .expect("server session ID poisoned")
+                    .clone();
+                report = report_direct_path(node.clone(), id).boxed().fuse();
+            }
             if !current.connected && current.preference == PathPreference::Overlay {
                 overlay_upgrade_after = Some(Instant::now() + OVERLAY_UPGRADE_COOLDOWN);
             }
@@ -296,6 +313,7 @@ async fn monitor(
                     Err(error) => tracing::debug!(%error, "path probe failed"),
                 }
             }
+            () = &mut report => {}
             _ = tick.tick() => {
                 if options.role != Role::Controller || !attempts.is_empty() { continue; }
                 let reconnect_relay = node.server.is_some() && !current.connected && options.mode != ConnectionPath::DirectOnly;
@@ -354,6 +372,18 @@ async fn monitor(
             result = status.changed() => { if result.is_err() { return; } },
         }
     }
+}
+
+/// Keeps the server's record of a session open after the relay that it came with.
+async fn report_direct_path(node: Arc<Node>, session_id: Option<String>) {
+    let Some(session_id) = session_id else { return };
+    let control = node.control.lock().await.clone();
+    let report = kd_proto::v1::SessionReport {
+        session_id,
+        path: "direct".into(),
+        ..Default::default()
+    };
+    crate::host::report_session_start(control.as_deref(), report).await;
 }
 
 async fn probe_direct(
@@ -752,7 +782,8 @@ mod tests {
             Vec::new(),
             ConnectionPath::Auto,
             "initial",
-            Arc::new(Mutex::new(Some("initial".into()))),
+            // The server issued no record that the device could report on.
+            ServerSessionId::default(),
         )
         .await
         .unwrap()
@@ -836,9 +867,19 @@ mod tests {
         server.shutdown().await.unwrap();
     }
 
-    /// The relay that replaces a lost direct path comes with its own record on the server.
     #[tokio::test]
-    async fn a_session_that_moved_to_a_relay_ends_both_of_its_records() {
+    async fn server_records_follow_a_session_to_a_relay_and_back() {
+        exercise_server_records(false).await;
+    }
+
+    #[tokio::test]
+    async fn administrators_can_end_a_session_that_left_its_relay() {
+        exercise_server_records(true).await;
+    }
+
+    /// A relay that replaces a lost direct path comes with its own record on the server, which
+    /// then has to outlive the relay.
+    async fn exercise_server_records(administrative_close: bool) {
         let exercise = async {
             let directory = tempfile::tempdir().unwrap();
             let config = kd_server::Config {
@@ -942,8 +983,41 @@ mod tests {
             // Administrators end the running session through its first record.
             assert!(record(&direct).await["ended_at"].is_null());
 
-            session.close().await.unwrap();
-            ended(&plan.session_id).await;
+            let hosted = {
+                let recoveries = device.recoveries.lock().unwrap();
+                recoveries.values().next().unwrap().handle.clone()
+            };
+            let (near, far) = kd_testkit::memory_link_pair(Default::default()).unwrap();
+            let (moved, accepted) = tokio::join!(
+                recovery.initiate(near, PathPreference::Public),
+                hosted.accept(far),
+            );
+            moved.unwrap();
+            accepted.unwrap();
+            let relay = &plan.session_id;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while record(relay).await["path"] != "direct" {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the server was not told that the session left its relay");
+            assert!(record(relay).await["ended_at"].is_null());
+
+            if administrative_close {
+                http.post(format!("{address}/api/v1/sessions/{relay}/terminate"))
+                    .bearer_auth(login["access_token"].as_str().unwrap())
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                session.wait_closed().await;
+                assert_eq!(session.close_reason(), Some("ended_by_policy"));
+            } else {
+                session.close().await.unwrap();
+            }
+            assert_eq!(ended(relay).await["path"], "direct");
             assert_eq!(ended(&direct).await["path"], "direct");
             host.stop().await.unwrap();
             server.shutdown().await.unwrap();

@@ -224,7 +224,10 @@ async fn server_replaces_host_control_without_ending_the_direct_session() {
             {
                 let active_ids = host_node.hosted_session_ids.lock().unwrap();
                 assert_eq!(active_ids.len(), 1);
-                assert_eq!(active_ids[0].lock().unwrap().as_deref(), Some(id.as_str()));
+                assert_eq!(
+                    active_ids[0].1.lock().unwrap().as_deref(),
+                    Some(id.as_str())
+                );
             }
 
             // The server closes only the old host control link when replacing its registration.

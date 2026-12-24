@@ -2621,7 +2621,7 @@ impl Drop for FeatureRegistration {
     }
 }
 
-async fn report_session_start(
+pub(crate) async fn report_session_start(
     control: Option<&kd_rendezvous::ControlConnection>,
     report: kd_proto::v1::SessionReport,
 ) {
@@ -3031,11 +3031,10 @@ async fn run_host(
         #[cfg(not(feature = "assist"))]
         return Err(kd_session::Error::PermissionDenied.into());
     }
-    let first_id = hosted
-        .server_id
-        .lock()
-        .expect("server session ID poisoned")
-        .clone();
+    let last_path = candidate
+        .session
+        .recovery_handle()
+        .and_then(|recovery| recovery.subscribe());
     let traffic = candidate.session.traffic();
     let path = if candidate.path.direct_route().is_some() {
         "direct"
@@ -4018,20 +4017,22 @@ async fn run_host(
         .lock()
         .expect("server session ID poisoned")
         .clone();
+    let first_id = hosted.first_id.clone();
     drop(hosted);
     if let Some(server_id) = server_id {
         let control = match control {
             Some(control) => Some(control),
             None => node.control.lock().await.clone(),
         };
+        let last_path = match last_path.map(|status| status.borrow().preference) {
+            Some(kd_session::runtime::PathPreference::Relay) => "relay",
+            Some(_) => "direct",
+            None => path,
+        };
         // A relay that took over the session has its own record. The first one stayed open for
         // administrators to find the session by.
-        let relayed = first_id.as_ref() != Some(&server_id);
-        let records = [
-            first_id.map(|id| (id, path)),
-            relayed.then_some((server_id, "relay")),
-        ];
-        for (session_id, path) in records.into_iter().flatten() {
+        let first = first_id.filter(|id| *id != server_id).map(|id| (id, path));
+        for (session_id, path) in first.into_iter().chain([(server_id, last_path)]) {
             if let Some(control) = &control
                 && let Err(error) = control
                     .report_session(kd_proto::v1::SessionReport {

@@ -24,15 +24,15 @@ struct RelaySession {
 impl RelaySession {
     async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let server = crate::start(Config {
-            data_dir: directory.path().into(),
-            http_listen: "127.0.0.1:0".parse().unwrap(),
-            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
-            public_url: "http://127.0.0.1:0".into(),
-            ..Config::default()
-        })
-        .await
-        .unwrap();
+        let config = Config {
+            platform_token_file: None,
+            ..platform_config(&directory)
+        };
+        Self::start(directory, config).await
+    }
+
+    async fn start(directory: tempfile::TempDir, config: Config) -> Self {
+        let server = crate::start(config).await.unwrap();
         let device_key = Arc::new(DeviceIdentity::generate().unwrap());
         let controller_key = Arc::new(DeviceIdentity::generate().unwrap());
         let device = connect_control(&server, device_key.clone()).await;
@@ -697,6 +697,85 @@ async fn losing_relay_cleanup_preserves_the_reported_direct_session() {
             .unwrap();
     }
     session.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_closed_relay_ends_its_session_unless_the_device_reports_another_path() {
+    for moved in [true, false] {
+        let session = RelaySession::new().await;
+        let state = &session.server.state;
+        session.close_losing_relay().await;
+        let deadline = state.sessions.lock().await.pending[&session.id].deadline;
+        expire_sessions(state, deadline - Duration::from_millis(1))
+            .await
+            .unwrap();
+        assert!(session.end_reasons().await.is_empty());
+        if moved {
+            session.report_direct(false, 0).await;
+        }
+        expire_sessions(state, deadline).await.unwrap();
+        let ended = session.row().await.get::<Option<i64>, _>("ended_at");
+        assert_eq!(ended.is_none(), moved);
+        if moved {
+            assert!(session.end_reasons().await.is_empty());
+            session.report_direct(true, 42).await;
+            assert_eq!(session.end_reasons().await, ["device_report"]);
+        } else {
+            assert_eq!(session.end_reasons().await, ["relay_ended"]);
+        }
+        session.server.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_platform_session_that_left_its_relay_is_billed_for_the_relayed_bytes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for relay_closes_first in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let config = platform_config(&directory);
+        let session = RelaySession::start(directory, config).await;
+        session
+            .device
+            .report_session(SessionReport {
+                session_id: session.id.clone(),
+                path: "relay".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let (mut send, _recv) = session.controller_relay.open_stream().await.unwrap();
+        send.write_all(&[7; 1000]).await.unwrap();
+        send.flush().await.unwrap();
+        let (_reply, mut read) = session.device_relay.accept_stream().await.unwrap();
+        read.read_exact(&mut [0; 1000]).await.unwrap();
+
+        if relay_closes_first {
+            session.close_losing_relay().await;
+            session.report_direct(false, 1 << 40).await;
+        } else {
+            session.report_direct(false, 1 << 40).await;
+            session.controller_relay.close("session migrated");
+        }
+        let state = &session.server.state;
+        assert!(state.sessions.lock().await.pending.is_empty());
+        let row = session.row().await;
+        assert!(row.get::<Option<i64>, _>("ended_at").is_none());
+        assert_eq!(row.get::<String, _>("path"), "relay");
+
+        session.report_direct(true, 1 << 40).await;
+        let event: String =
+            sqlx::query_scalar("SELECT detail FROM platform_events WHERE type = 'session.end'")
+                .fetch_one(&state.store.pool)
+                .await
+                .unwrap();
+        let event: Value = serde_json::from_str(&event).unwrap();
+        assert!(
+            (1000..10_000).contains(&event["bytes"].as_u64().unwrap()),
+            "{event}"
+        );
+        session.server.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
