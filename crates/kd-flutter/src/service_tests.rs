@@ -357,12 +357,14 @@ fn service_retry_fields_and_command_are_supported_without_sending_it_to_older_se
                 .listen("127.0.0.1:0".parse().unwrap())
                 .build()
                 .unwrap();
-            let own_links = desk.core_node().connection_checks();
             let mut root = Root {
                 desk: Some(desk),
+                service_directory: data.path().into(),
                 ..Default::default()
             };
             root.attach_service(client, states).await.unwrap();
+            // Windows opens another node for the application when it attaches to the service.
+            let own_links = root.desk.as_ref().unwrap().core_node().connection_checks();
             let info = root.info.as_ref().unwrap();
             assert_eq!(info.retry_at_ms, reconnect_supported.then_some(5_000));
             assert_eq!(
