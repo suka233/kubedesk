@@ -173,3 +173,72 @@ fn pending_claim_runs_once_after_the_host_reconnects_and_saved_account_restores(
     })
     .unwrap();
 }
+
+#[test]
+fn a_saved_claim_waits_until_other_account_requests_finish() {
+    kd_sdk::run(async {
+        let directory = tempfile::tempdir().unwrap();
+        let config = kd_server::Config {
+            data_dir: directory.path().join("server"),
+            http_listen: "127.0.0.1:0".parse().unwrap(),
+            quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+            public_url: "http://127.0.0.1:0".into(),
+            ..Default::default()
+        };
+        kd_server::create_admin(&config, "admin".into(), PASSWORD.into())
+            .await
+            .unwrap();
+        let server = kd_server::start(config).await.unwrap();
+        let address = format!("http://{}", server.http_addr);
+        let mut root = Root::default();
+        root.start(
+            directory.path().join("core").to_string_lossy().into_owned(),
+            address.clone(),
+            Some(server.public_key().as_bytes().to_vec()),
+            ApprovalMode::AlwaysConfirm,
+            6,
+            vec!["view".into()],
+            false,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        root.await_startup().await;
+        root.server_status
+            .as_mut()
+            .unwrap()
+            .wait_for(|status| matches!(status, HostServerStatus::Online))
+            .await
+            .unwrap();
+
+        let desk = root.desk.clone().unwrap();
+        let account =
+            kd_sdk::account::AccountClient::for_desk(&address, desk.data_dir(), &desk).unwrap();
+        let user = account.sign_in("admin", PASSWORD, None).await.unwrap();
+        account
+            .claim_device(&user.id, None, false, || async { unreachable!() })
+            .await
+            .unwrap();
+        root.account = Some((address, account.clone()));
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+
+        // Polled once, the request holds the account until its response is read.
+        let mut devices = Box::pin(account.devices());
+        assert!(
+            tokio::time::timeout(Duration::ZERO, &mut devices)
+                .await
+                .is_err()
+        );
+        root.retry_device_claim();
+        devices.await.unwrap();
+
+        root.retry_device_claim();
+        until_event(|event| {
+            event.kind == "account_device_claim" && event.text.contains(r#""result":"added""#)
+        })
+        .await;
+        server.shutdown().await.unwrap();
+    })
+    .unwrap();
+}

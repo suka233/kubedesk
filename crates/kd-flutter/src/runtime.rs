@@ -1772,8 +1772,12 @@ impl Root {
             return;
         }
         let user_id = context.1.clone();
+        // While another request uses the account, a later turn of the loop checks again.
+        let Some(saved) = account.has_pending_device_claim(&user_id) else {
+            return;
+        };
         self.claim_retry_context = Some(context);
-        if !account.has_pending_device_claim(&user_id) {
+        if !saved {
             return;
         }
         let pending = self.account_pending.clone();

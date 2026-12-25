@@ -27,12 +27,10 @@ pub enum DeviceClaimResult {
 }
 
 impl AccountClient {
-    /// Checks for a saved claim when no other account operation is running.
-    pub fn has_pending_device_claim(&self, user_id: &str) -> bool {
-        self.0
-            .state
-            .try_lock()
-            .is_ok_and(|state| state.pending_claim.as_deref() == Some(user_id))
+    /// Whether a claim is saved for this account. None while another account operation runs.
+    pub fn has_pending_device_claim(&self, user_id: &str) -> Option<bool> {
+        let state = self.0.state.try_lock().ok()?;
+        Some(state.pending_claim.as_deref() == Some(user_id))
     }
 
     /// Claims the active host through an authenticated, caller-supplied publisher.
