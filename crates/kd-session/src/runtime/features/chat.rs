@@ -90,17 +90,28 @@ impl GroupChat {
 
     /// Sends text and waits for the host's acceptance or rate-limit response.
     pub async fn send(&self, text: impl Into<String>) -> Result<()> {
-        if !self.grants.borrow().contains(&Permission::Chat) {
-            return Err(Error::PermissionDenied);
-        }
+        let text = text.into();
         let mut state = self.state();
-        let generation = timeout(REQUEST_TIMEOUT, state.wait_for(Option::is_some))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Closed)?
-            .expect("joined chat")
-            .generation;
-        self.send_at(generation, text).await
+        let mut stale = None;
+        loop {
+            if !self.grants.borrow().contains(&Permission::Chat) {
+                return Err(Error::PermissionDenied);
+            }
+            let rejoined = |joined: &Option<GroupChatJoined>| {
+                joined.is_some_and(|joined| Some(joined.generation) != stale)
+            };
+            let generation = timeout(REQUEST_TIMEOUT, state.wait_for(rejoined))
+                .await
+                .map_err(|_| Error::Timeout)?
+                .map_err(|_| Error::Closed)?
+                .expect("joined chat")
+                .generation;
+            match self.send_at(generation, text.clone()).await {
+                // A new grant can arrive before the join that comes with it.
+                Err(Error::Unavailable) if stale.is_none() => stale = Some(generation),
+                result => return result,
+            }
+        }
     }
 
     /// Sends to the named join generation, rejecting a stale draft after a desktop change.
@@ -392,6 +403,48 @@ pub(super) async fn receive_legacy(
                 let _ = sender.try_send(plain(Error::RateLimited.to_string()));
                 last_notice = Some(now);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sending_follows_a_rejoin_that_arrives_after_the_grant() {
+        let joined = |generation| {
+            Some(GroupChatJoined {
+                generation,
+                ..Default::default()
+            })
+        };
+        let (state, observed) = watch::channel(joined(1));
+        let (_grants, grants) = watch::channel(vec![Permission::Chat]);
+        let (outgoing, mut posts) = mpsc::channel(SEND_LIMIT);
+        let chat = GroupChat {
+            state: observed,
+            grants,
+            messages: broadcast::channel(1).0,
+            observation: Arc::new(Mutex::new(Observation {
+                state: state.clone(),
+                updates: broadcast::channel(1).0,
+            })),
+            outgoing,
+        };
+        let host = async {
+            let stale = posts.recv().await.unwrap();
+            assert_eq!(stale.generation, 1);
+            stale.reply.send(Err(Error::Unavailable)).unwrap();
+            state.send_replace(joined(2));
+            let post = posts.recv().await.unwrap();
+            assert_eq!((post.generation, post.text.as_str()), (2, "hello"));
+            post.reply.send(Ok(())).unwrap();
+            std::future::pending().await
+        };
+        tokio::select! {
+            sent = chat.send("hello") => sent.unwrap(),
+            () = host => unreachable!(),
         }
     }
 }
