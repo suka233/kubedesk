@@ -7282,17 +7282,54 @@ mod tests {
             .unwrap();
             assert_eq!(system.0.load(Ordering::SeqCst), 1);
             host.stop().await.unwrap();
-            let host_options = || kd_sdk::HostOptions {
-                approval: kd_sdk::Approval::Auto,
-                pattern: true,
-                assistance: kd_sdk::AssistanceOptions {
-                    system: system.clone(),
-                    audio: Arc::new(Tone::default()),
-                    ..Default::default()
-                },
-                ..Default::default()
+            let address = host_node.local_addr().unwrap();
+            drop((local, consent, host, host_node));
+            let shut_down = async || {
+                tokio::time::timeout(Duration::from_secs(6), async {
+                    while std::net::UdpSocket::bind(address).is_err() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the old device did not shut down");
             };
-            host = host_node.host(host_options()).await.unwrap();
+            shut_down().await;
+            let device = {
+                let directory = host_dir.path().to_owned();
+                move || {
+                    KubeDesk::builder()
+                        .data_dir(&directory)
+                        .server("")
+                        .listen(address)
+                        .build()
+                        .unwrap()
+                }
+            };
+            let host_options = {
+                let system = system.clone();
+                move || kd_sdk::HostOptions {
+                    approval: kd_sdk::Approval::Auto,
+                    pattern: true,
+                    assistance: kd_sdk::AssistanceOptions {
+                        system: system.clone(),
+                        audio: Arc::new(Tone::default()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            };
+            // The restarted device has a thread of its own. Nothing on it runs again once it
+            // vanishes, so it cannot tell the viewer.
+            let (vanish, vanished) = oneshot::channel::<()>();
+            let restarted = std::thread::spawn({
+                let (device, host_options) = (device.clone(), host_options.clone());
+                move || {
+                    kd_sdk::run(async move {
+                        let _host = device().host(host_options()).await.unwrap();
+                        let _ = vanished.await;
+                    })
+                }
+            });
             tokio::time::timeout(Duration::from_secs(10), reconnected)
                 .await
                 .unwrap()
@@ -7348,22 +7385,12 @@ mod tests {
                 received.await.unwrap().unwrap();
             };
             background(true).await;
-            let address = host_node.local_addr().unwrap();
-            // Nothing is left that could tell the viewer.
-            drop((local, consent, host, host_node));
-            tokio::time::timeout(Duration::from_secs(6), async {
-                while std::net::UdpSocket::bind(address).is_err() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("the old device did not shut down");
-            let host_node = KubeDesk::builder()
-                .data_dir(host_dir.path())
-                .server("")
-                .listen(address)
-                .build()
+            drop(vanish);
+            tokio::task::spawn_blocking(|| restarted.join().unwrap().unwrap())
+                .await
                 .unwrap();
+            shut_down().await;
+            let host_node = device();
             let mut host = host_node.host(host_options()).await.unwrap();
             tokio::time::timeout(Duration::from_secs(30), async {
                 while TEST_EVENTS.with(|events| {
