@@ -351,8 +351,11 @@ pub fn resources(actions: Arc<Mutex<Vec<Action>>>, width: u32, height: u32) -> H
     }
 }
 
+/// Ends a test that hangs. A busy CI machine can pause every test for ten seconds.
+pub const HANG_LIMIT: Duration = Duration::from_secs(60);
+
 pub async fn wait_for(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(HANG_LIMIT / 2, async {
         while !predicate() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

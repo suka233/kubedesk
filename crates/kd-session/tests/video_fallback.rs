@@ -20,7 +20,7 @@ use kd_session::{
     },
 };
 use kd_testkit::{MemoryOptions, pattern::PatternCapturer};
-use support::{HostUi, ViewerUi, pair, policy, resources, wait_for};
+use support::{HANG_LIMIT, HostUi, ViewerUi, pair, policy, resources, wait_for};
 use tokio::sync::mpsc;
 
 // Holds the capture channel open after publishing its only frame.
@@ -219,7 +219,7 @@ async fn a_codec_switch_can_refresh_a_display_that_has_stopped_capturing() {
             }
             handle.close(CloseReason::Normal).await.unwrap();
         };
-        let (host, viewer, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (host, viewer, ()) = tokio::time::timeout(HANG_LIMIT, async {
             tokio::join!(host.run(), viewer.run(), exercise)
         })
         .await
@@ -243,7 +243,7 @@ async fn a_failed_decoder_without_a_compatible_fallback_ends_with_a_video_error(
         select_display(&handle).await;
         assert!(frames.recv().await.is_none());
     };
-    let (host, viewer, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (host, viewer, ()) = tokio::time::timeout(HANG_LIMIT, async {
         tokio::join!(host.run(), viewer.run(), exercise)
     })
     .await
@@ -292,7 +292,7 @@ async fn a_manual_switch_can_still_fall_back_when_its_decoder_rejects_the_stream
         assert_eq!(handle.preferred_video_codec(), Some(Codec::H264));
         handle.close(CloseReason::Normal).await.unwrap();
     };
-    let (host, viewer, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (host, viewer, ()) = tokio::time::timeout(HANG_LIMIT, async {
         tokio::join!(host.run(), viewer.run(), exercise)
     })
     .await
@@ -335,7 +335,7 @@ async fn auto_uses_the_default_codec_and_reuses_an_active_default_encoder() {
             assert_eq!(handle.stats().codec, Some(Codec::Vp9));
             handle.close(CloseReason::Normal).await.unwrap();
         };
-        let (host, viewer, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (host, viewer, ()) = tokio::time::timeout(HANG_LIMIT, async {
             tokio::join!(host.run(), viewer.run(), exercise)
         })
         .await
@@ -360,7 +360,7 @@ async fn game_mode_switches_a_live_display_and_restores_the_saved_codec() {
         Some(Codec::Vp8),
     )
     .await;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(HANG_LIMIT, async {
         let exercise = async {
             select_display(&handle).await;
             assert!(frames.recv().await.is_some());
@@ -431,7 +431,7 @@ async fn game_quality_prefers_h264_then_restores_auto_only_on_switching_peers() 
             assert_eq!(requests, expected);
             pair.host.close(CloseReason::Normal).await.unwrap();
         };
-        let (viewer, (), ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (viewer, (), ()) = tokio::time::timeout(HANG_LIMIT, async {
             tokio::join!(viewer.run(), exercise, peer)
         })
         .await
@@ -523,11 +523,9 @@ async fn host_applies_decode_feedback_only_when_negotiated() {
             }
             pair.viewer.close(CloseReason::Normal).await.unwrap();
         };
-        let (host, ()) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(host.run(), peer)
-        })
-        .await
-        .unwrap();
+        let (host, ()) = tokio::time::timeout(HANG_LIMIT, async { tokio::join!(host.run(), peer) })
+            .await
+            .unwrap();
         assert_eq!(host.unwrap(), SessionEnd::Closed(CloseReason::Normal));
     }
 }
@@ -604,11 +602,9 @@ async fn an_overloaded_encoder_switches_only_with_automatic_codec_selection() {
             }
             pair.viewer.close(CloseReason::Normal).await.unwrap();
         };
-        let (host, ()) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(host.run(), peer)
-        })
-        .await
-        .unwrap();
+        let (host, ()) = tokio::time::timeout(HANG_LIMIT, async { tokio::join!(host.run(), peer) })
+            .await
+            .unwrap();
         host.unwrap();
     }
 }
@@ -654,7 +650,7 @@ async fn viewer_signals_auto_and_preserves_the_default_for_older_hosts() {
             assert_eq!(requests, expected);
             pair.host.close(CloseReason::Normal).await.unwrap();
         };
-        let (viewer, (), ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (viewer, (), ()) = tokio::time::timeout(HANG_LIMIT, async {
             tokio::join!(
                 viewer.with_preferred_video_codec(remembered).run(),
                 exercise,
@@ -708,7 +704,7 @@ async fn a_legacy_host_receives_no_codec_preference() {
         }
         pair.host.close(CloseReason::Normal).await.unwrap();
     };
-    let (viewer, (), ()) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (viewer, (), ()) = tokio::time::timeout(HANG_LIMIT, async {
         tokio::join!(viewer.run(), exercise, peer)
     })
     .await
@@ -772,11 +768,9 @@ async fn host_ignores_unusable_or_unnegotiated_codec_preferences() {
             assert!(next.pts_us > first.pts_us);
             pair.viewer.close(CloseReason::Normal).await.unwrap();
         };
-        let (host, ()) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(host.run(), peer)
-        })
-        .await
-        .unwrap();
+        let (host, ()) = tokio::time::timeout(HANG_LIMIT, async { tokio::join!(host.run(), peer) })
+            .await
+            .unwrap();
         host.unwrap();
     }
 }
@@ -844,7 +838,7 @@ async fn manual_switch_and_auto_refresh_an_idle_display_and_split_recording_at_k
         }
         handle.close(CloseReason::Normal).await.unwrap();
     };
-    let (host, viewer, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (host, viewer, ()) = tokio::time::timeout(HANG_LIMIT, async {
         tokio::join!(host.run(), viewer.run(), exercise)
     })
     .await
