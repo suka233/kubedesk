@@ -868,105 +868,192 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_records_follow_a_session_to_a_relay_and_back() {
-        exercise_server_records(false).await;
+    async fn server_records_follow_a_session_between_paths() {
+        Records::exercise(false, ConnectionPath::DirectOnly, async |records| {
+            let direct = records.session.server_session_id().unwrap();
+            assert_eq!(records.get(&direct).await["path"], "direct");
+
+            let relay = records.move_to_relay().await;
+            assert_eq!(records.get(&relay).await["path"], "relay");
+            records.move_to_direct_path().await;
+            records
+                .wait(&relay, |record| record["path"] == "direct")
+                .await;
+            assert!(records.get(&relay).await["ended_at"].is_null());
+
+            // Only the first record and the current one describe the session.
+            let last = records.move_to_relay().await;
+            records.wait_ended(&relay).await;
+            assert!(records.get(&direct).await["ended_at"].is_null());
+            assert!(records.get(&last).await["ended_at"].is_null());
+
+            records.session.close().await.unwrap();
+            assert_eq!(records.wait_ended(&last).await["path"], "relay");
+            assert_eq!(records.wait_ended(&direct).await["path"], "direct");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn server_record_of_a_session_that_left_its_relay_ends_as_direct() {
+        Records::exercise(false, ConnectionPath::RelayOnly, async |records| {
+            let id = records.session.server_session_id().unwrap();
+            assert_eq!(records.get(&id).await["path"], "relay");
+            records.move_to_direct_path().await;
+            records.wait(&id, |record| record["path"] == "direct").await;
+            records.session.close().await.unwrap();
+            assert_eq!(records.wait_ended(&id).await["path"], "direct");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn platforms_account_for_every_relay_of_a_session() {
+        Records::exercise(true, ConnectionPath::DirectOnly, async |records| {
+            let left = records.move_to_relay().await;
+            // The server drops relays that the device does not confirm.
+            records.wait_confirmed(&left).await;
+            records.move_to_direct_path().await;
+            let last = records.move_to_relay().await;
+            records.wait_confirmed(&last).await;
+            records.session.close().await.unwrap();
+            for relay in [left, last] {
+                let record = records.wait_ended(&relay).await;
+                assert_eq!(record["path"], "relay");
+                assert!(record["bytes"].as_u64().unwrap() > 0, "{record}");
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
     async fn administrators_can_end_a_session_that_left_its_relay() {
-        exercise_server_records(true).await;
+        Records::exercise(false, ConnectionPath::DirectOnly, async |records| {
+            let relay = records.move_to_relay().await;
+            records.move_to_direct_path().await;
+            records
+                .wait(&relay, |record| record["path"] == "direct")
+                .await;
+            let address = format!("{}/api/v1/sessions/{relay}/terminate", records.address);
+            let request = records.http.post(address).bearer_auth(&records.token);
+            request.send().await.unwrap().error_for_status().unwrap();
+            records.session.wait_closed().await;
+            assert_eq!(records.session.close_reason(), Some("ended_by_policy"));
+            records.wait_ended(&relay).await;
+        })
+        .await;
     }
 
-    /// A relay that replaces a lost direct path comes with its own record on the server, which
-    /// then has to outlive the relay.
-    async fn exercise_server_records(administrative_close: bool) {
-        let exercise = async {
-            let directory = tempfile::tempdir().unwrap();
-            let config = kd_server::Config {
-                data_dir: directory.path().join("server"),
-                http_listen: "127.0.0.1:0".parse().unwrap(),
-                quic_listen: Some("127.0.0.1:0".parse().unwrap()),
-                public_url: "http://127.0.0.1:0".into(),
-                ..Default::default()
-            };
-            kd_server::create_admin(&config, "example-admin".into(), "example-password".into())
-                .await
-                .unwrap();
-            let server = kd_server::start(config).await.unwrap();
-            let address = format!("http://{}", server.http_addr);
-            let node = |name| {
-                Node::new(crate::NodeConfig {
-                    data_dir: Some(directory.path().join(name)),
-                    listen: "127.0.0.1:0".parse().unwrap(),
-                    server: Some(address.clone()),
-                    ..Default::default()
-                })
-                .unwrap()
-            };
-            let (device, controller) = (node("device"), node("controller"));
-            let mut host = device
-                .host(crate::HostConfig {
-                    id: Some("device-records".into()),
-                    approval: crate::Approval::Auto,
-                    pattern: true,
-                    ..Default::default()
-                })
-                .await
-                .unwrap();
-            let config = crate::ConnectConfig {
-                path: ConnectionPath::DirectOnly,
-                permissions: vec![crate::Permission::Chat],
-                ..Default::default()
-            };
-            let mut session = controller.connect("device-records", config).await.unwrap();
-            let direct = session.session_id().to_owned();
-            assert_eq!(session.server_session_id().as_ref(), Some(&direct));
+    /// A session through a server, and the records that the server keeps of it.
+    struct Records {
+        address: String,
+        http: reqwest::Client,
+        token: String,
+        platform: bool,
+        device: Arc<Node>,
+        controller: Arc<Node>,
+        session: crate::RemoteSession,
+    }
 
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let http = reqwest::Client::builder().no_proxy().build().unwrap();
-            let login: serde_json::Value = http
-                .post(format!("{address}/api/v1/auth/login"))
-                .json(&serde_json::json!({"username": "example-admin", "password": "example-password"}))
-                .send()
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            let record = async |id: &str| {
-                let sessions: serde_json::Value = http
-                    .get(format!("{address}/api/v1/sessions"))
-                    .bearer_auth(login["access_token"].as_str().unwrap())
+    impl Records {
+        async fn exercise(
+            platform: bool,
+            path: ConnectionPath,
+            check: impl AsyncFnOnce(&mut Records),
+        ) {
+            let exercise = async {
+                let directory = tempfile::tempdir().unwrap();
+                let token_file = directory.path().join("platform-token");
+                std::fs::write(&token_file, "example-platform-token").unwrap();
+                let config = kd_server::Config {
+                    data_dir: directory.path().join("server"),
+                    http_listen: "127.0.0.1:0".parse().unwrap(),
+                    quic_listen: Some("127.0.0.1:0".parse().unwrap()),
+                    public_url: "http://127.0.0.1:0".into(),
+                    platform_token_file: platform.then_some(token_file),
+                    ..Default::default()
+                };
+                kd_server::create_admin(&config, "example-admin".into(), "example-password".into())
+                    .await
+                    .unwrap();
+                let server = kd_server::start(config).await.unwrap();
+                let address = format!("http://{}", server.http_addr);
+                let node = |name| {
+                    Node::new(crate::NodeConfig {
+                        data_dir: Some(directory.path().join(name)),
+                        listen: "127.0.0.1:0".parse().unwrap(),
+                        server: Some(address.clone()),
+                        ..Default::default()
+                    })
+                    .unwrap()
+                };
+                let (device, controller) = (node("device"), node("controller"));
+                let mut host = device
+                    .host(crate::HostConfig {
+                        id: Some("device-records".into()),
+                        approval: crate::Approval::Auto,
+                        pattern: true,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                let config = crate::ConnectConfig {
+                    path,
+                    permissions: vec![crate::Permission::Chat],
+                    ..Default::default()
+                };
+                let session = controller.connect("device-records", config).await.unwrap();
+
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                let http = reqwest::Client::builder().no_proxy().build().unwrap();
+                let login: serde_json::Value = http
+                    .post(format!("{address}/api/v1/auth/login"))
+                    .json(&serde_json::json!({"username": "example-admin", "password": "example-password"}))
                     .send()
                     .await
                     .unwrap()
                     .json()
                     .await
                     .unwrap();
-                let items = sessions["items"].as_array().unwrap();
-                items.iter().find(|item| item["id"] == id).unwrap().clone()
+                let mut records = Records {
+                    address,
+                    http,
+                    token: login["access_token"].as_str().unwrap().into(),
+                    platform,
+                    device,
+                    controller,
+                    session,
+                };
+                records.forbid_direct_paths().await;
+                check(&mut records).await;
+                host.stop().await.unwrap();
+                server.shutdown().await.unwrap();
             };
-            let ended = async |id: &str| {
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    loop {
-                        let record = record(id).await;
-                        if !record["ended_at"].is_null() {
-                            break record;
-                        }
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                })
+            let local = tokio::task::LocalSet::new();
+            tokio::time::timeout(Duration::from_secs(40), local.run_until(exercise))
                 .await
-                .expect("the server still lists the session as open")
-            };
-            assert_eq!(record(&direct).await["path"], "direct");
+                .unwrap();
+        }
 
-            // Take the same steps as a controller that lost its direct path.
-            let recovery = {
-                let recoveries = controller.recoveries.lock().unwrap();
-                recoveries.values().next().unwrap().handle.clone()
-            };
-            let control = controller.server_control().await.unwrap();
+        /// Keeps the controller from moving back to a direct path by itself.
+        async fn forbid_direct_paths(&self) {
+            while self.device.recoveries.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            for route in self.device.routes.map.lock().unwrap().values_mut() {
+                route.key = self.device.identity.public_identity();
+            }
+        }
+
+        fn recovery(node: &Node) -> RecoveryRegistration {
+            let recoveries = node.recoveries.lock().unwrap();
+            recoveries.values().next().unwrap().clone()
+        }
+
+        /// Takes the same steps as a controller that lost its direct path. Returns the record
+        /// that comes with the relay.
+        async fn move_to_relay(&self) -> String {
+            let control = self.controller.server_control().await.unwrap();
             let plan = control
                 .connect_request("device-records", Vec::new())
                 .await
@@ -975,57 +1062,73 @@ mod tests {
                 .relay_bind(&plan.token, PeerRole::Controller)
                 .await
                 .unwrap();
-            recovery
+            Self::recovery(&self.controller)
+                .handle
                 .initiate(link, PathPreference::Relay)
                 .await
                 .unwrap();
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            // Administrators end the running session through its first record.
-            assert!(record(&direct).await["ended_at"].is_null());
+            let device = Self::recovery(&self.device);
+            while device.server_id.lock().unwrap().as_ref() != Some(&plan.session_id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            plan.session_id
+        }
 
-            let hosted = {
-                let recoveries = device.recoveries.lock().unwrap();
-                recoveries.values().next().unwrap().handle.clone()
-            };
+        async fn move_to_direct_path(&self) {
             let (near, far) = kd_testkit::memory_link_pair(Default::default()).unwrap();
+            let controller = Self::recovery(&self.controller).handle;
+            let device = Self::recovery(&self.device).handle;
             let (moved, accepted) = tokio::join!(
-                recovery.initiate(near, PathPreference::Public),
-                hosted.accept(far),
+                controller.initiate(near, PathPreference::Public),
+                device.accept(far),
             );
             moved.unwrap();
             accepted.unwrap();
-            let relay = &plan.session_id;
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while record(relay).await["path"] != "direct" {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("the server was not told that the session left its relay");
-            assert!(record(relay).await["ended_at"].is_null());
+        }
 
-            if administrative_close {
-                http.post(format!("{address}/api/v1/sessions/{relay}/terminate"))
-                    .bearer_auth(login["access_token"].as_str().unwrap())
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap();
-                session.wait_closed().await;
-                assert_eq!(session.close_reason(), Some("ended_by_policy"));
+        async fn get(&self, id: &str) -> serde_json::Value {
+            let (path, token) = if self.platform {
+                ("api/platform/sessions", "example-platform-token")
             } else {
-                session.close().await.unwrap();
+                ("api/v1/sessions", self.token.as_str())
+            };
+            let sessions: serde_json::Value = self
+                .http
+                .get(format!("{}/{path}", self.address))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let items = sessions["items"].as_array().unwrap();
+            items.iter().find(|item| item["id"] == id).unwrap().clone()
+        }
+
+        async fn wait(
+            &self,
+            id: &str,
+            done: impl Fn(&serde_json::Value) -> bool,
+        ) -> serde_json::Value {
+            let mut record = self.get(id).await;
+            for _ in 0..250 {
+                if done(&record) {
+                    return record;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                record = self.get(id).await;
             }
-            assert_eq!(ended(relay).await["path"], "direct");
-            assert_eq!(ended(&direct).await["path"], "direct");
-            host.stop().await.unwrap();
-            server.shutdown().await.unwrap();
-        };
-        let local = tokio::task::LocalSet::new();
-        tokio::time::timeout(Duration::from_secs(40), local.run_until(exercise))
-            .await
-            .unwrap();
+            panic!("unexpected session record: {record}");
+        }
+
+        async fn wait_ended(&self, id: &str) -> serde_json::Value {
+            self.wait(id, |record| !record["ended_at"].is_null()).await
+        }
+
+        async fn wait_confirmed(&self, id: &str) {
+            self.wait(id, |record| record["confirmed"] == true).await;
+        }
     }
 
     #[tokio::test]

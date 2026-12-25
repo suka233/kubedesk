@@ -2477,8 +2477,11 @@ async fn serve(
                                 .inspect_err(|error| log_host_session_error(&session_id, error))
                         }.await;
                         if let Err(Error::SessionResumed { recovery_id }) = &result {
-                            if let Some(recovery) = node.recoveries.lock().expect("recovery registry poisoned").get(recovery_id) {
-                                *recovery.server_id.lock().expect("server session ID poisoned") = Some(session_id.clone());
+                            let recovery = node.recoveries.lock().expect("recovery registry poisoned").get(recovery_id).cloned();
+                            if let Some(recovery) = recovery {
+                                let replaced = recovery.server_id.lock().expect("server session ID poisoned").replace(session_id.clone());
+                                let replaced = replaced.filter(|id| *id != recovery.logical_id);
+                                report_next_relay(&control, session_id.clone(), replaced).await;
                             }
                         } else if let Err(error) = result { let _ = delegate.events.send(HostEvent::Error(error.to_string())); }
                         (session_id, ())
@@ -2642,6 +2645,27 @@ pub(crate) async fn report_session_start(
         && let Err(error) = control.report_session(report).await
     {
         tracing::debug!(%error, "session start report unavailable after reconnect");
+    }
+}
+
+/// Confirms the record of a relay that continues a session, which the server would otherwise
+/// drop as unused. It takes over from the last record, but the first one stays open.
+async fn report_next_relay(
+    control: &kd_rendezvous::ControlConnection,
+    session_id: String,
+    replaced: Option<String>,
+) {
+    let next = [(session_id, false)];
+    for (session_id, ended) in next.into_iter().chain(replaced.map(|id| (id, true))) {
+        let report = kd_proto::v1::SessionReport {
+            session_id,
+            ended,
+            path: "relay".into(),
+            ..Default::default()
+        };
+        if let Err(error) = control.report_session(report).await {
+            tracing::debug!(%error, "relay report unavailable");
+        }
     }
 }
 
@@ -3031,10 +3055,7 @@ async fn run_host(
         #[cfg(not(feature = "assist"))]
         return Err(kd_session::Error::PermissionDenied.into());
     }
-    let last_path = candidate
-        .session
-        .recovery_handle()
-        .and_then(|recovery| recovery.subscribe());
+    let last_path = candidate.session.migration_status();
     let traffic = candidate.session.traffic();
     let path = if candidate.path.direct_route().is_some() {
         "direct"
